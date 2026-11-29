@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node.js — o JavaScript que roda no terminal, do zero | Guia Node.js</title>
+<meta name="description" content="Curso de Node.js do zero, em português: ler arquivo, criar servidor, streams, testes e deploy — com o terminal de verdade em cada aula.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+
+<div class="hero">
+<h1>Guia <span class="hl">Node.js</span></h1>
+<p>O JavaScript que você já conhece, agora <strong>fora do navegador</strong>: lendo arquivo, respondendo
+HTTP, conversando com o sistema. Cada aula mostra o programa e a saída de verdade, e a caixa roda Node 20
+aqui na página — sem instalar nada para começar.</p>
+<a class="btn btn-lg" href="o-que-e-node.html">Comece pelo Nível 1 &#10095;</a>
+</div>
+
+<div class="pager"></div>
+
+<h2>Experimente agora</h2>
+<p>A caixa abaixo é o editor do guia. Em cima fica o programa; clique em <strong>▶ Rodar</strong> e o que
+ele escreve aparece embaixo, num terminal. Pode mexer à vontade: nada que você fizer aqui estraga o guia.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Caneca R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o programa lê o arquivo de produtos da Ana e mostra os nomes.
+Acrescente o preço de cada um na mesma linha, no formato <code>Caneca R$ 29.90</code>, e rode de novo.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+for (const p of produtos) {
+  console.log(p.nome);
+}
+</pre>
+<pre class="out">
+Caneca
+Camiseta
+Chaveiro
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+for (const p of produtos) {
+  console.log(p.nome, 'R$', p.preco.toFixed(2));
+}
+</pre>
+</div>
+<p>O que aconteceu: o programa pediu ao sistema operacional que abrisse <code>dados/produtos.json</code>,
+transformou o texto em array com <code>JSON.parse</code> e escreveu uma linha por produto. Não havia
+navegador, nem HTML, nem botão — só um arquivo, um terminal e o Node.</p>
+
+<h2>O que é este guia</h2>
+<p>É um curso de Node.js para quem já sabe um pouco de JavaScript e quer usar a linguagem fora da página.
+O fio condutor é a <strong>Ana</strong>, dona de uma loja pequena: ela tem uma planilha de produtos, um
+caderno de pedidos e um servidor que precisa ficar no ar. Cada assunto nasce de um problema dela — o
+arquivo que não abre, o preço que sai errado, o processo que cai de madrugada.</p>
+<p>O guia não é uma lista de funções. É uma sequência: no Nível 1 você lê e grava arquivo, recebe
+argumentos e sobe o primeiro servidor; no Nível 2 o servidor ganha rotas, corpo, arquivos estáticos, logs e
+testes; no Nível 3 ele vai para produção, com cache, limite de requisições, HTTPS atrás de proxy e
+observabilidade. No fim, dez projetos inteiros e uma referência para consultar.</p>
+<p>Três coisas valem desde a primeira página: <strong>o código roda de verdade</strong> (o motor é o Node
+20, dentro do navegador), <strong>a saída é real</strong> (colhida do motor, não escrita de memória) e
+<strong>o erro é conteúdo</strong> — cada aula mostra o que quebra, a mensagem exata e o conserto.</p>
+
+<h2>Como as aulas funcionam</h2>
+<p>Nenhum código aparece solto. Toda aula segue o mesmo caminho:</p>
+<ul>
+  <li><strong>A ideia primeiro.</strong> Antes do código, o problema e uma comparação do dia a dia: a gaveta
+  de fichas do fornecedor, o caderno de pedidos, a fila do caixa.</li>
+  <li><strong>Anatomia.</strong> Cada parte de um comando novo é separada e explicada — o que é
+  <code>fs</code>, o que é <code>'utf8'</code>, o que volta.</li>
+  <li><strong>A saída real.</strong> Depois de cada programa, o que o Node respondeu de verdade, com o
+  comando e o nome do arquivo.</li>
+  <li><strong>Experimente.</strong> Caixas para você mudar o código e rodar, muitas com uma missão que
+  confere sozinha se você acertou.</li>
+  <li><strong>Formas diferentes de fazer.</strong> Quase sempre há mais de um jeito, e uma tabela mostra
+  quando escolher cada um.</li>
+  <li><strong>Quando dá errado.</strong> O código com erro, a mensagem real
+  (<code>ENOENT</code>, <code>EISDIR</code>, <code>UnhandledPromiseRejection</code>), a anatomia da
+  mensagem e o conserto.</li>
+  <li><strong>Exercícios e resumo.</strong> Perguntas com correção na hora e uma lista curta do que levar.</li>
+</ul>
+
+<h2>Escolha sua trilha</h2>
+<p>Os três níveis foram pensados para serem feitos em ordem: cada aula usa o que as anteriores ensinaram.</p>
+<h3>Nível 1 · Iniciante</h3>
+<p>O Node do zero. Instalar, rodar o primeiro script, o REPL, o <code>package.json</code>. O JavaScript que
+o Node usa (variáveis, strings, arrays, objetos, funções, módulos). Arquivos: ler, gravar, listar pasta,
+caminhos e os erros do <code>fs</code>. Processo: argumentos, variáveis de ambiente, entrada e saída,
+código de saída, timers. E o primeiro servidor HTTP, com rotas, JSON, status e formulário.</p>
+<h3>Nível 2 · Intermediário</h3>
+<p>HTTP de verdade: métodos, corpo, query string, arquivos estáticos, 404, middlewares, logs, erros e
+upload. Assíncrono a fundo: callbacks, promessas, <code>async/await</code>, event loop, concorrência,
+timeout e fila. Streams e buffers: leitura, escrita, <code>pipe</code>, <code>Transform</code> e
+backpressure. Eventos, sinais e erros não tratados. Testes com <code>assert</code>, depuração, memória e
+pacotes (semver, scripts, publicação, segurança de dependências).</p>
+<h3>Nível 3 · Avançado</h3>
+<p>Servidor em produção: deploy, systemd, reverse proxy, HTTPS, cache, rate limit, cabeçalhos de segurança
+e logs estruturados. Desempenho: profiler, memória, streams grandes, cache em memória e teste de carga.
+Arquitetura: camadas, configuração, injeção, erros de aplicação, observabilidade e testes de integração. E
+o Node de hoje: <code>fetch</code>, <code>AbortController</code>, top-level await, ESM avançado e Web
+Streams.</p>
+<h3>Projetos e Referência</h3>
+<p>Dez projetos inteiros, cada um em quatro versões que rodam: calculadora, lista de tarefas, notas, agenda,
+encurtador, upload, API de produtos, analisador de log, site estático e chat com SSE. E dez páginas de
+consulta — <code>fs</code>, <code>path</code>, <code>http</code>, <code>process</code>, <code>Buffer</code>,
+<code>stream</code>, eventos, erros, CLI e pacotes — com exemplo e resultado reais.</p>
+
+<h2>Como estudar</h2>
+<p>Leia com o guia aberto e o terminal do lado. Digite o código em vez de copiar: o erro de digitação é
+parte da aula, e é assim que você aprende a ler mensagem. Quando a caixa tiver missão, tente antes de abrir
+a solução — errar ali custa nada.</p>
+<p>Se travar, volte ao passo anterior e rode de novo. Se a mensagem não fizer sentido, procure a linha
+<code>at …</code> que aponta para o seu arquivo: é ali que está o problema, não no fim da pilha.</p>
+<p>Uma aula por dia rende mais que dez de uma vez. Ao fim de cada nível, faça o projeto correspondente antes
+de seguir: é ele que mostra se o conteúdo entrou.</p>
+
+<h2>Como ler este guia</h2>
+<p>O menu da esquerda tem os três níveis, os projetos e a referência. Dentro de cada nível, os grupos são
+assuntos (<em>Arquivos</em>, <em>HTTP de verdade</em>, <em>Streams e buffers</em>). O botão do tema, no alto,
+alterna claro e escuro; a escolha fica guardada.</p>
+<p>Blocos com fundo escuro e um <code>$</code> na primeira linha são transcrição do terminal: o que está
+depois do <code>$</code> foi digitado, o resto foi o que o Node respondeu. Linhas marcadas com
+<code>«</code> são comentário nosso, não saída do programa. Caixas com <strong>▶ Rodar</strong> executam de
+verdade, e o botão <strong>Ver solução</strong> mostra uma resposta possível — não a única.</p>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

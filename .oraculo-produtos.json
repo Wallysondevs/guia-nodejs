@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "nome": "Caneca",
+    "preco": 29.9,
+    "estoque": 12
+  },
+  {
+    "id": 2,
+    "nome": "Camiseta",
+    "preco": 59.9,
+    "estoque": 5
+  },
+  {
+    "id": 3,
+    "nome": "Chaveiro",
+    "preco": 9.9,
+    "estoque": 40
+  }
+]

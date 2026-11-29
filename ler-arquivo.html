@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ler um arquivo | Guia Node.js</title>
+<meta name="description" content="Ler arquivo no Node.js: readFileSync, o Buffer sem encoding, o caminho com __dirname, JSON.parse, callback e await — com a saída real e os erros ENOENT e EISDIR.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Ler um <span class="hl">arquivo</span></h1>
+<p class="intro">A Ana tinha três produtos guardados em <code>dados/produtos.json</code> — o arquivo que ela
+mesma escreveu na semana anterior — e queria que o programa dissesse quanto dinheiro havia parado na
+prateleira. Abrir o arquivo no editor era fácil. Fazer o programa abrir foi outra história: na primeira
+tentativa a tela encheu de números em hexadecimal; na segunda, veio um erro dizendo que o arquivo não
+existia, e o arquivo estava lá. Nesta aula você vai ler o arquivo da Ana com ela, entender por que as duas
+coisas aconteceram e sair sabendo ler qualquer arquivo sem depender de sorte.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>readFileSync</code> sem encoding devolve bytes, e o que é um <code>Buffer</code>.</li>
+  <li>O caminho certo: relativo a <code>process.cwd()</code>, não à pasta do script.</li>
+  <li>Como transformar o texto do arquivo em dado com <code>JSON.parse</code>.</li>
+  <li>As três formas de ler: síncrona, callback e <code>await</code> com <code>fs/promises</code>.</li>
+  <li>Os erros reais: <code>ENOENT</code>, <code>EISDIR</code>, JSON inválido e a promessa sem <code>await</code>.</li>
+  <li>Como decidir entre ler tudo de uma vez e ler aos pedaços.</li>
+</ul>
+</div>
+
+<h2>A ideia: a gaveta de fichas do fornecedor</h2>
+<p>O fornecedor da Ana não manda os preços por telefone: manda uma <strong>gaveta de fichas</strong>. Cada
+ficha é um produto, com nome, preço e quantidade. A gaveta fica fechada no armário; para saber o que tem
+dentro, alguém precisa <em>abrir</em>, <em>ler</em> e <em>fechar</em> de novo. Quem lê não decora: copia o
+que interessa para o caderno e devolve a ficha ao lugar.</p>
+<p>Um arquivo é essa gaveta. O programa não "vê" o conteúdo só porque o arquivo existe no disco: ele pede
+ao sistema operacional que abra o arquivo, entrega os bytes, e o Node transforma esses bytes em algo que o
+JavaScript entende. Todo o resto desta aula é sobre as três perguntas dessa entrega: <em>o que veio?</em>
+(bytes ou texto), <em>de onde veio?</em> (qual caminho), e <em>o que fazer quando não veio?</em> (o erro).</p>
+<p>E tem uma diferença em relação à gaveta de verdade: o computador não avisa que a ficha não está lá. Ele
+entrega um erro — ou, pior, entrega lixo. Por isso a aula mostra cada leitura com a saída de verdade
+embaixo, inclusive as que dão errado.</p>
+
+<h2>1. O problema: os dados estão no arquivo, não no código</h2>
+<p>O primeiro programa da Ana nem lia arquivo: ele trazia os três produtos escritos no próprio código.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+for (const p of produtos) {
+  console.log(p.nome + ': ' + p.estoque + ' em estoque');
+}
+
+$ node prateleira.js
+Caneca: 12 em estoque
+Camiseta: 5 em estoque
+Chaveiro: 40 em estoque</pre>
+<p>Funciona, e por duas semanas funcionou. O problema apareceu quando o fornecedor mudou o preço da
+camiseta: para atualizar, a Ana teria de abrir o código, achar a linha, mudar o número e salvar de novo — e
+o preço também está na planilha do fornecedor, que ninguém atualiza junto. Duas fontes para o mesmo dado é
+uma fonte a mais para errar.</p>
+<p>A solução é ter <strong>uma</strong> fonte: o arquivo. O programa passa a perguntar ao arquivo quais são
+os produtos, e o código deixa de guardar preço. É o que a gaveta de fichas faz: a verdade fica num lugar
+só, e quem precisa consulta.</p>
+
+<h2>2. Ler tudo de uma vez: <code>readFileSync</code></h2>
+<p>O jeito mais direto é o <code>readFileSync</code> do módulo <code>fs</code>: ele abre o arquivo, lê até o
+fim, fecha e devolve o conteúdo — tudo antes de a linha seguinte rodar. O nome diz o que acontece: <em>sync</em>
+de síncrono, o programa espera.</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+console.log(texto);
+
+$ node ler.js
+[
+  {
+    "id": 1,
+    "nome": "Caneca",
+    "preco": 29.9,
+    "estoque": 12
+  },
+  {
+    "id": 2,
+    "nome": "Camiseta",
+    "preco": 59.9,
+    "estoque": 5
+  },
+  {
+    "id": 3,
+    "nome": "Chaveiro",
+    "preco": 9.9,
+    "estoque": 40
+  }
+]</pre>
+<p>O que saiu é exatamente o que está no arquivo, caractere por caractere — inclusive os espaços e as
+quebras de linha que a Ana usou para deixar o JSON legível. O <code>console.log</code> não "formatou" nada:
+ele recebeu uma string e escreveu.</p>
+<p>Duas partes dessa linha merecem atenção antes de seguir:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fs</code></dt>
+  <dd>O módulo de arquivos. <code>require('node:fs')</code> carrega o que já vem embutido no Node — o
+  prefixo <code>node:</code> é opcional, mas deixa claro que não é pacote instalado. Quem lê arquivo em
+  Node carrega esse módulo na primeira linha, sempre.</dd>
+  <dt data-n="2"><code>readFileSync('dados/produtos.json', 'utf8')</code></dt>
+  <dd>A função e seus dois argumentos: o caminho do arquivo e o encoding. O caminho, aqui, é
+  <strong>relativo</strong> — o assunto da seção 4. O <code>'utf8'</code> é o que faz a diferença entre
+  receber texto e receber bytes (seção 3).</dd>
+  <dt data-n="3"><code>const texto</code></dt>
+  <dd>O que volta. Com <code>'utf8'</code>, é uma string comum do JavaScript: dá para medir com
+  <code>.length</code>, cortar com <code>.slice</code>, procurar com <code>.includes</code>. Sem o
+  encoding, volta um <code>Buffer</code> — e aí não é texto.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:Na prateleira: R$ 1054.30">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo só despeja o arquivo na tela. Termine ele para
+responder a pergunta da Ana: quanto dinheiro está parado na prateleira? Some <code>preco × estoque</code> de
+cada produto e imprima o total com duas casas decimais, começando com <code>Na prateleira: R$ </code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+console.log(texto);
+</pre>
+<pre class="out">
+[
+  {
+    "id": 1,
+    "nome": "Caneca",
+    "preco": 29.9,
+    "estoque": 12
+  },
+  {
+    "id": 2,
+    "nome": "Camiseta",
+    "preco": 59.9,
+    "estoque": 5
+  },
+  {
+    "id": 3,
+    "nome": "Chaveiro",
+    "preco": 9.9,
+    "estoque": 40
+  }
+]
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const total = produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+console.log('Na prateleira: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>3. Sem o encoding vêm bytes</h2>
+<p>A primeira tentativa da Ana foi a mais natural: chamar <code>readFileSync</code> só com o caminho. O que
+apareceu na tela não parecia o arquivo dela.</p>
+<pre class="term">const fs = require('node:fs');
+
+const bruto = fs.readFileSync('dados/produtos.json');
+console.log(bruto.length);
+console.log(bruto.subarray(0, 12));
+
+$ node semEncoding.js
+248
+&lt;Buffer 5b 0a 20 20 7b 0a 20 20 20 20 22 69&gt;</pre>
+<p>Não é lixo: são os <strong>bytes</strong> do arquivo, mostrados em hexadecimal pelo
+<code>console.log</code>. O <code>5b</code> é o <code>[</code>; o <code>0a</code> é a quebra de linha; o
+<code>20</code> é o espaço; o <code>7b</code> é o <code>{</code>. O arquivo tem 248 bytes — e 248
+<em>caracteres</em> também, porque neste caso todos os acentos... não existem: o JSON da Ana usa só letras
+sem acento. Se tivesse "Café", os dois números seriam diferentes.</p>
+<p>Um <code>Buffer</code> é a forma do Node de guardar bytes crus. Ele sabe virar texto se você disser qual
+é a codificação: <code>bruto.toString('utf8')</code> faz o mesmo que passar <code>'utf8'</code> como segundo
+argumento, e é o caminho de quem recebeu o Buffer de outro lugar (de uma rede, de um stream, de um arquivo
+binário). Sem dizer a codificação, o Node não adivinha: bytes são bytes.</p>
+<p>A regra prática: <strong>se o conteúdo é texto, passe o <code>'utf8'</code> na chamada</strong>. Se é
+imagem, PDF, zip, não passe nada e trabalhe com o Buffer — converter imagem para string só estraga os
+bytes.</p>
+
+<h2>4. O caminho é relativo a onde você rodou</h2>
+<p>Aqui está o segundo susto da Ana: o mesmo código funcionava no terminal dela e falhava quando o
+programa era chamado por um script de backup, de outra pasta. A explicação está em duas palavras que o Node
+conhece: <code>process.cwd()</code> e <code>__dirname</code>.</p>
+<pre class="term">console.log(process.cwd());
+console.log(__dirname);
+
+$ node mostrarCaminhos.js
+/home/ana/loja
+/home/ana/loja</pre>
+<p>Nesse exemplo os dois dão o mesmo resultado, e é por isso que o defeito demora a aparecer: a Ana rodou o
+programa <em>de dentro</em> de <code>/home/ana/loja</code>. <code>process.cwd()</code> é a pasta onde o
+comando foi digitado; <code>__dirname</code> é a pasta do arquivo do programa. Quando o cron chama
+<code>node /home/ana/loja/backup.js</code> a partir de <code>/</code>, o <code>cwd</code> passa a ser
+<code>/</code> — e <code>'dados/produtos.json'</code> vira <code>/dados/produtos.json</code>, que não
+existe.</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const arquivo = path.join(__dirname, 'dados', 'produtos.json');
+console.log(arquivo);
+const texto = fs.readFileSync(arquivo, 'utf8');
+console.log(texto.length, 'caracteres');
+
+$ node comPath.js
+/home/ana/loja/dados/produtos.json
+248 caracteres</pre>
+<p><code>path.join</code> monta o caminho com o separador do sistema (no Linux <code>/</code>, no Windows
+<code>\</code>) e resolve as barras duplicadas. Com <code>__dirname</code> na frente, o programa lê o
+arquivo certo não importa de onde foi chamado — e é isso que se quer em script de cron, em teste e em
+serviço.</p>
+<p>E quando o caminho está errado, o erro é este:</p>
+<pre class="term">const fs = require('node:fs');
+const texto = fs.readFileSync('produtos.json', 'utf8');
+console.log(texto);
+
+$ node errado.js
+Error: ENOENT: no such file or directory, open 'produtos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « as linhas internas do Node foram cortadas</pre>
+<p>Leia a mensagem em pedaços: <code>ENOENT</code> é o código do erro (<em>Error NO ENTry</em>, "arquivo
+não encontrado"); <code>no such file or directory</code> é a tradução; <code>open 'produtos.json'</code> é a
+operação que falhou e o caminho que o Node tentou. O caminho aparece <strong>como o programa passou</strong>,
+não como o arquivo está no disco — e é por isso que a mensagem mostra <code>'produtos.json'</code>, sem
+<code>dados/</code>: o programa procurou no lugar errado.</p>
+
+<h2>5. <code>JSON.parse</code>: quando o texto guarda dado</h2>
+<p>Até aqui, o programa tem uma string enorme. Para o JavaScript, ela é só texto: <code>texto.length</code>
+funciona, <code>texto[0]</code> devolve <code>[</code>, mas não dá para perguntar o preço do primeiro
+produto. Quem transforma o texto em array e objetos é o <code>JSON.parse</code>.</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+const produtos = JSON.parse(texto);
+
+console.log(produtos.length);
+const total = produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+console.log('Na prateleira: R$', total.toFixed(2));
+
+$ node total.js
+3
+Na prateleira: R$ 1054.30</pre>
+<p>Repare na diferença: antes, <code>console.log(texto)</code> despejava o arquivo; agora,
+<code>produtos</code> é um array de verdade, com três objetos, e cada um tem <code>.nome</code>,
+<code>.preco</code> e <code>.estoque</code>. A conta <code>29.9 × 12 + 59.9 × 5 + 9.9 × 40</code> dá
+1.054,30 — e o <code>toFixed(2)</code> é o que garante as duas casas decimais, porque
+<code>1054.3</code> sairia sem o zero.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>JSON.parse(texto)</code></dt>
+  <dd>Lê a string e devolve o valor que ela representa. Se o texto não for JSON válido, lança
+  <code>SyntaxError</code> — e é aí que a maioria dos programas quebra na primeira execução.</dd>
+  <dt data-n="2"><code>produtos.reduce(…)</code></dt>
+  <dd>Percorre o array acumulando um valor. O <code>0</code> no fim é o começo da soma; sem ele, o primeiro
+  elemento viraria o acumulador e a conta sairia errada.</dd>
+  <dt data-n="3"><code>toFixed(2)</code></dt>
+  <dd>Devolve uma string com duas casas. É formatação, não arredondamento de dinheiro: para valor
+  monetário de verdade, o guia volta ao assunto em <em>Números e precisão</em>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca, Camiseta, Chaveiro">
+<p class="try-task"><strong>Missão:</strong> o array está na mão e o <code>console.log</code> mostra a
+estrutura inteira. Troque a última linha para imprimir só os nomes, separados por vírgula e espaço:
+<code>Caneca, Camiseta, Chaveiro</code>.</p>
+<pre class="net">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+console.log(produtos);
+</pre>
+<pre class="out">
+[
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+]
+</pre>
+<pre class="solucao">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+console.log(produtos.map((p) =&gt; p.nome).join(', '));
+</pre>
+</div>
+
+<h2>6. A versão que não trava: <code>readFile</code> com callback</h2>
+<p>O <code>readFileSync</code> tem um defeito de projeto para servidor: enquanto o disco responde, o programa
+inteiro espera. Num script de dez linhas isso é irrelevante; num servidor que atende dez pessoas ao mesmo
+tempo, é uma fila. A versão assíncrona não espera: ela registra o que fazer quando o arquivo chegar e
+devolve o controle na hora.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.readFile('dados/produtos.json', 'utf8', (erro, texto) =&gt; {
+  if (erro) {
+    console.error('não consegui ler:', erro.code);
+    return;
+  }
+  console.log('li', texto.length, 'caracteres');
+});
+
+console.log('pedido enviado');
+
+$ node assincrono.js
+pedido enviado
+li 248 caracteres</pre>
+<p>A ordem da saída é a lição: <code>pedido enviado</code> apareceu <strong>antes</strong> da leitura,
+porque o <code>fs.readFile</code> voltou na hora e só chamou a função depois. Essa função é o
+<em>callback</em>, e ela recebe primeiro o erro e depois o resultado — o contrário do que a intuição pede,
+mas é o padrão do Node: <strong>erro primeiro</strong>, para ninguém esquecer de checar.</p>
+<p>O <code>if (erro)</code> no começo não é enfeite. Sem ele, um arquivo que não existe vira
+<code>texto</code> igual a <code>undefined</code>, e o programa segue com um valor que não é texto — o
+defeito aparece três funções depois, longe da causa. Com o <code>return</code>, o caminho de erro termina
+ali.</p>
+
+<h2>7. Com <code>await</code>: <code>fs/promises</code></h2>
+<p>Callback funciona, mas aninha: ler um arquivo, depois outro, depois gravar vira três funções dentro de
+outras três. O Node tem a mesma leitura em forma de promessa, no módulo <code>fs/promises</code>, e aí o
+<code>await</code> deixa o código parecido com a versão síncrona — sem travar o programa.</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  const produtos = JSON.parse(texto);
+  console.log(produtos.map((p) =&gt; p.nome).join(', '));
+}
+
+main();
+
+$ node comAwait.js
+Caneca, Camiseta, Chaveiro</pre>
+<p>Três detalhes que explicam por que esse é o jeito preferido hoje:</p>
+<ul>
+  <li><code>require('node:fs/promises')</code> é outro módulo: as mesmas funções, devolvendo promessa. O
+  <code>readFile</code> daqui <strong>não</strong> aceita callback.</li>
+  <li><code>await</code> só existe dentro de função <code>async</code>. Por isso o <code>main()</code> e a
+  chamada no fim — ou o <code>await</code> no topo do arquivo, que o Node também aceita em módulo ES.</li>
+  <li>Se a leitura falhar, o <code>await</code> lança. Sem <code>try/catch</code>, a promessa rejeitada
+  derruba o processo com <code>UnhandledPromiseRejection</code> — o assunto de <em>Quando dá errado</em>.</li>
+</ul>
+
+<div class="trynode" data-modo="js" data-goal="texto:li 248 caracteres">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo lê o arquivo e imprime uma promessa, porque
+esqueceu o <code>await</code>. Conserte para ler o arquivo de verdade e imprimir
+<code>li 248 caracteres</code>.</p>
+<pre class="net">
+const fs = require('node:fs/promises');
+const texto = fs.readFile('dados/produtos.json', 'utf8');
+console.log(texto);
+</pre>
+<pre class="out">
+Promise { &lt;pending&gt; }
+</pre>
+<pre class="solucao">
+const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  console.log('li', texto.length, 'caracteres');
+}
+
+main();
+</pre>
+</div>
+
+<h2>Formas diferentes de ler o mesmo arquivo</h2>
+<p>Existem quatro jeitos de ler, e a escolha não é gosto: é o que o programa precisa fazer enquanto o
+arquivo chega.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro leituras do <code>fs</code></caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O programa espera?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>readFileSync</code></td><td><code>fs.readFileSync(p, 'utf8')</code></td><td>sim</td><td>script curto, teste, arquivo pequeno e já esperado</td></tr>
+<tr><td>callback</td><td><code>fs.readFile(p, 'utf8', (e, t) =&gt; …)</code></td><td>não</td><td>código antigo, ou quando a função já é um callback</td></tr>
+<tr><td>promessa</td><td><code>await fs.readFile(p, 'utf8')</code></td><td>não</td><td>servidor, CLI e qualquer código novo</td></tr>
+<tr><td>stream</td><td><code>fs.createReadStream(p)</code></td><td>não</td><td>arquivo grande (log, CSV, vídeo): chega aos pedaços</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre os três primeiros é só <em>como</em> o resultado chega; a diferença do stream é outra:
+ele não carrega o arquivo inteiro na memória. Um log de 2 GB lido com <code>readFile</code> derruba o
+processo; lido com stream, passa.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o arquivo existe, o caminho não</strong>
+<p>O programa dizia <code>ENOENT</code> e o arquivo estava na pasta. O caminho era
+<code>'produtos.json'</code>, mas o arquivo estava em <code>dados/</code> — e o programa rodava da raiz do
+projeto. O erro não é "o arquivo sumiu": é "o programa procurou no lugar errado". O conserto foi
+<code>path.join(__dirname, 'dados', 'produtos.json')</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>EISDIR</code>, o caminho é uma pasta</strong>
+<p>A Ana passou <code>'dados'</code> em vez de <code>'dados/produtos.json'</code>:</p>
+<pre class="term">const fs = require('node:fs');
+const texto = fs.readFileSync('dados', 'utf8');
+
+$ node pasta.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>EISDIR</code> é "operação ilegal num diretório": o sistema abriu a pasta, mas ler o conteúdo dela
+como se fosse um arquivo não dá. A mensagem não tem caminho nenhum, o que confunde; o conserto é apontar
+para o arquivo, não para a pasta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o JSON inválido</strong>
+<p>O fornecedor mandou o arquivo com uma vírgula sobrando antes do <code>}</code>. A leitura do arquivo deu
+certo; quem parou o programa foi a interpretação:</p>
+<pre class="term">try {
+  JSON.parse('{"nome": "Caneca",}');
+} catch (e) {
+  console.log(e.name);
+}
+
+$ node jsonInvalido.js
+SyntaxError</pre>
+<p>O <code>JSON.parse</code> lança <code>SyntaxError</code>, e a mensagem completa varia com a versão do
+Node (no laboratório: <code>Expected double-quoted property name in JSON at position 18</code>). Sem o
+<code>try/catch</code>, o programa inteiro para. Por isso vale separar as duas coisas no código: ler pode
+falhar (erro de sistema) e interpretar pode falhar (erro de formato).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a promessa sem <code>await</code></strong>
+<p>O servidor da Ana registrava "arquivo lido" e caía minutos depois. O código chamava
+<code>fs.promises.readFile</code> sem <code>await</code> e sem <code>.catch</code>: a leitura falhava
+depois, quando ninguém estava olhando, e o Node encerrava o processo com
+<code>UnhandledPromiseRejection</code>. O conserto foi uma palavra — <code>await</code> — e o
+<code>try/catch</code> voltou a funcionar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o acento que virou "Ã§"</strong>
+<p>O arquivo do fornecedor estava em <code>latin1</code> e a Ana leu com <code>utf8</code>: "São Paulo"
+virou "SÃ£o Paulo". O arquivo não estava corrompido; a codificação é que estava errada. O conserto foi ler
+com <code>'latin1'</code> e gravar de volta em <code>utf8</code>. Na dúvida, abra o arquivo num editor que
+mostra a codificação antes de escrever o código.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções que aparecem nesta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.readFileSync(p, 'utf8')</code></td><td>string</td><td>sem <code>'utf8'</code>, devolve <code>Buffer</code></td></tr>
+<tr><td><code>fs.readFile(p, 'utf8', cb)</code></td><td>nada (chama <code>cb(erro, texto)</code>)</td><td>erro primeiro, sempre</td></tr>
+<tr><td><code>await fs.readFile(p, 'utf8')</code></td><td>string</td><td>módulo <code>node:fs/promises</code></td></tr>
+<tr><td><code>fs.createReadStream(p)</code></td><td>stream</td><td>eventos <code>data</code>, <code>end</code>, <code>error</code></td></tr>
+<tr><td><code>path.join(__dirname, …)</code></td><td>string</td><td>funciona de qualquer pasta</td></tr>
+<tr><td><code>JSON.parse(texto)</code></td><td>objeto/array</td><td>lança <code>SyntaxError</code> se o texto não for JSON</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … open 'x'</code></td><td>caminho errado, ou relativo a outra pasta</td><td>montar com <code>__dirname</code></td></tr>
+<tr><td><code>EISDIR … read</code></td><td>o caminho é uma pasta</td><td>apontar para o arquivo dentro dela</td></tr>
+<tr><td><code>&lt;Buffer …&gt;</code> na tela</td><td>faltou o <code>'utf8'</code></td><td>passar o encoding, ou usar <code>.toString('utf8')</code></td></tr>
+<tr><td><code>Unexpected token … is not valid JSON</code></td><td>vírgula, aspas ou comentário no arquivo</td><td>validar o JSON e tratar com <code>try/catch</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td>promessa sem <code>await</code> ou <code>.catch</code></td><td><code>await</code> dentro de <code>try/catch</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para ler o arquivo e transformar em dado:
+<code>const produtos = JSON.<input data-answer="parse">(fs.readFileSync('dados/produtos.json', <input data-answer="'utf8'">));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função devolve a pasta onde o comando foi digitado?
+<code>process.<input data-answer="cwd()|cwd"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>fs.readFileSync('dados/produtos.json')</code> devolve, sem o segundo argumento?</p>
+<label><input type="radio" name="q1"> Uma string com o texto do arquivo</label>
+<label><input type="radio" name="q1"> Um Buffer com os bytes do arquivo</label>
+<label><input type="radio" name="q1"> Um objeto já convertido do JSON</label>
+<label><input type="radio" name="q1"> Um erro, porque o encoding é obrigatório</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O programa funciona no terminal da Ana e falha no cron. Qual é a explicação mais provável?</p>
+<label><input type="radio" name="q2"> O cron não tem permissão de ler arquivos</label>
+<label><input type="radio" name="q2"> O Node do cron é outra versão</label>
+<label><input type="radio" name="q2"> O caminho é relativo ao <code>cwd</code>, que mudou</label>
+<label><input type="radio" name="q2"> O arquivo é apagado toda noite</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Num callback do <code>fs.readFile</code>, qual é o primeiro parâmetro?</p>
+<label><input type="radio" name="q3"> O erro (ou <code>null</code>, se deu certo)</label>
+<label><input type="radio" name="q3"> O texto do arquivo</label>
+<label><input type="radio" name="q3"> O caminho do arquivo</label>
+<label><input type="radio" name="q3"> O tamanho em bytes</label>
+</div>
+
+<h2>Missão final: um arquivo que não existe</h2>
+<p>A Ana vai rodar o programa num servidor onde o arquivo pode não existir — e ela não quer o processo
+morrendo por isso. A caixa abaixo lê <code>dados/produtos.json</code>, que existe. Sua tarefa: trocar o
+nome para um arquivo que <strong>não</strong> existe e tratar o erro para imprimir <code>sem arquivo</code>
+em vez de deixar o programa quebrar.</p>
+<div class="trynode" data-modo="js" data-goal="texto:sem arquivo">
+<p class="try-task"><strong>Missão:</strong> leia <code>dados/produtos.csv</code> (que não existe) dentro de
+um <code>try/catch</code> e imprima <code>sem arquivo</code> quando o código do erro for
+<code>ENOENT</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+console.log(texto.length);
+</pre>
+<pre class="out">
+248
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+try {
+  const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+  console.log(texto.length);
+} catch (e) {
+  if (e.code === 'ENOENT') console.log('sem arquivo');
+  else throw e;
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>readFileSync</code> sem encoding devolve <code>Buffer</code>; com <code>'utf8'</code>, devolve string — e string é o que o <code>JSON.parse</code> precisa.</li>
+  <li>O caminho relativo é relativo a <code>process.cwd()</code>, não à pasta do script: monte com <code>path.join(__dirname, …)</code>.</li>
+  <li><code>JSON.parse</code> transforma texto em dado e lança <code>SyntaxError</code> quando o texto não é JSON válido.</li>
+  <li><code>fs.readFile</code> chama o callback com o erro primeiro; <code>fs/promises</code> com <code>await</code> faz o mesmo sem aninhar.</li>
+  <li>Todo erro do <code>fs</code> tem <code>code</code>: trate <code>ENOENT</code> como estado normal e deixe os outros subirem.</li>
+  <li>Arquivo grande se lê com <code>createReadStream</code>, não com <code>readFile</code>: o arquivo inteiro na memória derruba o processo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

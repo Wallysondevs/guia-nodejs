@@ -1,0 +1,758 @@
+[
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "index.html",
+  "titulo": "Início"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "o-que-e-node.html",
+  "titulo": "O que é o Node"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "instalar-node.html",
+  "titulo": "Instalar o Node"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "primeiro-script.html",
+  "titulo": "O primeiro script"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "repl.html",
+  "titulo": "O REPL"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "npm-e-package-json.html",
+  "titulo": "npm e package.json"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "terminal.html",
+  "titulo": "O terminal"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Começando",
+  "arquivo": "editor-e-guia.html",
+  "titulo": "O editor e o guia"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "variaveis-e-tipos.html",
+  "titulo": "Variáveis e tipos"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "strings.html",
+  "titulo": "Strings"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "arrays.html",
+  "titulo": "Arrays"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "objetos.html",
+  "titulo": "Objetos"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "funcoes.html",
+  "titulo": "Funções"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "arrow-e-this.html",
+  "titulo": "Arrow e this"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "desestruturacao.html",
+  "titulo": "Desestruturação"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "spread-e-rest.html",
+  "titulo": "Spread e rest"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "map-filter-reduce.html",
+  "titulo": "Map, filter e reduce"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "JavaScript no Node",
+  "arquivo": "json.html",
+  "titulo": "JSON"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Módulos",
+  "arquivo": "commonjs.html",
+  "titulo": "CommonJS"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Módulos",
+  "arquivo": "require.html",
+  "titulo": "require"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Módulos",
+  "arquivo": "modulos-proprios.html",
+  "titulo": "Módulos próprios"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Módulos",
+  "arquivo": "esm.html",
+  "titulo": "Módulos ES"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "ler-arquivo.html",
+  "titulo": "Ler um arquivo"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "gravar-arquivo.html",
+  "titulo": "Gravar um arquivo"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "acrescentar.html",
+  "titulo": "Acrescentar"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "listar-pasta.html",
+  "titulo": "Listar uma pasta"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "caminhos.html",
+  "titulo": "Caminhos"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "apagar-e-copiar.html",
+  "titulo": "Apagar e copiar"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "json-no-disco.html",
+  "titulo": "JSON no disco"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Arquivos",
+  "arquivo": "erros-do-fs.html",
+  "titulo": "Erros do fs"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "process-argv.html",
+  "titulo": "Argumentos"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "process-env.html",
+  "titulo": "Variáveis de ambiente"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "stdin-stdout.html",
+  "titulo": "Entrada e saída"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "exit-codes.html",
+  "titulo": "Código de saída"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "timers.html",
+  "titulo": "Timers"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "datas.html",
+  "titulo": "Datas"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Processo e terminal",
+  "arquivo": "os-info.html",
+  "titulo": "Informações do sistema"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Primeiro servidor",
+  "arquivo": "primeiro-servidor.html",
+  "titulo": "O primeiro servidor"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Primeiro servidor",
+  "arquivo": "rotas.html",
+  "titulo": "Rotas"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Primeiro servidor",
+  "arquivo": "resposta-json.html",
+  "titulo": "Responder JSON"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Primeiro servidor",
+  "arquivo": "status-e-headers.html",
+  "titulo": "Status e cabeçalhos"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Primeiro servidor",
+  "arquivo": "formulario.html",
+  "titulo": "Formulário"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Erros",
+  "arquivo": "try-catch.html",
+  "titulo": "try/catch"
+ },
+ {
+  "nivel": "n1",
+  "grupo": "Erros",
+  "arquivo": "erros-customizados.html",
+  "titulo": "Erros customizados"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "metodos.html",
+  "titulo": "Métodos"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "corpo-json.html",
+  "titulo": "Corpo JSON"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "querystring.html",
+  "titulo": "Query string"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "arquivos-estaticos.html",
+  "titulo": "Arquivos estáticos"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "nao-encontrado.html",
+  "titulo": "O 404"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "middlewares.html",
+  "titulo": "Middlewares"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "logs.html",
+  "titulo": "Logs"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "erros-http.html",
+  "titulo": "Erros HTTP"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "HTTP de verdade",
+  "arquivo": "upload.html",
+  "titulo": "Upload"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "callbacks.html",
+  "titulo": "Callbacks"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "promises.html",
+  "titulo": "Promises"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "async-await.html",
+  "titulo": "async/await"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "event-loop.html",
+  "titulo": "O event loop"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "concorrencia.html",
+  "titulo": "Concorrência"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "timeout-e-abort.html",
+  "titulo": "Timeout e abort"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Assíncrono",
+  "arquivo": "fila-de-tarefas.html",
+  "titulo": "Fila de tarefas"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "buffer.html",
+  "titulo": "Buffer"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "stream-leitura.html",
+  "titulo": "Stream de leitura"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "stream-escrita.html",
+  "titulo": "Stream de escrita"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "pipe.html",
+  "titulo": "pipe"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "transform.html",
+  "titulo": "Transform"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Streams e buffers",
+  "arquivo": "backpressure.html",
+  "titulo": "Backpressure"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Eventos",
+  "arquivo": "event-emitter.html",
+  "titulo": "EventEmitter"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Eventos",
+  "arquivo": "eventos-proprios.html",
+  "titulo": "Eventos próprios"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Eventos",
+  "arquivo": "sinais.html",
+  "titulo": "Sinais"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Eventos",
+  "arquivo": "erros-nao-tratados.html",
+  "titulo": "Erros não tratados"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "assert.html",
+  "titulo": "assert"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "testes.html",
+  "titulo": "Testes"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "depurar.html",
+  "titulo": "Depurar"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "console-e-log.html",
+  "titulo": "console e log"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "medir-tempo.html",
+  "titulo": "Medir tempo"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Testes e depuração",
+  "arquivo": "memoria.html",
+  "titulo": "Memória"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "npm-install.html",
+  "titulo": "npm install"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "semver.html",
+  "titulo": "Semver"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "dependencias.html",
+  "titulo": "Dependências"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "scripts.html",
+  "titulo": "Scripts"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "publicar-pacote.html",
+  "titulo": "Publicar pacote"
+ },
+ {
+  "nivel": "n2",
+  "grupo": "Pacotes",
+  "arquivo": "seguranca-dependencias.html",
+  "titulo": "Segurança"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "deploy.html",
+  "titulo": "Deploy"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "systemd.html",
+  "titulo": "systemd"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "reverse-proxy.html",
+  "titulo": "Reverse proxy"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "https.html",
+  "titulo": "HTTPS"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "cache.html",
+  "titulo": "Cache"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "rate-limit.html",
+  "titulo": "Rate limit"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "cabecalhos-seguranca.html",
+  "titulo": "Cabeçalhos de segurança"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Servidor em produção",
+  "arquivo": "logs-estruturados.html",
+  "titulo": "Logs estruturados"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Desempenho",
+  "arquivo": "profiler.html",
+  "titulo": "Profiler"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Desempenho",
+  "arquivo": "memoria-avancada.html",
+  "titulo": "Memória"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Desempenho",
+  "arquivo": "streams-grandes.html",
+  "titulo": "Streams grandes"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Desempenho",
+  "arquivo": "cache-em-memoria.html",
+  "titulo": "Cache em memória"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Desempenho",
+  "arquivo": "teste-de-carga.html",
+  "titulo": "Teste de carga"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "camadas.html",
+  "titulo": "Camadas"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "configuracoes.html",
+  "titulo": "Configurações"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "injecao.html",
+  "titulo": "Injeção"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "erros-de-aplicacao.html",
+  "titulo": "Erros de aplicação"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "observabilidade.html",
+  "titulo": "Observabilidade"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Arquitetura",
+  "arquivo": "testes-de-integracao.html",
+  "titulo": "Testes de integração"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Node moderno",
+  "arquivo": "fetch.html",
+  "titulo": "fetch"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Node moderno",
+  "arquivo": "abort-controller.html",
+  "titulo": "AbortController"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Node moderno",
+  "arquivo": "top-level-await.html",
+  "titulo": "Top-level await"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Node moderno",
+  "arquivo": "esm-avancado.html",
+  "titulo": "ESM avançado"
+ },
+ {
+  "nivel": "n3",
+  "grupo": "Node moderno",
+  "arquivo": "web-streams.html",
+  "titulo": "Web Streams"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-calculadora.html",
+  "titulo": "Calculadora"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-tarefas.html",
+  "titulo": "Lista de tarefas"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-notas.html",
+  "titulo": "Notas"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-agenda.html",
+  "titulo": "Agenda"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-encurtador.html",
+  "titulo": "Encurtador"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-upload.html",
+  "titulo": "Upload"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-api-produtos.html",
+  "titulo": "API de produtos"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-log.html",
+  "titulo": "Analisador de log"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-site-estatico.html",
+  "titulo": "Site estático"
+ },
+ {
+  "nivel": "proj",
+  "grupo": "Projetos",
+  "arquivo": "projeto-sse.html",
+  "titulo": "Chat SSE"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-fs.html",
+  "titulo": "fs"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-path.html",
+  "titulo": "path"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-http.html",
+  "titulo": "http"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-process.html",
+  "titulo": "process"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-buffer.html",
+  "titulo": "Buffer"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-stream.html",
+  "titulo": "stream"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-eventos.html",
+  "titulo": "Eventos"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-erros.html",
+  "titulo": "Erros"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-cli.html",
+  "titulo": "CLI"
+ },
+ {
+  "nivel": "ref",
+  "grupo": "Referência",
+  "arquivo": "ref-pacotes.html",
+  "titulo": "Pacotes"
+ }
+]

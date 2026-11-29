@@ -1,0 +1,636 @@
+{
+ "n1": {
+  "nome": "Nível 1 · Iniciante",
+  "curto": "Iniciante",
+  "desc": "O Node do zero: o primeiro script, os arquivos da Ana, o terminal e o primeiro servidor",
+  "grupos": [
+   {
+    "grupo": "Começando",
+    "itens": [
+     [
+      "index.html",
+      "Início"
+     ],
+     [
+      "o-que-e-node.html",
+      "O que é o Node"
+     ],
+     [
+      "instalar-node.html",
+      "Instalar o Node"
+     ],
+     [
+      "primeiro-script.html",
+      "O primeiro script"
+     ],
+     [
+      "repl.html",
+      "O REPL"
+     ],
+     [
+      "npm-e-package-json.html",
+      "npm e package.json"
+     ],
+     [
+      "terminal.html",
+      "O terminal"
+     ],
+     [
+      "editor-e-guia.html",
+      "O editor e o guia"
+     ]
+    ]
+   },
+   {
+    "grupo": "JavaScript no Node",
+    "itens": [
+     [
+      "variaveis-e-tipos.html",
+      "Variáveis e tipos"
+     ],
+     [
+      "strings.html",
+      "Strings"
+     ],
+     [
+      "arrays.html",
+      "Arrays"
+     ],
+     [
+      "objetos.html",
+      "Objetos"
+     ],
+     [
+      "funcoes.html",
+      "Funções"
+     ],
+     [
+      "arrow-e-this.html",
+      "Arrow e this"
+     ],
+     [
+      "desestruturacao.html",
+      "Desestruturação"
+     ],
+     [
+      "spread-e-rest.html",
+      "Spread e rest"
+     ],
+     [
+      "map-filter-reduce.html",
+      "Map, filter e reduce"
+     ],
+     [
+      "json.html",
+      "JSON"
+     ]
+    ]
+   },
+   {
+    "grupo": "Módulos",
+    "itens": [
+     [
+      "commonjs.html",
+      "CommonJS"
+     ],
+     [
+      "require.html",
+      "require"
+     ],
+     [
+      "modulos-proprios.html",
+      "Módulos próprios"
+     ],
+     [
+      "esm.html",
+      "Módulos ES"
+     ]
+    ]
+   },
+   {
+    "grupo": "Arquivos",
+    "itens": [
+     [
+      "ler-arquivo.html",
+      "Ler um arquivo"
+     ],
+     [
+      "gravar-arquivo.html",
+      "Gravar um arquivo"
+     ],
+     [
+      "acrescentar.html",
+      "Acrescentar"
+     ],
+     [
+      "listar-pasta.html",
+      "Listar uma pasta"
+     ],
+     [
+      "caminhos.html",
+      "Caminhos"
+     ],
+     [
+      "apagar-e-copiar.html",
+      "Apagar e copiar"
+     ],
+     [
+      "json-no-disco.html",
+      "JSON no disco"
+     ],
+     [
+      "erros-do-fs.html",
+      "Erros do fs"
+     ]
+    ]
+   },
+   {
+    "grupo": "Processo e terminal",
+    "itens": [
+     [
+      "process-argv.html",
+      "Argumentos"
+     ],
+     [
+      "process-env.html",
+      "Variáveis de ambiente"
+     ],
+     [
+      "stdin-stdout.html",
+      "Entrada e saída"
+     ],
+     [
+      "exit-codes.html",
+      "Código de saída"
+     ],
+     [
+      "timers.html",
+      "Timers"
+     ],
+     [
+      "datas.html",
+      "Datas"
+     ],
+     [
+      "os-info.html",
+      "Informações do sistema"
+     ]
+    ]
+   },
+   {
+    "grupo": "Primeiro servidor",
+    "itens": [
+     [
+      "primeiro-servidor.html",
+      "O primeiro servidor"
+     ],
+     [
+      "rotas.html",
+      "Rotas"
+     ],
+     [
+      "resposta-json.html",
+      "Responder JSON"
+     ],
+     [
+      "status-e-headers.html",
+      "Status e cabeçalhos"
+     ],
+     [
+      "formulario.html",
+      "Formulário"
+     ]
+    ]
+   },
+   {
+    "grupo": "Erros",
+    "itens": [
+     [
+      "try-catch.html",
+      "try/catch"
+     ],
+     [
+      "erros-customizados.html",
+      "Erros customizados"
+     ]
+    ]
+   }
+  ]
+ },
+ "n2": {
+  "nome": "Nível 2 · Intermediário",
+  "curto": "Intermediário",
+  "desc": "HTTP de verdade, assíncrono, streams, eventos, testes e pacotes",
+  "grupos": [
+   {
+    "grupo": "HTTP de verdade",
+    "itens": [
+     [
+      "metodos.html",
+      "Métodos"
+     ],
+     [
+      "corpo-json.html",
+      "Corpo JSON"
+     ],
+     [
+      "querystring.html",
+      "Query string"
+     ],
+     [
+      "arquivos-estaticos.html",
+      "Arquivos estáticos"
+     ],
+     [
+      "nao-encontrado.html",
+      "O 404"
+     ],
+     [
+      "middlewares.html",
+      "Middlewares"
+     ],
+     [
+      "logs.html",
+      "Logs"
+     ],
+     [
+      "erros-http.html",
+      "Erros HTTP"
+     ],
+     [
+      "upload.html",
+      "Upload"
+     ]
+    ]
+   },
+   {
+    "grupo": "Assíncrono",
+    "itens": [
+     [
+      "callbacks.html",
+      "Callbacks"
+     ],
+     [
+      "promises.html",
+      "Promises"
+     ],
+     [
+      "async-await.html",
+      "async/await"
+     ],
+     [
+      "event-loop.html",
+      "O event loop"
+     ],
+     [
+      "concorrencia.html",
+      "Concorrência"
+     ],
+     [
+      "timeout-e-abort.html",
+      "Timeout e abort"
+     ],
+     [
+      "fila-de-tarefas.html",
+      "Fila de tarefas"
+     ]
+    ]
+   },
+   {
+    "grupo": "Streams e buffers",
+    "itens": [
+     [
+      "buffer.html",
+      "Buffer"
+     ],
+     [
+      "stream-leitura.html",
+      "Stream de leitura"
+     ],
+     [
+      "stream-escrita.html",
+      "Stream de escrita"
+     ],
+     [
+      "pipe.html",
+      "pipe"
+     ],
+     [
+      "transform.html",
+      "Transform"
+     ],
+     [
+      "backpressure.html",
+      "Backpressure"
+     ]
+    ]
+   },
+   {
+    "grupo": "Eventos",
+    "itens": [
+     [
+      "event-emitter.html",
+      "EventEmitter"
+     ],
+     [
+      "eventos-proprios.html",
+      "Eventos próprios"
+     ],
+     [
+      "sinais.html",
+      "Sinais"
+     ],
+     [
+      "erros-nao-tratados.html",
+      "Erros não tratados"
+     ]
+    ]
+   },
+   {
+    "grupo": "Testes e depuração",
+    "itens": [
+     [
+      "assert.html",
+      "assert"
+     ],
+     [
+      "testes.html",
+      "Testes"
+     ],
+     [
+      "depurar.html",
+      "Depurar"
+     ],
+     [
+      "console-e-log.html",
+      "console e log"
+     ],
+     [
+      "medir-tempo.html",
+      "Medir tempo"
+     ],
+     [
+      "memoria.html",
+      "Memória"
+     ]
+    ]
+   },
+   {
+    "grupo": "Pacotes",
+    "itens": [
+     [
+      "npm-install.html",
+      "npm install"
+     ],
+     [
+      "semver.html",
+      "Semver"
+     ],
+     [
+      "dependencias.html",
+      "Dependências"
+     ],
+     [
+      "scripts.html",
+      "Scripts"
+     ],
+     [
+      "publicar-pacote.html",
+      "Publicar pacote"
+     ],
+     [
+      "seguranca-dependencias.html",
+      "Segurança"
+     ]
+    ]
+   }
+  ]
+ },
+ "n3": {
+  "nome": "Nível 3 · Avançado",
+  "curto": "Avançado",
+  "desc": "Produção, desempenho, arquitetura e o Node de hoje",
+  "grupos": [
+   {
+    "grupo": "Servidor em produção",
+    "itens": [
+     [
+      "deploy.html",
+      "Deploy"
+     ],
+     [
+      "systemd.html",
+      "systemd"
+     ],
+     [
+      "reverse-proxy.html",
+      "Reverse proxy"
+     ],
+     [
+      "https.html",
+      "HTTPS"
+     ],
+     [
+      "cache.html",
+      "Cache"
+     ],
+     [
+      "rate-limit.html",
+      "Rate limit"
+     ],
+     [
+      "cabecalhos-seguranca.html",
+      "Cabeçalhos de segurança"
+     ],
+     [
+      "logs-estruturados.html",
+      "Logs estruturados"
+     ]
+    ]
+   },
+   {
+    "grupo": "Desempenho",
+    "itens": [
+     [
+      "profiler.html",
+      "Profiler"
+     ],
+     [
+      "memoria-avancada.html",
+      "Memória"
+     ],
+     [
+      "streams-grandes.html",
+      "Streams grandes"
+     ],
+     [
+      "cache-em-memoria.html",
+      "Cache em memória"
+     ],
+     [
+      "teste-de-carga.html",
+      "Teste de carga"
+     ]
+    ]
+   },
+   {
+    "grupo": "Arquitetura",
+    "itens": [
+     [
+      "camadas.html",
+      "Camadas"
+     ],
+     [
+      "configuracoes.html",
+      "Configurações"
+     ],
+     [
+      "injecao.html",
+      "Injeção"
+     ],
+     [
+      "erros-de-aplicacao.html",
+      "Erros de aplicação"
+     ],
+     [
+      "observabilidade.html",
+      "Observabilidade"
+     ],
+     [
+      "testes-de-integracao.html",
+      "Testes de integração"
+     ]
+    ]
+   },
+   {
+    "grupo": "Node moderno",
+    "itens": [
+     [
+      "fetch.html",
+      "fetch"
+     ],
+     [
+      "abort-controller.html",
+      "AbortController"
+     ],
+     [
+      "top-level-await.html",
+      "Top-level await"
+     ],
+     [
+      "esm-avancado.html",
+      "ESM avançado"
+     ],
+     [
+      "web-streams.html",
+      "Web Streams"
+     ]
+    ]
+   }
+  ]
+ },
+ "proj": {
+  "nome": "Projetos",
+  "curto": "Projetos",
+  "desc": "Dez programas inteiros, em versões que rodam",
+  "grupos": [
+   {
+    "grupo": "Projetos",
+    "itens": [
+     [
+      "projeto-calculadora.html",
+      "Calculadora"
+     ],
+     [
+      "projeto-tarefas.html",
+      "Lista de tarefas"
+     ],
+     [
+      "projeto-notas.html",
+      "Notas"
+     ],
+     [
+      "projeto-agenda.html",
+      "Agenda"
+     ],
+     [
+      "projeto-encurtador.html",
+      "Encurtador"
+     ],
+     [
+      "projeto-upload.html",
+      "Upload"
+     ],
+     [
+      "projeto-api-produtos.html",
+      "API de produtos"
+     ],
+     [
+      "projeto-log.html",
+      "Analisador de log"
+     ],
+     [
+      "projeto-site-estatico.html",
+      "Site estático"
+     ],
+     [
+      "projeto-sse.html",
+      "Chat SSE"
+     ]
+    ]
+   }
+  ]
+ },
+ "ref": {
+  "nome": "Referência",
+  "curto": "Referência",
+  "desc": "Consulta rápida, com exemplo e saída reais",
+  "grupos": [
+   {
+    "grupo": "Referência",
+    "itens": [
+     [
+      "ref-fs.html",
+      "fs"
+     ],
+     [
+      "ref-path.html",
+      "path"
+     ],
+     [
+      "ref-http.html",
+      "http"
+     ],
+     [
+      "ref-process.html",
+      "process"
+     ],
+     [
+      "ref-buffer.html",
+      "Buffer"
+     ],
+     [
+      "ref-stream.html",
+      "stream"
+     ],
+     [
+      "ref-eventos.html",
+      "Eventos"
+     ],
+     [
+      "ref-erros.html",
+      "Erros"
+     ],
+     [
+      "ref-cli.html",
+      "CLI"
+     ],
+     [
+      "ref-pacotes.html",
+      "Pacotes"
+     ]
+    ]
+   }
+  ]
+ }
+}
