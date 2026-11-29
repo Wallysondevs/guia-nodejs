@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notas | Guia Node.js</title>
+<meta name="description" content="Projeto de notas no terminal: uma pasta, um arquivo por ideia, nome seguro a partir do título, listar, ler, buscar e apagar — quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Notas</span>: uma ficha por ideia</h1>
+<p class="intro">As ideias da Ana moram em três lugares: no bloco da geladeira, num caderno na gaveta e
+numa conversa consigo mesma no celular. Quando ela quer lembrar "aquilo do kit de canecas", precisa abrir
+os três. Ela quer um programa em que <code>node notas.js nova "kit de canecas com desconto"</code> guarde a
+ideia, <code>listar</code> mostre o que existe, <code>ler 2</code> abra a segunda e <code>buscar
+caneca</code> ache todas as que falam disso. É o primeiro projeto do guia em que cada coisa ganha o seu
+próprio arquivo — e o nome do arquivo passa a ser parte do problema.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Criar pasta que pode ainda não existir com <code>fs.mkdirSync(pasta, { recursive: true })</code> — <a href="gravar-arquivo.html">Gravar um arquivo</a>.</li>
+  <li>Listar o conteúdo de uma pasta com <code>readdirSync</code> e filtrar por extensão — <a href="listar-pasta.html">Listar pasta</a>.</li>
+  <li>Transformar título em nome de arquivo seguro: minúsculas, sem acento e sem barra.</li>
+  <li>Montar caminhos com <code>path.join</code> em vez de colar barras com <code>+</code> — <a href="caminhos.html">Caminhos</a>.</li>
+  <li>Ler, buscar e apagar arquivos: <code>readFileSync</code>, <code>includes</code> e <code>unlinkSync</code> — <a href="apagar-e-copiar.html">Apagar e copiar</a>.</li>
+  <li>Entender por que o número da lista muda quando um arquivo some.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa de sapatos com fichas</h2>
+<p>Numa caixa de sapatos, a Ana guarda uma ficha de papel por ideia. Cada ficha leva o assunto escrito na
+borda — é assim que ela acha a ficha certa sem abrir todas. A caixa é a pasta; a ficha é o arquivo; a borda
+escrita é o nome do arquivo.</p>
+<p>Isso muda o que o programa precisa fazer. Na lista de tarefas, tudo morava num arquivo só e o programa
+reescrevia o conjunto. Aqui, cada ideia é um arquivo independente: escrever uma nota nova é criar uma ficha
+nova, sem tocar nas outras. Listar é olhar as bordas das fichas; ler é abrir uma; apagar é tirar do
+monte.</p>
+<p>E traz um problema novo, que é o coração do projeto: o nome da ficha precisa ser <strong>seguro</strong>.
+A ideia "Kit de canecas / 10% off" tem barra, acento e símbolo — coisas que o sistema de arquivos trata
+como separador, ou que aparecem iguais em pastas diferentes. O programa transforma o título num nome
+simples (<code>kit-de-canecas-10-off</code>) antes de gravar, e é essa transformação que impede o
+<code>ENOENT</code> mais confuso do curso: o de um arquivo cujo nome tinha uma barra no meio.</p>
+
+<h2>O que vamos construir</h2>
+<p>A sessão abaixo é a das notas prontas: três ideias guardadas, a listagem, uma busca e uma remoção. O
+<code>notas.js</code> é o da Versão 4.</p>
+<pre class="term">$ cat &gt; notas.js &lt;&lt;'EOF'
+$ node notas.js nova "Kit de canecas com desconto"
+nota salva: kit-de-canecas-com-desconto
+$ node notas.js nova "Comprar fita para presente"
+nota salva: comprar-fita-para-presente
+$ node notas.js nova "Ideia: kit de canecas"
+nota salva: ideia-kit-de-canecas
+$ node notas.js listar
+1. comprar-fita-para-presente
+2. ideia-kit-de-canecas
+3. kit-de-canecas-com-desconto
+$ node notas.js buscar caneca
+- ideia-kit-de-canecas
+- kit-de-canecas-com-desconto
+$ node notas.js apagar 1
+apagada: comprar-fita-para-presente
+$ node notas.js listar
+1. ideia-kit-de-canecas
+2. kit-de-canecas-com-desconto</pre>
+
+<h2>Antes da versão 1: a pasta que ainda não existe</h2>
+<p>O primeiro programa escrevia direto em <code>notas/</code>, uma pasta que a Ana nunca tinha criado. E o
+título com barra completou o estrago:</p>
+<pre class="term">$ cat &gt; t.js &lt;&lt;'EOF'
+$ cat t.js
+const fs = require('node:fs');
+
+const titulo = process.argv[2];
+fs.writeFileSync('notas/' + titulo + '.txt', 'nota');
+console.log('salvo');
+$ node t.js "Kit de canecas"
+Error: ENOENT: no such file or directory, open '/home/ana/loja/notas/Kit de canecas.txt'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/t.js:6:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+$ ls notas
+ls: cannot access 'notas': No such file or directory
+$ node t.js "kit/canecas"
+Error: ENOENT: no such file or directory, open '/home/ana/loja/notas/kit/canecas.txt'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/t.js:6:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Duas mensagens iguais para problemas diferentes. A primeira: <code>ENOENT … open
+'/home/ana/loja/notas/Kit de canecas.txt'</code> — a pasta <code>notas</code> não existe, e o
+<code>writeFileSync</code> não cria pasta nenhuma: ele cria arquivo. A segunda, depois de
+<code>ls notas</code> falhar: <code>'/home/ana/loja/notas/kit/canecas.txt'</code> — a barra do título foi
+lida como separador de pasta, e o Node procurou uma subpasta <code>kit</code> dentro de
+<code>notas</code>.</p>
+<p>As duas lições cabem numa linha cada: <strong>crie a pasta antes</strong>
+(<code>fs.mkdirSync('notas', { recursive: true })</code>) e <strong>nunca use o texto cru como nome de
+arquivo</strong>. A partir daqui, todo título passa por uma função que o transforma em nome seguro.</p>
+
+<h2>Versão 1: uma nota, sempre no mesmo arquivo</h2>
+<pre class="term">$ cat &gt; notas.js &lt;&lt;'EOF'
+$ cat notas.js
+const fs = require('node:fs');
+
+const texto = process.argv[2];
+
+fs.mkdirSync('notas', { recursive: true });
+fs.writeFileSync('notas/ideia.txt', texto + '\n');
+console.log('nota salva em notas/ideia.txt');
+$ node notas.js "Kit de canecas com desconto"
+nota salva em notas/ideia.txt
+$ cat notas/ideia.txt
+Kit de canecas com desconto
+$ node notas.js "Comprar fita para presente"
+nota salva em notas/ideia.txt
+$ cat notas/ideia.txt
+Comprar fita para presente</pre>
+<p>Funciona e mostra o limite na hora: a segunda nota ocupou o lugar da primeira. O nome do arquivo está
+fixo no código, então cada execução escreve por cima da anterior. O <code>mkdirSync</code> com
+<code>{ recursive: true }</code> é o que evita o <code>ENOENT</code> da pasta: se ela já existe, não
+acontece nada; se não existe, é criada (inclusive as pastas do caminho).</p>
+
+<h2>Versão 2: o título vira nome de arquivo</h2>
+<pre class="term">$ cat &gt; notas.js &lt;&lt;'EOF'
+$ cat notas.js
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pasta = 'notas';
+const [comando, ...resto] = process.argv.slice(2);
+
+function arquivos() {
+  if (!fs.existsSync(pasta)) return [];
+  return fs.readdirSync(pasta).filter((n) =&gt; n.endsWith('.txt')).sort();
+}
+
+function listar() {
+  const lista = arquivos();
+  if (lista.length === 0) {
+    console.log('nenhuma nota ainda');
+    return;
+  }
+  lista.forEach((n, i) =&gt; console.log((i + 1) + '. ' + n.replace('.txt', '')));
+}
+
+if (comando === 'nova') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node notas.js nova "o texto da nota"');
+    process.exitCode = 1;
+  } else {
+    fs.mkdirSync(pasta, { recursive: true });
+    const nome = texto.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    fs.writeFileSync(path.join(pasta, nome + '.txt'), texto + '\n');
+    console.log('nota salva:', nome);
+  }
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node notas.js listar
+nenhuma nota ainda
+$ node notas.js nova "Kit de canecas com desconto"
+nota salva: kit-de-canecas-com-desconto
+$ node notas.js nova "Comprar fita para presente"
+nota salva: comprar-fita-para-presente
+$ node notas.js nova "Ideia: kit de canecas"
+nota salva: ideia-kit-de-canecas
+$ node notas.js listar
+1. comprar-fita-para-presente
+2. ideia-kit-de-canecas
+3. kit-de-canecas-com-desconto
+$ ls notas
+comprar-fita-para-presente.txt  ideia-kit-de-canecas.txt  kit-de-canecas-com-desconto.txt</pre>
+<p>Três notas, três arquivos, e a listagem em ordem alfabética. A linha que faz o trabalho é a do
+<code>replace</code>:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>texto.toLowerCase()</code></dt>
+  <dd>Minúsculas primeiro, porque o sistema de arquivos do Linux diferencia maiúsculas —
+  <code>Kit.txt</code> e <code>kit.txt</code> são dois arquivos, e a listagem ficaria com pares
+  parecidos.</dd>
+  <dt data-n="2"><code>.replace(/[^a-z0-9]+/g, '-')</code></dt>
+  <dd>Troca toda sequência que não seja letra sem acento ou número por um hífen. É o que resolve espaço,
+  dois-pontos, acento e a barra do título — a barra vira hífen, e o nome deixa de apontar para outra
+  pasta.</dd>
+  <dt data-n="3"><code>.replace(/^-+|-+$/g, '').slice(0, 40)</code></dt>
+  <dd>Tira hífen do começo e do fim (que sobrariam de um título começando com símbolo) e corta em 40
+  caracteres, para o nome não virar uma frase inteira. O <code>path.join(pasta, nome + '.txt')</code>
+  junta as partes com a barra do sistema.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:nota salva: kit-de-canecas">
+<p class="try-task"><strong>Missão:</strong> o programa usa o título cru como nome da nota. Faça a saída
+virar <code>nota salva: kit-de-canecas</code> — minúsculas e hífens no lugar dos espaços.</p>
+<pre class="net">
+cat &gt; t.js &lt;&lt;'EOF'
+const texto = process.argv[2];
+const nome = texto;
+console.log('nota salva:', nome);
+EOF
+node t.js "Kit de canecas"
+</pre>
+<pre class="out">
+$ cat &gt; t.js &lt;&lt;'EOF'
+$ node t.js "Kit de canecas"
+nota salva: Kit de canecas
+</pre>
+<pre class="solucao">
+cat &gt; t.js &lt;&lt;'EOF'
+const texto = process.argv[2];
+const nome = texto.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+console.log('nota salva:', nome);
+EOF
+node t.js "Kit de canecas"
+</pre>
+</div>
+
+<h2>Versão 3: ler a nota pelo número da lista</h2>
+<pre class="term">$ cat &gt; notas.js &lt;&lt;'EOF'
+$ cat notas.js
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pasta = 'notas';
+const [comando, ...resto] = process.argv.slice(2);
+
+function arquivos() {
+  if (!fs.existsSync(pasta)) return [];
+  return fs.readdirSync(pasta).filter((n) =&gt; n.endsWith('.txt')).sort();
+}
+
+function listar() {
+  const lista = arquivos();
+  if (lista.length === 0) {
+    console.log('nenhuma nota ainda');
+    return;
+  }
+  lista.forEach((n, i) =&gt; console.log((i + 1) + '. ' + n.replace('.txt', '')));
+}
+
+if (comando === 'nova') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node notas.js nova "o texto da nota"');
+    process.exitCode = 1;
+  } else {
+    fs.mkdirSync(pasta, { recursive: true });
+    const nome = texto.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    fs.writeFileSync(path.join(pasta, nome + '.txt'), texto + '\n');
+    console.log('nota salva:', nome);
+  }
+} else if (comando === 'ler') {
+  const id = Number(resto[0]);
+  const lista = arquivos();
+  if (!lista[id - 1]) {
+    console.error('não existe nota', resto[0]);
+    process.exitCode = 1;
+  } else {
+    console.log('--- ' + lista[id - 1].replace('.txt', '') + ' ---');
+    console.log(fs.readFileSync(path.join(pasta, lista[id - 1]), 'utf8').trim());
+  }
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node notas.js nova "Kit de canecas com desconto"
+nota salva: kit-de-canecas-com-desconto
+$ node notas.js nova "Comprar fita para presente"
+nota salva: comprar-fita-para-presente
+$ node notas.js nova "Ideia: kit de canecas"
+nota salva: ideia-kit-de-canecas
+$ node notas.js listar
+1. comprar-fita-para-presente
+2. ideia-kit-de-canecas
+3. kit-de-canecas-com-desconto
+$ node notas.js ler 2
+--- ideia-kit-de-canecas ---
+Ideia: kit de canecas
+$ node notas.js ler 9
+não existe nota 9</pre>
+<p>O número que a listagem mostra é a posição na lista ordenada — e é isso que <code>ler 2</code> usa:
+<code>lista[id - 1]</code>. O <code>id - 1</code> volta a aparecer, e continua valendo a regra: o que o
+usuário vê começa em 1, o que o array guarda começa em 0.</p>
+<p>Repare que <code>arquivos()</code> é chamada de novo, em vez de reaproveitar a lista da memória. É de
+propósito: cada comando é uma execução separada do programa, então o estado que vale é o do disco. Um
+programa de terminal que confia na memória da execução anterior sempre perde uma nota que alguém
+escreveu.</p>
+
+<h2>Versão 4: buscar e apagar</h2>
+<pre class="term">$ cat &gt; notas.js &lt;&lt;'EOF'
+$ cat notas.js
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pasta = 'notas';
+const [comando, ...resto] = process.argv.slice(2);
+
+function arquivos() {
+  if (!fs.existsSync(pasta)) return [];
+  return fs.readdirSync(pasta).filter((n) =&gt; n.endsWith('.txt')).sort();
+}
+
+function listar() {
+  const lista = arquivos();
+  if (lista.length === 0) {
+    console.log('nenhuma nota ainda');
+    return;
+  }
+  lista.forEach((n, i) =&gt; console.log((i + 1) + '. ' + n.replace('.txt', '')));
+}
+
+if (comando === 'nova') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node notas.js nova "o texto da nota"');
+    process.exitCode = 1;
+  } else {
+    fs.mkdirSync(pasta, { recursive: true });
+    const nome = texto.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    fs.writeFileSync(path.join(pasta, nome + '.txt'), texto + '\n');
+    console.log('nota salva:', nome);
+  }
+} else if (comando === 'apagar') {
+  const id = Number(resto[0]);
+  const lista = arquivos();
+  if (!lista[id - 1]) {
+    console.error('não existe nota', resto[0]);
+    process.exitCode = 1;
+  } else {
+    fs.unlinkSync(path.join(pasta, lista[id - 1]));
+    console.log('apagada:', lista[id - 1].replace('.txt', ''));
+  }
+} else if (comando === 'buscar') {
+  const termo = resto.join(' ').toLowerCase();
+  const achadas = arquivos().filter((n) =&gt;
+    fs.readFileSync(path.join(pasta, n), 'utf8').toLowerCase().includes(termo));
+  if (achadas.length === 0) console.log('nada encontrado para:', termo);
+  else for (const n of achadas) console.log('- ' + n.replace('.txt', ''));
+} else if (comando === 'ler') {
+  const id = Number(resto[0]);
+  const lista = arquivos();
+  if (!lista[id - 1]) {
+    console.error('não existe nota', resto[0]);
+    process.exitCode = 1;
+  } else {
+    console.log('--- ' + lista[id - 1].replace('.txt', '') + ' ---');
+    console.log(fs.readFileSync(path.join(pasta, lista[id - 1]), 'utf8').trim());
+  }
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node notas.js nova "Kit de canecas com desconto"
+nota salva: kit-de-canecas-com-desconto
+$ node notas.js nova "Comprar fita para presente"
+nota salva: comprar-fita-para-presente
+$ node notas.js nova "Ideia: kit de canecas"
+nota salva: ideia-kit-de-canecas
+$ node notas.js buscar caneca
+- ideia-kit-de-canecas
+- kit-de-canecas-com-desconto
+$ node notas.js apagar 1
+apagada: comprar-fita-para-presente
+$ node notas.js listar
+1. ideia-kit-de-canecas
+2. kit-de-canecas-com-desconto</pre>
+<p><code>buscar</code> é a única função que abre todos os arquivos: para saber se o termo está na nota, não
+tem jeito, é ler cada uma. O teste é <code>includes</code> na versão minúscula dos dois lados, para
+"Caneca" achar "caneca". <code>apagar</code> usa <code>unlinkSync</code>, o comando de apagar arquivo do
+sistema — e essa é a operação mais perigosa do projeto, porque não tem lixeira: quem apaga o arquivo
+errado só descobre no <code>listar</code>.</p>
+<p>A proteção é a mesma das outras versões: <code>lista[id - 1]</code> é conferido antes de qualquer coisa.
+Sem essa conferência, <code>path.join(pasta, undefined)</code> estouraria com um erro de tipo em vez de
+dizer "não existe nota".</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:--- ideia-kit ---">
+<p class="try-task"><strong>Missão:</strong> <code>node t.js 2</code> deveria abrir a <em>segunda</em> nota
+da lista, mas abre a terceira. Conserte para o cabeçalho sair como <code>--- ideia-kit ---</code>.</p>
+<pre class="net">
+cat &gt; notas/comprar-fita.txt &lt;&lt;'EOF'
+Comprar fita
+EOF
+cat &gt; notas/ideia-kit.txt &lt;&lt;'EOF'
+Ideia: kit de canecas
+EOF
+cat &gt; notas/kit-com-desconto.txt &lt;&lt;'EOF'
+Kit com desconto
+EOF
+cat &gt; t.js &lt;&lt;'EOF'
+const fs = require('node:fs');
+const arquivos = fs.readdirSync('notas').filter((n) =&gt; n.endsWith('.txt'));
+const id = Number(process.argv[2]);
+console.log('--- ' + arquivos[id].replace('.txt', '') + ' ---');
+EOF
+node t.js 2
+</pre>
+<pre class="out">
+$ cat &gt; notas/comprar-fita.txt &lt;&lt;'EOF'
+$ cat &gt; notas/ideia-kit.txt &lt;&lt;'EOF'
+$ cat &gt; notas/kit-com-desconto.txt &lt;&lt;'EOF'
+$ cat &gt; t.js &lt;&lt;'EOF'
+$ node t.js 2
+--- kit-com-desconto ---
+</pre>
+<pre class="solucao">
+cat &gt; notas/comprar-fita.txt &lt;&lt;'EOF'
+Comprar fita
+EOF
+cat &gt; notas/ideia-kit.txt &lt;&lt;'EOF'
+Ideia: kit de canecas
+EOF
+cat &gt; notas/kit-com-desconto.txt &lt;&lt;'EOF'
+Kit com desconto
+EOF
+cat &gt; t.js &lt;&lt;'EOF'
+const fs = require('node:fs');
+const arquivos = fs.readdirSync('notas').filter((n) =&gt; n.endsWith('.txt'));
+const id = Number(process.argv[2]);
+console.log('--- ' + arquivos[id - 1].replace('.txt', '') + ' ---');
+EOF
+node t.js 2
+</pre>
+</div>
+
+<h2>Formas diferentes de achar as notas</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de listar a pasta</caption>
+<thead>
+<tr><th>Forma</th><th>No código</th><th>Devolve</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>síncrona</td><td><code>fs.readdirSync(pasta)</code></td><td>array de nomes</td><td>script curto de terminal, como este</td></tr>
+<tr><td>promessa</td><td><code>await fs.readdir(pasta)</code></td><td>array de nomes</td><td>código <code>async</code>, servidor</td></tr>
+<tr><td>callback</td><td><code>fs.readdir(pasta, cb)</code></td><td>nada (chama <code>cb</code>)</td><td>código antigo</td></tr>
+<tr><td>com detalhes</td><td><code>fs.readdirSync(pasta, { withFileTypes: true })</code></td><td>objetos com <code>isDirectory()</code></td><td>quando há subpastas para separar</td></tr>
+</tbody>
+</table>
+</div>
+<p>A versão síncrona é a certa aqui porque o programa faz uma coisa só e termina: não há outro trabalho
+para aproveitar enquanto o disco responde. Num servidor, a mesma listagem seria
+<code>await fs.readdir</code>, porque travar o processo por causa de uma pasta é caro quando há outras
+pessoas esperando.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: duas ideias, um arquivo</strong>
+<p>O título "Kit de canecas" e o título "kit de canecas!" viraram o mesmo nome — e a segunda nota apagou a
+primeira:</p>
+<pre class="term">$ node notas.js nova "Kit de canecas"
+nota salva: kit-de-canecas
+$ node notas.js nova "kit de canecas!"
+nota salva: kit-de-canecas
+$ node notas.js listar
+1. kit-de-canecas</pre>
+<p>Um nome só na lista. O slug é uma redução: acentos, pontuação e maiúsculas desaparecem, então títulos
+parecidos colidem. Como consertar: aceitar a colisão como "editei a nota" (é o que o programa faz hoje) ou
+acrescentar algo único ao nome — <code>Date.now()</code> ou um contador. O importante é saber que a colisão
+existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>ler</code> sem número</strong>
+<p>O comando veio sem id, e a mensagem mostra o que o programa recebeu:</p>
+<pre class="term">$ node notas.js ler
+não existe nota undefined</pre>
+<p><code>Number(undefined)</code> é <code>NaN</code>, e <code>lista[NaN - 1]</code> é
+<code>undefined</code>; a validação respondeu com a palavra <code>undefined</code> no lugar do número.
+Como consertar: conferir <code>if (!resto[0])</code> antes e imprimir o uso — o número que aparece na
+mensagem é para quem programa, não para quem usa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>buscar</code> sem termo lista tudo</strong>
+<p>Sem termo, <code>includes('')</code> é verdadeiro para qualquer texto — e o programa devolveu a lista
+inteira como se todas as notas correspondessem:</p>
+<pre class="term">$ node notas.js buscar
+- kit-de-canecas</pre>
+<p>Não é bug do <code>includes</code>: procurar a string vazia em qualquer string dá <code>true</code>. Como
+consertar: recusar a busca sem termo (<code>if (!termo) { console.error('uso: buscar PALAVRA');
+process.exitCode = 1; }</code>) antes de abrir arquivo nenhum.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: apagar renumera a lista</strong>
+<p>Depois de apagar a nota 1, a que era 2 virou 1. Quem guardou o número antigo abre outra nota:</p>
+<pre class="term">$ node notas.js nova "Fita de presente"
+nota salva: fita-de-presente
+$ node notas.js listar
+1. fita-de-presente
+2. kit-de-canecas
+$ node notas.js apagar 1
+apagada: fita-de-presente
+$ node notas.js ler 1
+--- kit-de-canecas ---
+kit de canecas!</pre>
+<p>O número não é identidade: é posição, e posição muda. Como consertar: usar o nome do arquivo como
+identidade (<code>node notas.js ler kit-de-canecas</code>) em vez do número — a Versão 4 do projeto
+continua numerando por conveniência, mas o nome nunca muda.</p>
+</div>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Ler pelo nome:</strong> aceitar <code>ler kit-de-canecas</code> além do número, tentando
+  <code>lista[id - 1]</code> e, se não der, procurando o nome exato na lista.</li>
+  <li><strong>Editar:</strong> <code>node notas.js editar 2 "novo texto"</code> — reescrever o arquivo da
+  nota 2 com <code>writeFileSync</code>.</li>
+  <li><strong>Contar palavras:</strong> mostrar quantas notas existem e quantas palavras há no total,
+  lendo todos os arquivos.</li>
+  <li><strong>Renomear:</strong> <code>node notas.js renomear 2 "outro título"</code>, criando o arquivo
+  novo com o slug e apagando o antigo com <code>unlinkSync</code>.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos das notas</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Saída</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node notas.js nova "texto"</code></td><td>cria <code>notas/&lt;slug&gt;.txt</code></td><td><code>nota salva: slug</code></td></tr>
+<tr><td><code>node notas.js listar</code></td><td>lê a pasta, filtra e ordena</td><td>uma linha numerada por nota</td></tr>
+<tr><td><code>node notas.js ler 2</code></td><td>abre a nota da posição 2</td><td>cabeçalho e texto</td></tr>
+<tr><td><code>node notas.js buscar caneca</code></td><td>procura o termo em todas</td><td><code>- slug</code> por nota encontrada</td></tr>
+<tr><td><code>node notas.js apagar 2</code></td><td>remove o arquivo da posição 2</td><td><code>apagada: slug</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções do <code>fs</code> usadas</caption>
+<thead>
+<tr><th>Função</th><th>O que faz</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>mkdirSync(p, { recursive: true })</code></td><td>cria a pasta (e as do caminho)</td><td>não reclama se já existe</td></tr>
+<tr><td><code>readdirSync(p)</code></td><td>lista nomes da pasta</td><td>lança <code>ENOENT</code> se a pasta não existe</td></tr>
+<tr><td><code>readFileSync(p, 'utf8')</code></td><td>texto do arquivo</td><td>sem o <code>'utf8'</code> vem <code>Buffer</code></td></tr>
+<tr><td><code>unlinkSync(p)</code></td><td>apaga um arquivo</td><td>não tem lixeira</td></tr>
+<tr><td><code>path.join(a, b)</code></td><td>monta o caminho</td><td>use em vez de <code>a + '/' + b</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … open 'notas/x.txt'</code></td><td>a pasta <code>notas</code> não existe</td><td><code>mkdirSync</code> com <code>recursive</code></td></tr>
+<tr><td><code>ENOENT … open 'notas/kit/canecas.txt'</code></td><td>o título tinha barra</td><td>slug antes de gravar</td></tr>
+<tr><td>duas notas viraram uma</td><td>títulos diferentes com o mesmo slug</td><td>saber da colisão, ou nome único</td></tr>
+<tr><td><code>não existe nota undefined</code></td><td>comando sem número</td><td>conferir o argumento antes</td></tr>
+<tr><td>a busca devolve tudo</td><td>termo vazio e <code>includes('')</code></td><td>recusar busca sem palavra</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para criar a pasta sem erro quando ela já existe:
+<code>fs.mkdirSync('notas', { <input data-answer="recursive">: true });</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a listagem só dos arquivos de texto:
+<code>fs.readdirSync(pasta).<input data-answer="filter">((n) =&gt; n.endsWith('.txt'));</code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">3. Por que o título com barra (<code>kit/canecas</code>) dá <code>ENOENT</code>?</p>
+<label><input type="radio" name="q1"> Porque a barra é proibida em qualquer texto</label>
+<label><input type="radio" name="q1"> Porque o arquivo fica grande demais</label>
+<label><input type="radio" name="q1"> Porque a barra separa pastas, e o Node procura a subpasta <code>kit</code></label>
+<label><input type="radio" name="q1"> Porque <code>writeFileSync</code> só aceita nomes curtos</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">4. O que <code>fs.readdirSync</code> devolve?</p>
+<label><input type="radio" name="q2"> Os nomes dos itens da pasta, sem os detalhes</label>
+<label><input type="radio" name="q2"> O conteúdo de cada arquivo</label>
+<label><input type="radio" name="q2"> O caminho absoluto da pasta</label>
+<label><input type="radio" name="q2"> Um número com a quantidade de arquivos</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma pasta com um arquivo por nota é um formato diferente de uma lista num arquivo só: cada ideia é independente.</li>
+  <li><code>mkdirSync(pasta, { recursive: true })</code> resolve o <code>ENOENT</code> de pasta inexistente sem quebrar quando ela já existe.</li>
+  <li>O título precisa virar slug — minúsculas, sem acento, sem barra e com tamanho limitado — antes de virar nome de arquivo.</li>
+  <li><code>readdirSync</code> lista nomes; <code>filter</code> por <code>.txt</code> e <code>sort</code> dão a ordem que a listagem mostra.</li>
+  <li><code>path.join</code> monta o caminho com o separador do sistema; colar com <code>+ '/'</code> funciona até o dia em que não funciona.</li>
+  <li><code>unlinkSync</code> apaga de verdade: sem lixeira, e o número das notas seguintes muda de posição.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

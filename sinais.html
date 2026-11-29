@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sinais | Guia Node.js</title>
+<meta name="description" content="Sinais no Node.js: o que Ctrl+C faz com o processo, SIGINT, SIGTERM e SIGKILL, códigos 130 e 143, e como desligar o servidor com calma sem perder o pedido que estava sendo gravado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Sinais: desligar sem <span class="hl">quebrar</span></h1>
+<p class="intro">Toda terça a Ana publicava a versão nova do servidor da loja: apertava Ctrl+C no terminal,
+esperava o prompt voltar e subia o código. Um dia, no meio do deploy, um cliente reclamou que o pedido
+tinha sido cobrado duas vezes. O log mostrou a sequência — o Ctrl+C chegou enquanto o servidor gravava o
+arquivo de pedidos, o processo morreu na hora e o arquivo ficou pela metade. O Ctrl+C não é um botão de
+“parar quando der”: é um <strong>sinal</strong>, um recado curto que o sistema operacional entrega ao
+processo, e o que o processo faz com ele é uma decisão do programa. Nesta aula você vai aprender quais são
+esses recados, o que o Node faz por padrão e como montar um desligamento que termina o que estava em
+curso antes de fechar a porta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o Ctrl+C faz de verdade — e por que o código de saída vira 130.</li>
+  <li>O que é um sinal e quais três aparecem no dia a dia: SIGINT, SIGTERM e SIGKILL.</li>
+  <li>A regra do código de saída: 128 mais o número do sinal.</li>
+  <li>Como <code>process.on('SIGINT', …)</code> troca a morte imediata por um desligamento planejado.</li>
+  <li>Os três passos do desligamento com calma, incluindo esperar o trabalho em curso.</li>
+  <li>Por que o supervisor manda SIGTERM e depois SIGKILL — e por que o segundo Ctrl+C precisa ser rápido.</li>
+  <li>O que nunca fazer num handler de sinal.</li>
+</ul>
+</div>
+
+<h2>A ideia: a placa de “estamos fechando”</h2>
+<p>Quando a loja fecha, o gerente não apaga a luz com gente dentro. Ele põe a placa na porta — ninguém mais
+entra —, atende quem já está na fila, confere o caixa e só então tranca. É um procedimento de três passos,
+e o primeiro é o que impede a confusão: parar de receber antes de parar de atender.</p>
+<p>O Ctrl+C, sem tratamento, é o contrário disso: apaga a luz na hora, com a fila cheia. O sistema
+operacional entrega o recado — “por favor, termine” — e o Node, sem instruções, termina imediatamente. O
+que a aula faz é instalar o gerente: um handler que recebe o recado, põe a placa na porta, espera a fila
+andar e tranca com a chave certa.</p>
+<p>Existe uma diferença importante entre sinais e funções do programa. Um sinal vem de <em>fora</em>, a
+qualquer instante, e interrompe o que estiver rodando no meio de uma linha. Por isso o handler não pode
+fazer trabalho longo nem contar com o estado do programa: ele pede “pare de aceitar”, anota que vai sair e
+devolve o controle. Quem termina o serviço é o próprio fluxo normal, que vê a fila esvaziar e fecha.</p>
+
+<h2>1. O Ctrl+C que corta o trabalho no meio</h2>
+<p>Este é o servidor sem nenhum tratamento de sinal. Ele faz o que tem de fazer enquanto ninguém manda
+nada — e morre no instante em que o Ctrl+C chega:</p>
+<pre class="term">// servidor.js
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.end('ok');
+}).listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+$ node servidor.js
+Loja da Ana ouvindo em http://localhost:3000
+^C
+    « o processo terminou com código 130: nenhuma despedida, nenhum pedido terminado</pre>
+<p>O <code>^C</code> na tela é o terminal mostrando que a tecla chegou — não é o programa escrevendo.
+Depois dele, nada: o kernel entregou o sinal <code>SIGINT</code> ao processo, o Node não tinha handler para
+ele, e a ação padrão é encerrar. O código de saída <strong>130</strong> segue a regra que vale para todos
+os sinais: <strong>128 + o número do sinal</strong>. <code>SIGINT</code> é o sinal 2, então 130.</p>
+<p>O problema não é morrer — é morrer <em>aqui</em>, no meio de uma gravação. O pedido que estava sendo
+escrito fica pela metade, o arquivo de controle não é atualizado e o próximo processo encontra o disco num
+estado que ninguém previu. É exatamente o que aconteceu no deploy da Ana.</p>
+
+<h2>2. O que é um sinal — e os três que importam</h2>
+<p>Um sinal é um número pequeno que o sistema operacional entrega a um processo. Não carrega mensagem, não
+tem conteúdo: o número <em>é</em> o recado. Cada número tem uma ação padrão, e o programa pode trocá-la
+registrando um handler. Estes três cobrem quase tudo o que acontece com um servidor:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os sinais do dia a dia</caption>
+<thead>
+<tr><th>Sinal</th><th>Número</th><th>Quem manda</th><th>Ação padrão</th><th>Código de saída</th></tr>
+</thead>
+<tbody>
+<tr><td>SIGINT</td><td>2</td><td>o Ctrl+C do terminal</td><td>encerrar</td><td>130</td></tr>
+<tr><td>SIGTERM</td><td>15</td><td>systemd, Docker, <code>kill</code></td><td>encerrar</td><td>143</td></tr>
+<tr><td>SIGKILL</td><td>9</td><td>o kernel, a pedido de <code>kill -9</code></td><td>encerrar <em>na hora</em></td><td>137</td></tr>
+<tr><td>SIGHUP</td><td>1</td><td>o terminal que fechou</td><td>encerrar</td><td>129</td></tr>
+</tbody>
+</table>
+</div>
+<p>Duas linhas dessa tabela explicam a maior parte dos incidentes. O <code>SIGINT</code> e o
+<code>SIGTERM</code> são <em>pedidos</em>: o processo pode tratá-los e demorar o quanto precisar para sair
+bem. O <code>SIGKILL</code> não é pedido, é fato consumado — não existe handler para ele, o kernel apaga o
+processo e nenhuma linha do seu código roda. É por isso que o desligamento com calma tem prazo: se o
+programa não sair sozinho, alguém vai usar o sinal 9.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>A regra do código de saída</caption>
+<thead>
+<tr><th>Como o processo morreu</th><th>Código</th><th>Onde ler</th></tr>
+</thead>
+<tbody>
+<tr><td>terminou o trabalho</td><td>0</td><td><code>echo $?</code> no shell</td></tr>
+<tr><td>erro não tratado</td><td>1</td><td><a href="erros-nao-tratados.html">Erros não tratados</a></td></tr>
+<tr><td>morto pelo sinal <em>n</em></td><td>128 + n</td><td>a mesma conta para qualquer sinal</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>3. <code>process.on('SIGINT')</code>: o primeiro tratamento</h2>
+<p>Registrar um handler é dizer ao Node: “não morra sozinho quando esse sinal chegar; me chame”. A partir
+daí a responsabilidade é sua — inclusive a de sair. Este é o servidor da Ana com o primeiro tratamento, o
+que fecha o servidor em vez de morrer com ele aberto:</p>
+<p><strong>Transcrição:</strong> os blocos desta seção saíram de um terminal com Node de verdade. A caixa
+desta aula <em>não</em> tem <code>process.on</code> e não recebe sinal nenhum — ela mostra o resto do
+programa, e o que depende de sinal aparece aqui como transcrição.</p>
+<pre class="term">// servidor.js
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.end('ok');
+});
+
+servidor.listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+process.on('SIGINT', () =&gt; {
+  console.log('recebi SIGINT, encerrando...');
+  servidor.close(() =&gt; {
+    console.log('servidor fechado');
+  });
+});
+
+$ node servidor.js
+Loja da Ana ouvindo em http://localhost:3000
+^C
+recebi SIGINT, encerrando...
+servidor fechado
+    « e aí o processo terminou sozinho, com código 0</pre>
+<p>Compare com a seção 1: o mesmo Ctrl+C, resultados opostos. O <code>servidor.close()</code> para de
+aceitar conexões novas e chama o callback quando a última que estava em andamento termina. Como não sobrou
+nenhum trabalho pendente no laço de eventos, o processo sai — e sai com 0, porque o encerramento foi
+pedido, não foi um acidente.</p>
+
+<dl class="anatomy">
+  <dt data-n="1"><code>process.on('SIGINT', …)</code></dt>
+  <dd>Registra o handler e cancela a morte automática do sinal. O nome do sinal vai entre aspas porque é
+  uma string — <code>'SIGINT'</code>, não uma variável.</dd>
+  <dt data-n="2"><code>console.log('recebi SIGINT, encerrando...')</code></dt>
+  <dd>O registro. Em produção esta linha é o que sobra no log do supervisor; mesmo que o resto falhe, o
+  motivo do desligamento está anotado.</dd>
+  <dt data-n="3"><code>servidor.close(callback)</code></dt>
+  <dd>Para de aceitar conexão nova e chama o callback quando a última que estava em curso termina. É a
+  placa na porta — e é o que segura o processo vivo até o fim do trabalho.</dd>
+  <dt data-n="4">o que <em>não</em> está aqui</dt>
+  <dd>Nenhum <code>process.exit</code>. Quem encerra é a falta de trabalho: com o servidor fechado e
+  nada pendente, o laço de eventos se esvazia e o processo sai com 0.</dd>
+</dl>
+<p>Esse “sai sozinho” é o detalhe que mais confunde. O handler não chamou <code>process.exit</code>: ele só
+fechou o servidor. O processo morre quando <em>nada mais</em> tem o que fazer — a mesma regra da aula
+<a href="event-loop.html">Laço de eventos</a>. Se você deixar um <code>setInterval</code> rodando, o
+processo fica vivo depois do <code>close</code>, e o supervisor vai precisar do sinal 9.</p>
+
+<h2>4. Desligamento com calma: os três passos</h2>
+<p>O roteiro que a Ana adotou na loja tem três passos, sempre na mesma ordem: <strong>parar de aceitar
+trabalho novo</strong>, <strong>terminar o que já está em curso</strong> e <strong>fechar os recursos</strong>
+(arquivos, conexões, o servidor). O handler de sinal só faz o primeiro e agenda os outros; quem executa é o
+fluxo normal.</p>
+<p>O passo 1 tem uma armadilha que aparece em todo servidor: o mesmo sinal pode chegar duas vezes — o
+gerente aperta Ctrl+C, nada parece acontecer, ele aperta de novo. Sem uma trava, o programa tenta fechar
+duas vezes. A caixa abaixo isola essa trava, porque testar repetição não depende de sinal:</p>
+<div class="trynode" data-modo="js" data-goal="texto:ja estava desligado">
+<p class="try-task"><strong>Missão:</strong> o desligamento roda duas vezes e imprime a despedida duas
+vezes — num servidor de verdade, o segundo <code>close</code> acaba em erro. Ponha uma trava para que a
+segunda chamada avise <code>ja estava desligado</code> e não repita o resto.</p>
+<pre class="net">
+function desligar(motivo) {
+  console.log('recebi ' + motivo + ', encerrando...');
+  console.log('servidor fechado');
+}
+
+desligar('SIGINT');
+desligar('SIGINT');
+</pre>
+<pre class="out">
+recebi SIGINT, encerrando...
+servidor fechado
+recebi SIGINT, encerrando...
+servidor fechado
+</pre>
+<pre class="solucao">
+let aberto = true;
+
+function desligar(motivo) {
+  if (!aberto) {
+    console.log('ja estava desligado');
+    return;
+  }
+  aberto = false;
+  console.log('recebi ' + motivo + ', encerrando...');
+  console.log('servidor fechado');
+}
+
+desligar('SIGINT');
+desligar('SIGINT');
+</pre>
+</div>
+<p>O passo 2 é o que salva o pedido da Ana: o programa não pode sair enquanto houver trabalho em curso. Em
+vez de dormir e torcer, o desligamento conta o que falta — e só anuncia o fim quando a conta zera:</p>
+<div class="trynode" data-modo="js" data-goal="texto:tudo gravado, pode sair">
+<p class="try-task"><strong>Missão:</strong> o servidor recebeu SIGTERM e está esperando dois pedidos
+terminarem, mas nunca avisa que terminou — o supervisor fica sem saber se pode subir a versão nova.
+Complete a contagem para a última linha ser <code>tudo gravado, pode sair</code>.</p>
+<pre class="net">
+let pendentes = 2;
+
+function terminarPedido() {
+  pendentes--;
+  console.log('pedido concluido, faltam ' + pendentes);
+}
+
+console.log('recebi SIGTERM, esperando os pedidos');
+setTimeout(terminarPedido, 100);
+setTimeout(terminarPedido, 200);
+</pre>
+<pre class="out">
+recebi SIGTERM, esperando os pedidos
+pedido concluido, faltam 1
+pedido concluido, faltam 0
+</pre>
+<pre class="solucao">
+let pendentes = 2;
+
+function terminarPedido() {
+  pendentes--;
+  console.log('pedido concluido, faltam ' + pendentes);
+  if (pendentes === 0) {
+    console.log('tudo gravado, pode sair');
+  }
+}
+
+console.log('recebi SIGTERM, esperando os pedidos');
+setTimeout(terminarPedido, 100);
+setTimeout(terminarPedido, 200);
+</pre>
+</div>
+<p>O passo 3 é o mais chato e o mais importante: fechar o servidor e os arquivos <em>depois</em> que a
+conta zerou. Fechar antes de terminar é o mesmo que apagar a luz com a fila cheia — só que com a assinatura
+de “desligamento correto”.</p>
+
+<h2>5. SIGTERM: o recado do supervisor</h2>
+<p>Quando é o systemd, o Docker ou o <code>pm2</code> que reinicia o programa, o sinal é
+<code>SIGTERM</code> — o Ctrl+C é coisa de gente no terminal. O código do handler é o mesmo; muda o nome do
+sinal, e o mais comum é registrar uma função só para os dois:</p>
+<pre class="term">// servidor.js
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.end('ok');
+});
+
+servidor.listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+process.on('SIGTERM', () =&gt; {
+  console.log('recebi SIGTERM, encerrando...');
+  servidor.close(() =&gt; {
+    console.log('servidor fechado');
+  });
+});
+
+$ node servidor.js
+Loja da Ana ouvindo em http://localhost:3000
+recebi SIGTERM, encerrando...
+servidor fechado
+    « nenhum ^C na tela: o sinal veio do supervisor, não do teclado</pre>
+<p>A pressa do supervisor é o que dá sentido ao prazo. O Docker espera 10 segundos por padrão depois do
+SIGTERM; o systemd espera o que estiver em <code>TimeoutStopSec</code>. Passado o prazo, o sinal é
+<code>SIGKILL</code> e o seu desligamento é interrompido no meio — o arquivo pela metade volta. Por isso o
+handler precisa de um limite: “termino o que está em curso, mas em no máximo oito segundos, senão saio
+assim mesmo”.</p>
+
+<h2>6. O segundo Ctrl+C: sair agora</h2>
+<p>Se o primeiro sinal pede calma, o segundo pede pressa. O padrão é guardar um estado: na primeira vez,
+anunciar o desligamento e seguir esperando; na segunda, sair na hora, sem terminar nada. É a válvula de
+escape de quem está com pressa e o limite de quem esqueceu um <code>setInterval</code> ligado.</p>
+<div class="trynode" data-modo="js" data-goal="texto:SIGINT: encerrando com calma;;texto:SIGINT: saindo agora">
+<p class="try-task"><strong>Missão:</strong> a função <code>sinal</code> trata as duas chegadas como se
+fossem a primeira. Use o estado <code>encerrando</code> para a primeira chamada anunciar a calma e a
+segunda anunciar a saída imediata, terminando o programa.</p>
+<pre class="net">
+let encerrando = false;
+
+function sinal(nome) {
+  encerrando = true;
+  console.log(nome + ': encerrando com calma');
+}
+
+sinal('SIGINT');
+sinal('SIGINT');
+</pre>
+<pre class="out">
+SIGINT: encerrando com calma
+SIGINT: encerrando com calma
+</pre>
+<pre class="solucao">
+let encerrando = false;
+
+function sinal(nome) {
+  if (!encerrando) {
+    encerrando = true;
+    console.log(nome + ': encerrando com calma');
+    return;
+  }
+  console.log(nome + ': saindo agora');
+  process.exit(1);
+}
+
+sinal('SIGINT');
+sinal('SIGINT');
+</pre>
+</div>
+<p>No servidor de verdade, o mesmo desenho fica assim — e o resultado é o processo sair com código 1 antes
+do trabalho terminar, o que é exatamente o combinado:</p>
+<pre class="term">// duplo.js
+let encerrando = false;
+
+setTimeout(() =&gt; console.log('trabalho terminado'), 5000);
+
+process.on('SIGINT', () =&gt; {
+  if (encerrando) {
+    console.log('segundo sinal: saindo agora');
+    process.exit(1);
+  }
+  encerrando = true;
+  console.log('primeiro sinal: encerrando com calma');
+});
+
+$ node duplo.js
+primeiro sinal: encerrando com calma
+segundo sinal: saindo agora
+    « saiu com código 1, e a linha "trabalho terminado" nunca apareceu</pre>
+
+<h2>7. Onde pôr o quê</h2>
+<p>O roteiro inteiro, na ordem em que o programa executa. Vale conferir esta lista antes de publicar
+qualquer serviço que grave em disco:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ordem do desligamento</caption>
+<thead>
+<tr><th>Quando</th><th>O que fazer</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>no começo do arquivo</td><td>registrar os handlers de SIGINT e SIGTERM</td><td>handler registrado depois do código que falha nunca vale</td></tr>
+<tr><td>ao receber o sinal</td><td>marcar “encerrando” e parar de aceitar conexão</td><td>o trabalho novo não deve começar</td></tr>
+<tr><td>logo depois</td><td>contar o que está em curso e esperar</td><td>é o que impede o arquivo pela metade</td></tr>
+<tr><td>com a conta zerada</td><td>fechar servidor, arquivos e conexões</td><td>o processo sai sozinho quando nada resta</td></tr>
+<tr><td>no segundo sinal</td><td>sair na hora com <code>process.exit(1)</code></td><td>válvula de escape para quem tem pressa</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o handler que não sai</strong>
+<p>Alguém registrou o handler só para “registrar no log” e esqueceu de fechar o servidor. O Ctrl+C passa a
+não fazer nada visível — o processo continua vivo e atendendo:</p>
+<pre class="term">// servidor.js
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; res.end('ok'));
+servidor.listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+process.on('SIGINT', () =&gt; {
+  console.log('recebi SIGINT');
+});
+
+$ node servidor.js
+Loja da Ana ouvindo em http://localhost:3000
+^C
+recebi SIGINT
+    « nada foi fechado: o processo continuou vivo e o supervisor desistiu com SIGKILL (saída 137)</pre>
+<p>A linha aparece, o que dá a impressão de que o desligamento começou — mas nada é fechado, e o processo
+segue no ar até o sinal 9. <strong>Como consertar:</strong> o handler precisa fechar o que mantém o
+processo vivo (<code>servidor.close()</code>, timers, conexões) e não reabrir nada depois. Se ficar alguma
+coisa pendente, o processo nunca sai.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>kill -9</code> no meio do desligamento</strong>
+<p>O prazo estourou e o supervisor usou o sinal 9. Nenhum handler roda, nenhuma despedida é impressa:</p>
+<pre class="term">// servidor.js
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.end('ok');
+}).listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+$ node servidor.js
+Loja da Ana ouvindo em http://localhost:3000
+    « e veio um kill -9: o processo saiu com 137 sem executar nenhum handler</pre>
+<p>É o pior desfecho possível, e é sempre culpa de um desligamento que demora mais do que o supervisor
+espera. <strong>Como consertar:</strong> medir o tempo do desligamento (a aula
+<a href="medir-tempo.html">Medir tempo</a> mostra como) e deixar um limite próprio, menor que o do
+supervisor, que force a saída.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: fechar o servidor duas vezes</strong>
+<p>O desligamento não tem trava e o Ctrl+C chega duas vezes. O primeiro <code>close</code> funciona; o
+segundo encontra o servidor já fechado:</p>
+<pre class="term">// duplo-close.js
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; res.end('ok'));
+
+servidor.listen(3000, '127.0.0.1', () =&gt; {
+  console.log('Loja da Ana ouvindo em http://localhost:3000');
+});
+
+function desligar() {
+  servidor.close((erro) =&gt; {
+    console.log('callback do close:', erro ? erro.code : 'sem erro');
+  });
+}
+
+setTimeout(desligar, 200);
+setTimeout(desligar, 600);
+
+$ node duplo-close.js
+Loja da Ana ouvindo em http://localhost:3000
+callback do close: sem erro
+callback do close: ERR_SERVER_NOT_RUNNING</pre>
+<p><code>ERR_SERVER_NOT_RUNNING</code> é o erro de “esse servidor já estava fechado”. Quando o desligamento
+tem mais passos — fechar arquivo, avisar o banco, gravar o estado — o segundo passe pode gravar por cima do
+primeiro. <strong>Como consertar:</strong> a trava da seção 4 (<code>if (!aberto) return;</code>), que
+transforma a segunda chamada num aviso inofensivo.</p>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete o registro do handler do Ctrl+C:
+<code>process.<input data-answer="on">('SIGINT', desligar);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete o segundo passo do desligamento, que espera o trabalho em curso:
+<code>if (pendentes <input data-answer="==="> 0) console.log('tudo gravado, pode sair');</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. Por que o Ctrl+C sem handler termina com código 130?</p>
+<label><input type="radio" name="q1"> Porque o Node reserva 130 para erros de rede</label>
+<label><input type="radio" name="q1"> Porque cada Ctrl+C soma um ao contador anterior</label>
+<label><input type="radio" name="q1"> Porque é 128 + 2, e SIGINT é o sinal número 2</label>
+<label><input type="radio" name="q1"> Porque o terminal sempre devolve 130</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Qual sinal <em>não</em> pode ser tratado por um handler?</p>
+<label><input type="radio" name="q2"> SIGINT</label>
+<label><input type="radio" name="q2"> SIGKILL</label>
+<label><input type="radio" name="q2"> SIGTERM</label>
+<label><input type="radio" name="q2"> SIGHUP</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. O que acontece quando o handler do sinal fecha o servidor e não sobra trabalho
+pendente?</p>
+<label><input type="radio" name="q3"> O processo sai sozinho, com código 0</label>
+<label><input type="radio" name="q3"> O processo fica vivo para sempre</label>
+<label><input type="radio" name="q3"> O Node reinicia o servidor automaticamente</label>
+<label><input type="radio" name="q3"> O sinal é reenviado ao supervisor</label>
+</div>
+
+<h2>Missão final: a placa na porta</h2>
+<p>A loja vai ganhar um importador de cupons que grava arquivo. Antes de publicar, a Ana quer o desligamento
+combinado: ao receber o pedido de saída, o programa para de aceitar, avisa que está encerrando e só fecha
+quando o último cupom estiver gravado. A caixa abaixo tem as peças — falta a ordem e a trava.</p>
+<div class="trynode" data-modo="js" data-goal="texto:[fechando] esperando o ultimo cupom;;texto:[fechando] gravacao concluida, pode sair">
+<p class="try-task"><strong>Missão:</strong> complete o desligamento para que ele imprima
+<code>[fechando] esperando o ultimo cupom</code> uma vez só — mesmo chamado duas vezes — e, quando a
+gravação terminar, <code>[fechando] gravacao concluida, pode sair</code>.</p>
+<pre class="net">
+let aberto = true;
+
+function desligar() {
+  console.log('[fechando] esperando o ultimo cupom');
+}
+
+setTimeout(() =&gt; {
+  if (!aberto) {
+    console.log('[fechando] gravacao concluida, pode sair');
+  }
+}, 100);
+
+desligar();
+</pre>
+<pre class="out">
+[fechando] esperando o ultimo cupom
+</pre>
+<pre class="solucao">
+let aberto = true;
+
+function desligar() {
+  if (!aberto) {
+    return;
+  }
+  aberto = false;
+  console.log('[fechando] esperando o ultimo cupom');
+}
+
+setTimeout(() =&gt; {
+  if (!aberto) {
+    console.log('[fechando] gravacao concluida, pode sair');
+  }
+}, 100);
+
+desligar();
+desligar();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Ctrl+C não é “parar quando der”: é o sinal SIGINT, e sem handler o processo morre na hora com código 130.</li>
+  <li>Sinal é um número entregue pelo sistema; SIGINT (2) e SIGTERM (15) podem ser tratados, SIGKILL (9) não.</li>
+  <li>O código de saída de quem morre por sinal é 128 + o número do sinal: 130, 143, 137.</li>
+  <li><code>process.on('SIGINT', …)</code> troca a morte imediata por um desligamento planejado — e passa a exigir que você saia.</li>
+  <li>Desligar com calma é parar de aceitar, esperar o que está em curso e só então fechar os recursos.</li>
+  <li>O supervisor manda SIGTERM e, se o prazo estourar, SIGKILL: o desligamento precisa de limite próprio.</li>
+  <li>A trava de estado faz o segundo Ctrl+C ser inofensivo; no handler dele, <code>process.exit(1)</code> é a saída imediata.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

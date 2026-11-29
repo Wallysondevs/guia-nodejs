@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Acrescentar | Guia Node.js</title>
+<meta name="description" content="Acrescentar em arquivo no Node.js: appendFileSync, a flag &quot;a&quot; do writeFileSync, a quebra de linha que é sua responsabilidade e como ler o log de volta — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Acrescentar</span>, não sobrescrever</h1>
+<p class="intro">A Ana queria um caderninho de ocorrências da loja: quem abriu, o que vendeu, o que
+faltou. Escreveu o programa com o <code>writeFileSync</code> da aula passada e, no fim do dia, o
+arquivo tinha uma linha só — a última. As vendas das dez da manhã tinham sido apagadas pela venda das
+três da tarde, uma a uma, sem nenhum aviso. O problema não era o programa estar errado: era ele estar
+usando a ferramenta certa para a tarefa errada. Nesta aula você vai conhecer a função que
+<strong>continua</strong> o arquivo em vez de recomeçar, e as três armadilhas que ela traz junto.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>writeFileSync</code> num log deixa só a última linha.</li>
+  <li><code>appendFileSync</code>: acrescentar no fim e criar o arquivo se ele não existir.</li>
+  <li>Que a quebra de linha no fim é responsabilidade sua — e o que acontece quando ela falta.</li>
+  <li>Um log com horário e etiqueta (<code>[INFO]</code>, <code>[ERRO]</code>) que dá para filtrar.</li>
+  <li>Como ler o log de volta e contar as linhas sem contar a linha vazia do fim.</li>
+  <li>A flag <code>'a'</code> do <code>writeFileSync</code>, para quem já tem o código escrito.</li>
+  <li><code>await fs.appendFile(…)</code>, a versão dos serviços.</li>
+</ul>
+</div>
+
+<h2>A ideia: a bobina da máquina registradora</h2>
+<p>A máquina registradora da loja tem um rolo de papel. Cada venda imprime uma linha e o rolo avança um
+pouquinho; ninguém arranca a folha a cada cliente. No fim do dia o rolo tem o dia inteiro, na ordem em
+que as coisas aconteceram, e é isso que permite à Ana reconstruir o que houve às três da tarde de
+terça.</p>
+<p>Um arquivo de log é esse rolo. O <code>writeFileSync</code> da aula passada é o gesto de arrancar a
+folha e começar de novo numa folha limpa: ótimo para a lista de preços, que deve ser sempre a atual, e
+desastroso para o registro do dia, que só faz sentido inteiro. Acrescentar é pôr a caneta no fim da
+última linha escrita e continuar dali — e é isso que o <code>appendFileSync</code> faz.</p>
+<p>Tem uma diferença que o rolo de papel esconde: no arquivo, a linha nova não “desce sozinha”. O
+sistema não sabe o que é uma linha; ele guarda bytes. Quem separa uma linha da outra é o caractere
+<code>\n</code> que você escreve no fim. Esquecer esse detalhe é o defeito mais comum de quem começa a
+gravar log — e o resultado é um arquivo que parece certo no editor e é um desastre para quem lê por
+programa.</p>
+
+<h2>1. O problema: o log que só tem a última linha</h2>
+<p>Este é o programa da Ana no fim do primeiro dia. Três acontecimentos, três gravações — e um arquivo
+com uma linha:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('log.txt', 'abriu a loja\n');
+fs.writeFileSync('log.txt', 'vendeu uma caneca\n');
+fs.writeFileSync('log.txt', 'fechou a loja\n');
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+
+$ node registro.js
+fechou a loja</pre>
+<p>Não há erro, não há aviso: as três chamadas funcionaram. Cada uma abriu o arquivo com a flag
+<code>'w'</code>, que zera o conteúdo antes de escrever. A segunda apagou a primeira, a terceira apagou
+a segunda. O programa fez exatamente o que foi mandado fazer; o que estava errado era a escolha da
+função.</p>
+<p>Vale reparar que a Ana tinha o diagnóstico na mão e não viu: o arquivo <em>existia</em> e o programa
+não quebrava. Defeito que não dá erro é o mais caro de todos, porque só aparece quando alguém precisa do
+histórico — ou seja, no pior dia possível.</p>
+
+<h2>2. <code>appendFileSync</code>: continuar de onde parou</h2>
+<p>A troca é de uma palavra: <code>writeFileSync</code> vira <code>appendFileSync</code>. Os argumentos
+são os mesmos — caminho e conteúdo — e o resultado é o rolo inteiro, na ordem:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', 'abriu a loja\n');
+fs.appendFileSync('log.txt', 'vendeu uma caneca\n');
+fs.appendFileSync('log.txt', 'fechou a loja\n');
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+
+$ node registro.js
+abriu a loja
+vendeu uma caneca
+fechou a loja</pre>
+<p>Duas propriedades fazem o <code>appendFileSync</code> ser o que ele é. A primeira: ele abre o arquivo
+com a flag <code>'a'</code>, que põe a caneta no fim sem tocar no que já estava lá — se o arquivo tem
+mil linhas, ele passa a ter mil e uma. A segunda: se o arquivo não existe, ele é <strong>criado</strong>.
+Isso significa que o programa de log não precisa de um passo “criar o arquivo vazio antes”; ele mesmo se
+encarrega, na primeira gravação.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>appendFileSync</code></dt>
+  <dd>A versão síncrona de “acrescentar”. Existe a forma com callback
+  (<code>fs.appendFile(p, c, cb)</code>) e a forma com promessa
+  (<code>await fs.appendFile(p, c)</code>), com o mesmo comportamento.</dd>
+  <dt data-n="2"><code>'log.txt'</code></dt>
+  <dd>O caminho do arquivo, relativo ao <code>cwd</code> quando não começa com <code>/</code>. Numa
+  aplicação de verdade, monte com <code>path.join(__dirname, 'log.txt')</code> — a aula
+  <a href="caminhos.html">Caminhos</a> explica por quê.</dd>
+  <dt data-n="3"><code>'\n'</code> no fim</dt>
+  <dd>O que separa esta linha da próxima. Sem ele, o conteúdo entra colado no fim da linha anterior. A
+  próxima seção mostra o estrago.</dd>
+</dl>
+
+<h2>3. A quebra de linha é sua</h2>
+<p>Este é o mesmo programa, sem os <code>\n</code>. Repare que o <code>console.log</code> não deixa
+dúvida sobre o resultado:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', 'abriu a loja');
+fs.appendFileSync('log.txt', 'vendeu uma caneca');
+fs.appendFileSync('log.txt', 'fechou a loja');
+
+console.log(fs.readFileSync('log.txt', 'utf8'));
+
+$ node colado.js
+abriu a lojavendeu uma canecafechou a loja</pre>
+<p>Três acontecimentos, uma linha. O <code>appendFileSync</code> não inventa separador: ele escreve os
+bytes que você deu, exatamente na ordem. O arquivo agora tem 41 caracteres e nenhuma quebra — e qualquer
+ferramenta que leia linha por linha vai considerar isso uma linha só.</p>
+<p>O costume que evita o problema é sempre fechar a mensagem com <code>\n</code>, inclusive a última. Um
+arquivo de texto bem formado termina com quebra de linha, e isso não é preciosismo: ferramentas de
+terminal (e o <code>diff</code>, e o <code>git</code>) tratam o arquivo sem a quebra final como
+“modificado” e reclamam. No Windows a quebra é <code>\r\n</code>, e o Node escreve o que você mandar —
+é por isso que, em código que roda nos dois sistemas, se usa <code>os.EOL</code> ou se mantém só
+<code>\n</code> e deixa o editor cuidar.</p>
+
+<h2>4. Um log que dá para ler: horário e etiqueta</h2>
+<p>Um log sem horário é uma lista de frases. Com horário e etiqueta, ele vira consulta: “o que deu erro
+ontem à noite?”. A função abaixo é a que a Ana passou a usar, e ela cabe em quatro linhas:</p>
+<pre class="term">const fs = require('node:fs');
+
+function registrar(mensagem) {
+  const agora = new Date().toISOString();
+  fs.appendFileSync('log.txt', agora + ' ' + mensagem + '\n');
+}
+
+registrar('[INFO] abriu a loja');
+registrar('[INFO] vendeu uma caneca');
+registrar('[ERRO] sem estoque de camiseta');
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+
+$ node comHora.js
+2024-11-29T03:13:20.000Z [INFO] abriu a loja
+2024-11-29T03:13:20.000Z [INFO] vendeu uma caneca
+2024-11-29T03:13:20.000Z [ERRO] sem estoque de camiseta
+    « na caixa o relógio é fixo; no seu terminal cada linha sai com a hora real</pre>
+<p>O <code>toISOString()</code> devolve a data no formato <code>2024-11-29T03:13:20.000Z</code>, que é
+feio de ler e perfeito de ordenar: as linhas ficam em ordem cronológica só por ordem alfabética, porque
+ano vem antes de mês, que vem antes de dia. Um log de verdade mistura os dois mundos — o formato
+ordenável para a máquina e o texto para o humano — e essa escolha é do time, não do Node.</p>
+<p>A etiqueta entre colchetes é o que permite filtrar depois sem adivinhar: <code>[INFO]</code> para o
+que aconteceu, <code>[ERRO]</code> para o que falhou. Uma palavra em maiúsculas dentro de colchetes é
+fácil de procurar com <code>includes</code>, com <code>grep</code> e no olho.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:abriu a loja;;texto:fechou a loja">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo registra três acontecimentos e o arquivo
+fica com um só. Troque a função para que o log guarde os três, na ordem, e imprima o conteúdo. A saída
+tem de conter <code>abriu a loja</code> e <code>fechou a loja</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.writeFileSync('log.txt', '[INFO] abriu a loja\n');
+fs.writeFileSync('log.txt', '[INFO] vendeu uma caneca\n');
+fs.writeFileSync('log.txt', '[INFO] fechou a loja\n');
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+</pre>
+<pre class="out">
+[INFO] fechou a loja
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', '[INFO] abriu a loja\n');
+fs.appendFileSync('log.txt', '[INFO] vendeu uma caneca\n');
+fs.appendFileSync('log.txt', '[INFO] fechou a loja\n');
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+</pre>
+</div>
+
+<h2>5. Ler o log de volta: contar e filtrar</h2>
+<p>Log se escreve para ser lido, e quase sempre por programa. O caminho é o da aula de leitura: ler tudo
+como texto, cortar nas quebras de linha e filtrar o que interessa.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', '2024-11-29 [INFO] abriu a loja\n');
+fs.appendFileSync('log.txt', '2024-11-29 [ERRO] sem estoque de camiseta\n');
+fs.appendFileSync('log.txt', '2024-11-29 [INFO] fechou a loja\n');
+
+const linhas = fs.readFileSync('log.txt', 'utf8').trim().split('\n');
+const erros = linhas.filter((l) =&gt; l.includes('[ERRO]'));
+
+console.log(linhas.length, 'linhas');
+console.log(erros.length, 'erros');
+for (const e of erros) console.log(e);
+
+$ node lerLog.js
+3 linhas
+1 erros
+2024-11-29 [ERRO] sem estoque de camiseta</pre>
+<p>O <code>split('\n')</code> transforma o texto num array de linhas, e aí valem o
+<code>filter</code>, o <code>map</code> e o <code>reduce</code> da aula de arrays. O detalhe que salva o
+programa é o <code>.trim()</code> antes do <code>split</code>: sem ele, a quebra de linha do fim vira
+uma última posição vazia, e a contagem sai um a mais. A seção <em>Quando dá errado</em> mostra a conta
+errada com todas as letras.</p>
+<p>O “1 erros” é feio de ler e é o que sai de <code>erros.length + ' erros'</code> sem pensar no
+singular. Em relatório que gente lê, vale a pena tratar o caso — ou usar um rótulo que não flexiona,
+como <code>erros: 1</code>.</p>
+
+<h2>6. <code>{ flag: 'a' }</code>: para quem já usa <code>writeFileSync</code></h2>
+<p>Às vezes o código já está escrito com <code>writeFileSync</code> em vinte lugares e não dá para trocar
+tudo hoje. O terceiro argumento resolve sem trocar a função: a flag <code>'a'</code> manda abrir o
+arquivo em modo de acréscimo.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('log.txt', 'linha 1\n');
+fs.writeFileSync('log.txt', 'linha 2\n', { flag: 'a' });
+
+console.log(fs.readFileSync('log.txt', 'utf8').trim());
+
+$ node flagA.js
+linha 1
+linha 2</pre>
+<p>O objeto de opções aceita <code>flag</code> e <code>encoding</code>. As duas flags do dia a dia são
+<code>'w'</code> (o padrão, zera e escreve) e <code>'a'</code> (acrescenta no fim). Para log,
+<code>'a'</code> e <code>appendFileSync</code> dão no mesmo; o segundo só é mais claro sobre a
+intenção. E, no Node de verdade, existe <code>'wx'</code>: escreve, mas dá <code>EEXIST</code> se o
+arquivo já existe — é assim que se evita sobrescrever sem perceber. A caixa da aula só aplica
+<code>'a'</code>, então o teste dessa flag fica para o seu terminal.</p>
+
+<h2>7. Com <code>await</code>: <code>fs.appendFile</code></h2>
+<p>Num serviço, o log é escrito a cada requisição e não pode segurar o atendimento. A versão em promessa
+tem o mesmo nome sem o <code>Sync</code>:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  await fs.appendFile('log.txt', '[INFO] abriu a loja\n');
+  await fs.appendFile('log.txt', '[INFO] fechou a loja\n');
+  const linhas = (await fs.readFile('log.txt', 'utf8')).trim().split('\n');
+  console.log(linhas.length, 'linhas no log');
+}
+
+main();
+
+$ node asyncLog.js
+2 linhas no log</pre>
+<p>Se as gravações não dependem uma da outra, elas podem ir juntas com <code>Promise.all</code> — mas
+cuidado: duas gravações simultâneas no mesmo arquivo podem se intercalar. Para log, a ordem costuma
+importar, e o <code>await</code> em sequência é o jeito previsível. Num serviço com muito tráfego a
+resposta certa é outra: escrever num stream aberto uma vez
+(<code>fs.createWriteStream('log.txt', { flags: 'a' })</code>) e mandar as linhas para ele.</p>
+<p>E fica o aviso que todo log merece: arquivo de log cresce para sempre. Um serviço que grava uma linha
+por requisição enche o disco em alguns meses. As saídas são rotacionar (um arquivo por dia, ou por
+tamanho) ou entregar o log a uma ferramenta feita para isso — a aula de
+<a href="logs.html">Logs</a> volta ao assunto.</p>
+
+<h2>Formas diferentes de acrescentar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro escritas que não apagam o que estava lá</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>appendFileSync</code></td><td><code>fs.appendFileSync(p, linha)</code></td><td>script, teste, CLI — o caso desta aula</td></tr>
+<tr><td><code>writeFileSync</code> com flag</td><td><code>fs.writeFileSync(p, linha, { flag: 'a' })</code></td><td>código antigo que já usa <code>writeFileSync</code></td></tr>
+<tr><td>callback</td><td><code>fs.appendFile(p, linha, cb)</code></td><td>código antigo com callback</td></tr>
+<tr><td>promessa</td><td><code>await fs.appendFile(p, linha)</code></td><td>servidor e código novo</td></tr>
+</tbody>
+</table>
+</div>
+<p>As três primeiras abrem e fecham o arquivo a cada linha, o que é adequado para dezenas ou centenas de
+gravações por dia. Para milhares por segundo existe uma quinta forma, que é abrir um stream de escrita
+com <code>flags: 'a'</code> e manter o arquivo aberto — assunto da aula de streams.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: acrescentar numa pasta</strong>
+<p>O caminho apontava para <code>dados</code>, a pasta, em vez do arquivo dentro dela:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.appendFileSync('dados', 'mais uma venda\n');
+
+$ node errado.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>EISDIR</code> é “operação ilegal num diretório”: a pasta existe e foi aberta, mas não dá para
+tratá-la como arquivo. A mensagem não traz o caminho, o que torna o erro difícil de localizar em código
+com muitos arquivos. <strong>Como consertar:</strong> apontar para
+<code>'dados/vendas.log'</code> e não para <code>'dados'</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a contagem de linhas com uma a mais</strong>
+<p>O log tinha uma linha e o programa anunciou duas. A causa é a quebra de linha do fim, que o
+<code>split</code> transforma numa posição vazia:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', 'abriu a loja\n');
+const texto = fs.readFileSync('log.txt', 'utf8');
+console.log(texto.split('\n').length);
+console.log(texto.trim().split('\n').length);
+
+$ node contar.js
+2
+1</pre>
+<p>O texto é <code>'abriu a loja\n'</code>: onze caracteres de conteúdo e um de quebra. O
+<code>split('\n')</code> corta em cada quebra e devolve os pedaços dos dois lados — inclusive o pedaço
+vazio depois da última. <strong>Como consertar:</strong> <code>.trim()</code> antes do
+<code>split</code>, ou <code>.filter((l) =&gt; l.trim())</code> depois. O mesmo cuidado vale para
+contar linhas de CSV e de qualquer arquivo de texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a linha nova colada na última</strong>
+<p>O arquivo já existia, escrito por outro programa, e não terminava com quebra de linha. O
+<code>appendFileSync</code> pôs a caneta onde o arquivo terminava — no meio da última linha:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('log.txt', 'abriu a loja');
+fs.appendFileSync('log.txt', 'vendeu uma caneca\n');
+console.log(fs.readFileSync('log.txt', 'utf8'));
+
+$ node colado.js
+abriu a lojavendeu uma caneca</pre>
+<p>O <code>appendFileSync</code> não olha o último byte do arquivo para decidir se põe uma quebra: ele
+acrescenta o que você mandou, e nada mais. <strong>Como consertar:</strong> garantir que toda gravação
+termine com <code>\n</code> — inclusive a de quem criou o arquivo. Se o arquivo vem de fora e você não
+controla o formato, leia o fim antes de escrever, ou comece a linha com uma quebra quando o arquivo não
+estiver vazio (mas aí cada gravação precisa saber o estado do arquivo, e o simples fica complicado).</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções de acréscimo</caption>
+<thead>
+<tr><th>Função</th><th>Cria o arquivo?</th><th>Devolve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.appendFileSync(p, dados)</code></td><td>sim</td><td><code>undefined</code></td></tr>
+<tr><td><code>fs.appendFile(p, dados, cb)</code></td><td>sim</td><td>nada (chama <code>cb(erro)</code>)</td></tr>
+<tr><td><code>await fs.appendFile(p, dados)</code></td><td>sim</td><td>promessa</td></tr>
+<tr><td><code>fs.writeFileSync(p, dados, { flag: 'a' })</code></td><td>sim</td><td><code>undefined</code></td></tr>
+<tr><td><code>fs.createWriteStream(p, { flags: 'a' })</code></td><td>sim</td><td>um stream de escrita</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As flags do <code>fs</code> que aparecem no dia a dia</caption>
+<thead>
+<tr><th>Flag</th><th>O que faz</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>'w'</code></td><td>zera o arquivo e escreve (padrão)</td><td>lista de preços, relatório, JSON salvo</td></tr>
+<tr><td><code>'a'</code></td><td>acrescenta no fim</td><td>log, histórico, caderno de ocorrências</td></tr>
+<tr><td><code>'wx'</code></td><td>escreve, mas falha com <code>EEXIST</code></td><td>arquivo que não pode ser sobrescrito</td></tr>
+<tr><td><code>'r+'</code></td><td>lê e escreve sem zerar</td><td>mexer num pedaço do arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<p>As duas primeiras rodam na caixa da aula; <code>'wx'</code> e <code>'r+'</code> são do Node de
+verdade e o teste delas fica para o seu terminal.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o log tem só a última linha</td><td><code>writeFileSync</code> em vez de <code>appendFileSync</code></td><td>trocar a função ou usar <code>{ flag: 'a' }</code></td></tr>
+<tr><td>tudo numa linha só</td><td>faltou <code>\n</code> no fim do conteúdo</td><td>fechar cada mensagem com <code>'\n'</code></td></tr>
+<tr><td>a contagem dá um a mais</td><td>o <code>split('\n')</code> conta a posição vazia do fim</td><td><code>.trim()</code> antes do <code>split</code></td></tr>
+<tr><td>a linha nova grudou na anterior</td><td>o arquivo não terminava com quebra de linha</td><td>garantir <code>\n</code> em toda gravação</td></tr>
+<tr><td><code>EISDIR … read</code></td><td>o caminho é uma pasta</td><td>apontar para o arquivo dentro dela</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a gravação que preserva o histórico do arquivo:
+<code>fs.<input data-answer="appendFileSync">('log.txt', '[INFO] vendeu\n');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a flag que faz o <code>writeFileSync</code> acrescentar em vez de zerar:
+<code>fs.writeFileSync('log.txt', linha, { flag: '<input data-answer="a">' });</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O arquivo <code>log.txt</code> tem dez linhas e você chama
+<code>fs.appendFileSync('log.txt', 'oi\n')</code>. Como o arquivo fica?</p>
+<label><input type="radio" name="q1"> Com <code>oi</code> e nada mais</label>
+<label><input type="radio" name="q1"> Com as dez linhas e <code>oi</code> na décima primeira</label>
+<label><input type="radio" name="q1"> Com <code>oi</code> na frente das dez linhas</label>
+<label><input type="radio" name="q1"> Com erro, porque o arquivo já existe</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. O que <code>'abriu a loja\n'.split('\n')</code> devolve?</p>
+<label><input type="radio" name="q2"> <code>['abriu a loja']</code></label>
+<label><input type="radio" name="q2"> <code>['abriu a loja\n']</code></label>
+<label><input type="radio" name="q2"> <code>['abriu a loja', '']</code></label>
+<label><input type="radio" name="q2"> <code>'abriu a loja'</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Qual função cria o arquivo de log se ele ainda não existe?</p>
+<label><input type="radio" name="q3"> <code>fs.appendFileSync</code></label>
+<label><input type="radio" name="q3"> Só <code>fs.mkdirSync</code></label>
+<label><input type="radio" name="q3"> Nenhuma: é preciso criar o arquivo vazio antes</label>
+<label><input type="radio" name="q3"> Só o <code>fs.readFileSync</code></label>
+</div>
+
+<h2>Missão final: quantos erros tem o log</h2>
+<p>O log da Ana tem três linhas e uma delas é de erro. A caixa abaixo imprime o número de
+<em>linhas</em>; sua tarefa é imprimir o número de linhas com <code>[ERRO]</code>, no formato
+<code>erros: 1</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:erros: 1;;nao:erros: 3">
+<p class="try-task"><strong>Missão:</strong> leia o <code>log.txt</code>, separe as linhas e conte só as
+que contêm <code>[ERRO]</code>. A saída tem de ser <code>erros: 1</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', '[INFO] abriu a loja\n');
+fs.appendFileSync('log.txt', '[ERRO] sem estoque de camiseta\n');
+fs.appendFileSync('log.txt', '[INFO] fechou a loja\n');
+
+const linhas = fs.readFileSync('log.txt', 'utf8').trim().split('\n');
+console.log('erros:', linhas.length);
+</pre>
+<pre class="out">
+erros: 3
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.appendFileSync('log.txt', '[INFO] abriu a loja\n');
+fs.appendFileSync('log.txt', '[ERRO] sem estoque de camiseta\n');
+fs.appendFileSync('log.txt', '[INFO] fechou a loja\n');
+
+const linhas = fs.readFileSync('log.txt', 'utf8').trim().split('\n');
+const erros = linhas.filter((l) =&gt; l.includes('[ERRO]'));
+console.log('erros:', erros.length);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>writeFileSync</code> zera o arquivo antes de escrever: num log, sobram só a última linha.</li>
+  <li><code>appendFileSync(caminho, conteúdo)</code> acrescenta no fim e cria o arquivo se ele não existir.</li>
+  <li>A quebra de linha <code>\n</code> é responsabilidade de quem escreve; sem ela, tudo vira uma linha só.</li>
+  <li>Um log útil tem horário e etiqueta: <code>2024-11-29T03:13:20.000Z [ERRO] …</code> ordena sozinho e filtra fácil.</li>
+  <li>Para contar linhas, <code>.trim()</code> antes do <code>split('\n')</code> — senão a quebra do fim conta como uma linha vazia.</li>
+  <li><code>{ flag: 'a' }</code> faz o <code>writeFileSync</code> acrescentar; <code>await fs.appendFile(…)</code> é a versão dos serviços.</li>
+  <li>Log cresce para sempre: rotacionar por dia ou por tamanho é parte do trabalho, não detalhe.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

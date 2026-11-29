@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O primeiro servidor | Guia Node.js</title>
+<meta name="description" content="O primeiro servidor no Node.js: http.createServer, listen, req e res, content-type e res.end — com a requisição e a resposta cruas e os erros de quem esquece o listen ou o end.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O primeiro <span class="hl">servidor</span></h1>
+<p class="intro">Até aqui, todo programa da Ana começou, fez uma coisa e terminou — e ela viu tudo no
+terminal. O cliente dela não usa terminal: usa navegador. Na primeira tentativa, a Ana pôs a frase
+<code>Loja da Ana</code> num arquivo, rodou <code>node app.js</code> e o programa terminou na hora, sem
+ninguém para responder quando o cliente abrisse o endereço. O que falta é um programa que <em>fica</em> na
+porta esperando: um servidor. Nesta aula ele nasce em quinze linhas, com o pedido e a resposta crus na
+tela, para você ver exatamente o que o navegador manda e o que o Node devolve.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um programa que termina não pode atender ninguém.</li>
+  <li><code>http.createServer</code>, o callback de cada pedido e o <code>listen</code> da porta.</li>
+  <li>O que vem no <code>req</code>: método, caminho e cabeçalhos.</li>
+  <li>O que sai no <code>res</code>: <code>statusCode</code>, <code>setHeader</code> e <code>end</code>.</li>
+  <li>Por que cada pedido chama a função de novo — e o que isso faz com as suas variáveis.</li>
+  <li>Como ler a transcrição crua de uma requisição e de uma resposta HTTP.</li>
+  <li>Os erros reais: esquecer o <code>listen</code>, esquecer o <code>end</code> e o status escrito no corpo.</li>
+</ul>
+</div>
+
+<h2>A ideia: o balcão que não fecha</h2>
+<p>Um programa comum é um <strong>mensageiro</strong>: ele sai, entrega a encomenda e volta. O programa da
+Ana era assim — abria, imprimia a frase e terminava. Um servidor é um <strong>balcão</strong>: alguém fica
+atrás dele, de pé, esperando. Enquanto a loja está aberta, o balcão não fecha e ninguém vai embora; chega
+um cliente, o atendente pergunta o que ele quer, entrega, e volta a esperar o próximo. O programa não
+termina porque o trabalho dele é justamente estar ali.</p>
+<p>A analogia continua nos detalhes. O cliente chega com um <em>pedido</em> — na web, uma linha como
+<code>GET / HTTP/1.1</code> e alguns cabeçalhos, entre eles o <code>Host</code>, que diz qual loja ele quer.
+O atendente responde com uma <em>resposta</em>: um código de status, cabeçalhos e um corpo. Duas partes, dois
+objetos no código: <code>req</code> é o pedido que chegou, <code>res</code> é a resposta que você está
+montando. E cada cliente que chega ganha um atendimento novo — a função roda de novo, do começo.</p>
+<p>O Node não esconde nada disso: o que você escreve no <code>res</code> vira exatamente o texto que sai na
+rede, linha por linha, e é assim que a caixa desta aula mostra o resultado. Ler a transcrição crua uma vez
+resolve o resto do curso: daqui para frente, todo framework é uma camada em cima dessas mesmas linhas.</p>
+
+<h2>1. O problema: o programa que termina</h2>
+<p>O programa da Ana fazia o que todos os anteriores faziam:</p>
+<pre class="term">console.log('Loja da Ana');
+
+$ node app.js
+Loja da Ana</pre>
+<p>Ele termina no mesmo instante em que imprime. O terminal devolve o cursor, o processo morre, e não
+existe nada escutando em porta nenhuma. Se o cliente abrir <code>http://loja.test:3000</code> nesse
+momento, o navegador não acha ninguém do outro lado — a mensagem é
+<code>ERR_CONNECTION_REFUSED</code>, e ela quer dizer exatamente isso: ninguém estava no balcão.</p>
+<p>Para atender, o programa precisa de duas coisas que ainda não tem: uma <strong>porta</strong> onde
+esperar e uma <strong>função</strong> que responda a cada pedido. O módulo que oferece as duas é o
+<code>http</code>, embutido no Node.</p>
+
+<h2>2. <code>createServer</code> e <code>listen</code>: o programa que fica</h2>
+<p>Este é o servidor inteiro. Ele cria o servidor, diz o que responder a cada pedido e manda escutar na
+porta 3000:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+
+$ node servidor.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana</pre>
+<p>A transcrição tem duas metades separadas por uma linha em branco. Em cima está o <strong>pedido</strong>
+que a caixa mandou: <code>GET / HTTP/1.1</code> e <code>Host: loja.test</code>. Embaixo está a
+<strong>resposta</strong> que o programa montou: o status <code>200 OK</code>, o cabeçalho
+<code>Content-Type</code> que o código pediu, o <code>Content-Length</code> que o Node calculou sozinho e,
+depois da última linha em branco, o corpo <code>Loja da Ana</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>http.createServer((req, res) =&gt; { … })</code></dt>
+  <dd>Cria o servidor e guarda a função que será chamada a <em>cada</em> pedido. Ela recebe dois
+  objetos: <code>req</code>, o pedido que chegou, e <code>res</code>, a resposta que você preenche. Nada
+  roda ainda: criar não é escutar.</dd>
+  <dt data-n="2"><code>res.setHeader('content-type', 'text/plain; charset=utf-8')</code></dt>
+  <dd>Diz ao cliente o que é o corpo. <code>text/plain</code> é texto puro; o <code>charset=utf-8</code>
+  garante que o acento de <code>página</code> chegue inteiro. Sem esse cabeçalho, o navegador adivinha.</dd>
+  <dt data-n="3"><code>res.end('Loja da Ana')</code></dt>
+  <dd>Fecha a resposta, enviando o corpo. É a linha que o navegador está esperando: sem ela, a conexão
+  fica aberta e a página nunca carrega.</dd>
+  <dt data-n="4"><code>servidor.listen(3000)</code></dt>
+  <dd>Abre a porta 3000 e fica esperando. É o que impede o programa de terminar. A partir daqui, quem
+  chama o seu código não é mais o Node no começo do arquivo: é o cliente, a cada pedido.</dd>
+</dl>
+<p>Uma observação sobre a caixa do laboratório: ela mostra o pedido e a resposta crus e <strong>não</strong>
+mostra as linhas de <code>console.log</code> do servidor — na sua máquina, essas linhas aparecem no
+terminal onde o programa roda. O que o navegador vê é só a resposta.</p>
+
+<h2>3. O pedido que chega: método, caminho e cabeçalhos</h2>
+<p>O <code>req</code> traz o pedido já separado em partes. As três que você vai usar todo dia:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(req.method + ' ' + req.url + ' · host: ' + req.headers.host);
+});
+
+servidor.listen(3000);
+
+$ node eco.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 24
+
+GET / · host: loja.test</pre>
+<p>O corpo da resposta é a prova: <code>GET / · host: loja.test</code>. <code>req.method</code> é o verbo
+(<code>GET</code> para pedir uma página, <code>POST</code> para enviar dados), <code>req.url</code> é o
+caminho pedido, com a barra na frente e sem o domínio, e <code>req.headers</code> é um objeto com os
+cabeçalhos, <strong>sempre em minúsculas</strong>.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(req.headers));
+});
+
+servidor.listen(3000);
+
+$ node cabecalhos.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 20
+
+{"host":"loja.test"}</pre>
+<p><code>{"host":"loja.test"}</code> é o pedido inteiro reduzido ao que a caixa mandou. No navegador de
+verdade vêm mais cabeçalhos — <code>user-agent</code>, <code>accept</code>, <code>accept-language</code> —
+e todos com o nome em minúscula, mesmo que o cliente os tenha escrito com maiúscula. É por isso que se
+escreve <code>req.headers.host</code> e nunca <code>req.headers.Host</code>: a segunda forma devolve
+<code>undefined</code> sem avisar.</p>
+
+<h2>4. A resposta: cabeçalho e corpo</h2>
+<p>Responder HTML é trocar uma palavra no cabeçalho e o corpo inteiro:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;&lt;p&gt;Canecas, camisetas e chaveiros.&lt;/p&gt;');
+});
+
+servidor.listen(3000);
+
+$ node html.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 73
+
+&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;&lt;p&gt;Canecas, camisetas e chaveiros.&lt;/p&gt;</pre>
+<p><code>Content-Type: text/html; charset=utf-8</code> é o que faz o navegador <em>interpretar</em> o corpo
+como página, em vez de mostrar as tags como texto. O <code>Content-Length: 73</code> apareceu sem ninguém
+pedir: o Node mede o corpo em bytes e escreve o cabeçalho por você. E o status <code>200 OK</code> também
+foi automático — todo <code>res</code> começa em 200, e é o seu código que muda isso quando precisa.</p>
+<p>O corpo não precisa vir de uma vez. <code>res.write</code> manda um pedaço, <code>res.end</code> manda o
+último e fecha:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.write('Loja da ');
+  res.end('Ana');
+});
+
+servidor.listen(3000);
+
+$ node pedacos.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana</pre>
+<p>A resposta é a mesma: <code>Loja da Ana</code>, 11 bytes, um <code>Content-Length</code>. Isso importa
+porque é assim que se envia arquivo grande e streaming — aos pedaços, sem montar tudo na memória. Para
+texto curto, um <code>end</code> só é mais simples e é o que você vai usar na maior parte do tempo.</p>
+
+<h2>5. Cada pedido é uma chamada nova</h2>
+<p>O balcão atende um cliente, volta a esperar, atende outro. No código, isso significa que a função do
+<code>createServer</code> roda de novo a cada pedido — mas o <strong>arquivo</strong> roda uma vez só. O que
+está fora da função continua valendo entre um pedido e outro:</p>
+<pre class="term">const http = require('node:http');
+
+let atendimentos = 0;
+
+const servidor = http.createServer((req, res) =&gt; {
+  atendimentos++;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('atendimento ' + atendimentos);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 0; i &lt; 3; i++) {
+    const r = await fetch('http://loja.test:3000/');
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node contador.js
+atendimento 1
+atendimento 2
+atendimento 3</pre>
+<p><code>atendimento 1</code>, <code>2</code>, <code>3</code>: a variável <code>atendimentos</code> nasceu
+uma vez, fora do callback, e cada pedido a incrementou. Se ela tivesse nascido <em>dentro</em> da função,
+todo cliente veria <code>atendimento 1</code> e o contador nunca passaria disso.</p>
+<p>Para ver três pedidos sem abrir o navegador, o programa usa <code>fetch</code>, o mesmo cliente HTTP que
+o navegador tem por dentro: <code>await fetch('http://loja.test:3000/')</code> faz um pedido e devolve a
+resposta. E o segundo argumento do <code>listen</code> — a função que imprime — roda <strong>uma vez,
+quando o servidor está no ar</strong>; é o lugar certo para começar a fazer pedidos. Guarde as duas ideias:
+a função do <code>listen</code> é do começo, a do <code>createServer</code> é de cada pedido.</p>
+
+<div class="trynode" data-modo="http" data-goal="texto:Content-Type: text/html; charset=utf-8;;texto:&lt;h1&gt;Loja da Ana&lt;/h1&gt;">
+<p class="try-task"><strong>Missão:</strong> o servidor responde texto puro. Faça ele responder uma página
+HTML — <code>&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;</code> — com o cabeçalho
+<code>text/html; charset=utf-8</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="status:404;;texto:página em obras">
+<p class="try-task"><strong>Missão:</strong> a página inicial foi para a fila de reforma. Faça o servidor
+responder <strong>404</strong> com o corpo <code>página em obras</code>, sem mudar o
+<code>content-type</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('página em obras');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 16
+
+página em obras
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = 404;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('página em obras');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="texto:GET / · host: loja.test">
+<p class="try-task"><strong>Missão:</strong> o status da loja deve mostrar o que o cliente pediu, no
+formato <code>método caminho · host: endereço</code>. Complete o corpo da resposta com as três partes do
+<code>req</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(req.method + ' ' + req.url + ' · host: ' + req.headers.host);
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Formas diferentes de montar a mesma resposta</h2>
+<p>O corpo do <code>end</code> aceita string e <code>Buffer</code>, e o status pode ser definido antes ou
+junto. As quatro formas abaixo produzem respostas válidas; a escolha é sobre quando cada uma cabe.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de responder</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td>tudo de uma vez</td><td><code>res.end('texto')</code></td><td>a resposta é curta e já está pronta na memória</td></tr>
+<tr><td>em pedaços</td><td><code>res.write('a'); res.end('b')</code></td><td>o corpo é gerado aos poucos ou vem de um arquivo grande</td></tr>
+<tr><td>com status e cabeçalho juntos</td><td><code>res.writeHead(200, { 'content-type': … })</code></td><td>quando há vários cabeçalhos ou a resposta é montada num lugar só</td></tr>
+<tr><td>com Buffer</td><td><code>res.end(Buffer.from('texto'))</code></td><td>bytes que não são texto: imagem, PDF, zip</td></tr>
+</tbody>
+</table>
+</div>
+<p>O que não muda em nenhuma delas: <strong>um <code>end</code> por resposta</strong>. Chamar
+<code>end</code> duas vezes é erro; esquecer de chamar é pior, porque o cliente fica esperando para
+sempre.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esquecer o <code>listen</code></strong>
+<p>O programa criou o servidor, imprimiu uma linha e saiu. A caixa avisa:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.end('Loja da Ana');
+});
+
+console.log('servidor criado');
+
+$ node semListen.js
+servidor criado
+
+erro: o código não abriu um servidor (falta http.createServer(...).listen(porta))</pre>
+<p>A frase final é o diagnóstico mais útil da aula: <em>falta <code>http.createServer(...).listen(porta)</code></em>.
+<code>createServer</code> só monta o balcão; quem abre a porta é o <code>listen</code>. Sem ele, o processo
+termina como qualquer script — e o cliente recebe <code>ERR_CONNECTION_REFUSED</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o status escrito no corpo</strong>
+<p>A Ana queria avisar que a página não existia e escreveu o aviso no corpo, sem mexer no status:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = 200;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('404 — página não encontrada');
+});
+
+servidor.listen(3000);
+
+$ node statusNoCorpo.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 31
+
+404 — página não encontrada</pre>
+<p>O cliente recebeu <code>HTTP/1.1 200 OK</code> com a frase <code>404 — página não encontrada</code>
+dentro. Para o navegador, para o robô de busca e para o monitor de disponibilidade, a página
+<em>existe</em>: o status é o que conta. O aviso no corpo é para a pessoa; o <code>404</code> é para quem
+lê a resposta por programa — e é o assunto da aula de <a href="status-e-headers.html">Status e cabeçalhos</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro dentro do callback</strong>
+<p>Uma propriedade que não existia, um <code>.toUpperCase()</code> nela, e a resposta saiu assim:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(req.headers['x-nao-existe'].toUpperCase());
+});
+
+servidor.listen(3000);
+
+$ node erroNoHandler.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 500 Internal Server Error
+Content-Type: text/plain; charset=utf-8
+Content-Length: 65
+
+Erro: Cannot read properties of undefined (reading 'toUpperCase')</pre>
+<p><code>500 Internal Server Error</code> é o código de "deu errado do meu lado", e <code>Cannot read
+properties of undefined</code> é a mensagem do <code>TypeError</code>. No laboratório o servidor segura o
+erro e responde 500; no Node de verdade, uma exceção não tratada dentro do callback
+<strong>derruba o processo</strong> — o servidor inteiro sai do ar. Por isso o <code>try/catch</code> (e o
+<code>process.on('uncaughtException')</code>, que tem aula própria) não é enfeite: é o que separa um pedido
+ruim de uma loja fechada.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>res.end</code></strong>
+<p>O programa definiu o cabeçalho e nunca fechou a resposta. Não há erro na tela: o pedido fica pendente,
+o navegador gira o ícone até desistir, e o servidor acumula conexões abertas. Regra prática: todo caminho
+do callback — inclusive o do <code>return</code> cedo e o do <code>catch</code> — termina em
+<code>res.end()</code> com alguma coisa dentro. Se o caminho não devia responder nada, o certo é
+<code>res.statusCode = 204; res.end();</code>, não o silêncio.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>text/plain</code> com corpo HTML</strong>
+<p>O corpo tinha <code>&lt;h1&gt;</code> e o cabeçalho era <code>text/plain</code>: o navegador mostrou as
+tags como texto, na tela, para o cliente. O corpo estava certo; o cabeçalho é que dizia a ele "isto não é
+página". Passe <code>text/html; charset=utf-8</code> quando o corpo é HTML, e o mesmo raciocínio vale para
+<code>application/json</code>, <code>text/css</code> e <code>image/png</code>: o <code>Content-Type</code>
+é a etiqueta do que vem depois da linha em branco.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>req</code> oferece</caption>
+<thead>
+<tr><th>Propriedade</th><th>Exemplo</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.method</code></td><td><code>'GET'</code></td><td>distinguir leitura de envio</td></tr>
+<tr><td><code>req.url</code></td><td><code>'/'</code></td><td>saber o caminho pedido (o assunto de <a href="rotas.html">Rotas</a>)</td></tr>
+<tr><td><code>req.headers</code></td><td><code>{ host: 'loja.test' }</code></td><td>ler cabeçalhos, sempre em minúsculas</td></tr>
+<tr><td><code>req.httpVersion</code></td><td><code>'1.1'</code></td><td>diagnóstico; raramente usado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>res</code> oferece</caption>
+<thead>
+<tr><th>Chamada</th><th>Efeito</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>res.statusCode = 404</code></td><td>define o status</td><td>começa em 200; escreva antes do <code>end</code></td></tr>
+<tr><td><code>res.setHeader(nome, valor)</code></td><td>acrescenta um cabeçalho</td><td>antes do primeiro <code>write</code>/<code>end</code></td></tr>
+<tr><td><code>res.writeHead(codigo, cabecalhos)</code></td><td>status e cabeçalhos de uma vez</td><td>impede <code>setHeader</code> depois</td></tr>
+<tr><td><code>res.write(pedaco)</code></td><td>manda parte do corpo</td><td>pode ser chamado várias vezes</td></tr>
+<tr><td><code>res.end(ultimo)</code></td><td>fecha a resposta</td><td>uma vez por pedido, sempre</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ERR_CONNECTION_REFUSED</code></td><td>não há <code>listen</code>, ou outra porta</td><td>chamar <code>servidor.listen(3000)</code></td></tr>
+<tr><td>o navegador gira e não carrega</td><td>faltou <code>res.end()</code> em algum caminho</td><td>fechar a resposta em todo caminho</td></tr>
+<tr><td>as tags aparecem na tela</td><td><code>text/plain</code> com corpo HTML</td><td><code>text/html; charset=utf-8</code></td></tr>
+<tr><td>200 com “não encontrado” no corpo</td><td>status escrito no texto, não em <code>statusCode</code></td><td><code>res.statusCode = 404</code></td></tr>
+<tr><td><code>undefined</code> ao ler um cabeçalho</td><td>nome com maiúscula</td><td>usar <code>req.headers['user-agent']</code></td></tr>
+<tr><td>contador sempre em 1</td><td>variável declarada dentro do callback</td><td>declarar fora, no arquivo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para abrir a porta 3000:
+<code>servidor.<input data-answer="listen">(3000);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para dizer que o corpo é uma página:
+<code>res.setHeader('content-type', '<input data-answer="text/html; charset=utf-8|text/html">');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Qual chamada faz o programa parar de terminar e ficar esperando pedidos?</p>
+<label><input type="radio" name="q1"> <code>http.createServer(…)</code></label>
+<label><input type="radio" name="q1"> <code>res.end(…)</code></label>
+<label><input type="radio" name="q1"> <code>servidor.listen(3000)</code></label>
+<label><input type="radio" name="q1"> <code>console.log(…)</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Um pedido chegou com <code>Host: loja.test</code>. Como ler esse valor no código?</p>
+<label><input type="radio" name="q2"> <code>req.headers.Host</code></label>
+<label><input type="radio" name="q2"> <code>req.headers.host</code></label>
+<label><input type="radio" name="q2"> <code>res.headers.host</code></label>
+<label><input type="radio" name="q2"> <code>req.host()</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Onde fica uma variável que precisa durar entre um pedido e outro?</p>
+<label><input type="radio" name="q3"> No arquivo, fora do callback do <code>createServer</code></label>
+<label><input type="radio" name="q3"> Dentro do callback, antes do <code>res.end</code></label>
+<label><input type="radio" name="q3"> No <code>res</code>, como propriedade</label>
+<label><input type="radio" name="q3"> No <code>req.headers</code></label>
+</div>
+
+<h2>Missão final: a página da loja com o pedido ecoado</h2>
+<p>O servidor de teste da Ana precisa de duas linhas no corpo: o nome da loja e o caminho que o cliente
+pediu. A caixa mostra só o nome. Sua tarefa: responder
+<code>Loja da Ana — você pediu /</code> em HTML, com o cabeçalho certo.</p>
+<div class="trynode" data-modo="http" data-goal="texto:Content-Type: text/html; charset=utf-8;;texto:Loja da Ana — você pediu /">
+<p class="try-task"><strong>Missão:</strong> use <code>req.url</code> no corpo e
+<code>text/html; charset=utf-8</code> no cabeçalho. O corpo pode ser uma linha só de HTML.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('&lt;p&gt;Loja da Ana — você pediu ' + req.url + '&lt;/p&gt;');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um programa que termina não atende ninguém: servidor é o programa que fica escutando numa porta.</li>
+  <li><code>http.createServer(callback)</code> guarda a função de cada pedido; <code>listen(3000)</code> abre a porta e mantém o processo vivo.</li>
+  <li>O callback recebe <code>req</code> (método, <code>url</code> e cabeçalhos em minúsculas) e <code>res</code> (status, cabeçalhos e corpo).</li>
+  <li>Toda resposta termina em <code>res.end()</code>; sem isso o cliente espera para sempre.</li>
+  <li><code>res.setHeader('content-type', …)</code> é a etiqueta do corpo: <code>text/html</code>, <code>text/plain</code>, <code>application/json</code>.</li>
+  <li>A função do <code>createServer</code> roda a cada pedido; o que precisa durar entre pedidos fica fora dela.</li>
+  <li>O status é parte da resposta, não do texto: aviso de “não encontrado” no corpo continua sendo 200 para quem lê a resposta.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

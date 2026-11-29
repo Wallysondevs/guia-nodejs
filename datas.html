@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datas | Guia Node.js</title>
+<meta name="description" content="Datas no Node.js: new Date, getTime, toISOString e Intl no fuso America/Sao_Paulo, leitura de texto e prazo em dias — com saída real e os erros Invalid Date e RangeError.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Datas do <span class="hl">pedido</span></h1>
+<p class="intro">Na semana em que a Ana começou a anotar a hora de cada pedido, o relatório mostrou um
+pedido feito às <strong>03:13</strong> — e a cliente jurava que tinha mandado a mensagem à meia-noite. O
+relógio do notebook estava certo; o programa é que lia a hora num fuso que não era o da loja. No mesmo dia,
+a planilha do fornecedor chegou com <code>29/11/2024</code> e o <code>new Date</code> devolveu
+<code>Invalid Date</code>. Nesta aula você vai carimbar o horário dos pedidos da Ana, mostrar a hora certa
+para quem está em São Paulo e guardar a data num formato que não muda de máquina para máquina.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que um <code>Date</code> guarda de verdade: um instante, em milissegundos desde 1970.</li>
+  <li><code>toISOString()</code> para guardar e <code>Intl.DateTimeFormat</code> para mostrar.</li>
+  <li>O <code>timeZone: 'America/Sao_Paulo'</code> e por que a hora do pedido saía 03:13.</li>
+  <li>Como ler data de texto — e por que <code>'29/11/2024'</code> não é lido.</li>
+  <li>Contar prazo em dias entre duas datas, sem errar por arredondamento.</li>
+  <li>O fuso que muda sozinho: por que 2018 não se lê como 2024.</li>
+  <li>Os erros reais: <code>Invalid Date</code>, <code>RangeError: Invalid time value</code> e o <code>===</code> que nunca é verdadeiro.</li>
+</ul>
+</div>
+
+<h2>A ideia: o carimbo do correio e o calendário da parede</h2>
+<p>Quando a Ana despacha uma encomenda, o correio põe um <strong>carimbo</strong> no pacote. O carimbo não
+diz "três da tarde": diz um instante — dia, hora, minuto e segundo — que qualquer agência do país
+consegue comparar com outro carimbo. O <em>calendário da parede</em> da loja é outra coisa: ele mostra a
+hora que está valendo ali, naquela parede, naquele fuso. Um pedido pode ter o carimbo das 03:13 UTC e o
+calendário da loja marcando 00:13 — os dois estão certos, porque um é o instante e o outro é a leitura
+local desse instante.</p>
+<p>Um <code>Date</code> do JavaScript é o carimbo, não o calendário. Ele guarda <strong>um número</strong>:
+quantos milissegundos se passaram desde 1º de janeiro de 1970, à meia-noite, em UTC. Tudo o que você vê na
+tela — "sexta-feira, 29 de novembro de 2024" — é uma <em>leitura</em> desse número, feita com um fuso e
+com um idioma. Trocar o fuso não muda o carimbo: muda a leitura.</p>
+<p>Quase todo defeito de data nasce de confundir as duas coisas. O programa da Ana mostrava 03:13 porque
+lia o carimbo no fuso da máquina, que no laboratório é UTC. O conserto não é somar ou tirar três horas no
+braço: é dizer, na hora de mostrar, <em>em que fuso</em> você quer a leitura. É o que esta aula faz, passo
+a passo, com a saída de verdade embaixo de cada programa.</p>
+
+<h2>1. O problema: a data que ninguém sabe ler</h2>
+<p>O primeiro programa da Ana só queria carimbar o pedido. Ele pegou a hora do sistema e imprimiu:</p>
+<pre class="term">const agora = new Date();
+console.log(agora);
+console.log(agora.toString());
+
+$ node agora.js
+2024-11-29T03:13:20.000Z
+Fri Nov 29 2024 03:13:20 GMT+0000 (Coordinated Universal Time)</pre>
+<p>São duas leituras do mesmo instante. A primeira, <code>2024-11-29T03:13:20.000Z</code>, é o formato
+<strong>ISO 8601</strong>: ano, mês, dia, a letra <code>T</code> separando a data da hora, e o
+<code>Z</code> no fim dizendo "isto está em UTC". A segunda é a leitura local, em inglês, com o fuso
+escrito por extenso — <code>GMT+0000</code> quer dizer que esta máquina também está em UTC.</p>
+<p>Repare no que <em>não</em> aparece: nada de <code>29/11/2024</code>. O <code>Date</code> não tem formato.
+Ele tem um instante, e o formato é decidido na hora de imprimir. Quem imprime com
+<code>console.log</code> recebe o ISO; quem imprime com <code>toString()</code> recebe a versão longa em
+inglês, que muda de máquina para máquina.</p>
+<p>É por isso que o mesmo programa mostrava 03:13 no notebook da Ana e 00:13 no computador da loja: os dois
+imprimiam o <em>mesmo</em> instante, cada um no seu fuso. Antes de consertar, vale conhecer o número que
+está por baixo.</p>
+
+<h2>2. Um instante é um número</h2>
+<p>Se o <code>Date</code> guarda milissegundos, dá para pedir esse número e fazer conta com ele. É o que
+este programa faz:</p>
+<pre class="term">const agora = new Date();
+console.log(agora.getTime());
+console.log(Date.parse('2024-11-29T03:13:20Z'));
+console.log(new Date(1732850000000).toISOString());
+
+$ node instante.js
+1732850000000
+1732850000000
+2024-11-29T03:13:20.000Z</pre>
+<p>As três linhas dão o mesmo <code>1732850000000</code>, e isso não é coincidência: são três jeitos de
+chegar ao mesmo carimbo. <code>getTime()</code> devolve os milissegundos do objeto;
+<code>Date.parse(texto)</code> lê um texto e devolve os milissegundos; e <code>new Date(numero)</code>
+monta o objeto a partir dos milissegundos. Guardar o número é o que permite comparar duas datas com um
+sinal de menor, somar um prazo e gravar em banco de dados sem susto.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new Date()</code></dt>
+  <dd>Sem argumento, é "agora": o relógio do sistema no instante em que a linha rodou. Com um número,
+  é aquele instante. Com texto, é o que o texto disser — e a seção 6 mostra onde isso dá errado.</dd>
+  <dt data-n="2"><code>getTime()</code></dt>
+  <dd>O número por baixo do objeto. É a única forma de comparar duas datas com segurança, porque
+  <code>a === b</code> compara os objetos, não os instantes.</dd>
+  <dt data-n="3"><code>1732850000000</code></dt>
+  <dd>Milissegundos desde 1970. Dividir por 1000 dá segundos; por 86400000, dias. É a unidade em que o
+  JavaScript pensa quando você subtrai uma data da outra.</dd>
+</dl>
+<p>Com o número na mão, falta o principal: dizer em que fuso esse instante deve ser lido.</p>
+
+<h2>3. O fuso: o mesmo instante, dois relógios</h2>
+<p>Aqui está o conserto do susto da Ana. O <code>Intl.DateTimeFormat</code> recebe o idioma e as opções, e
+uma das opções é o <strong>fuso horário</strong>. Quem formata escolhe onde a leitura acontece:</p>
+<pre class="term">const agora = new Date();
+const formatador = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  dateStyle: 'short',
+  timeStyle: 'short'
+});
+console.log(formatador.format(agora));
+
+$ node fuso.js
+29/11/2024, 00:13</pre>
+<p><code>29/11/2024, 00:13</code>: o carimbo das 03:13 UTC, lido na parede de São Paulo, é meia-noite e
+treze. A cliente estava certa. O programa continuava com o mesmo instante guardado — o que mudou foi a
+leitura.</p>
+<p>O objeto <code>formatador</code> é montado uma vez e reaproveitado: em relatório com mil linhas, montar
+um <code>Intl.DateTimeFormat</code> por linha é caro, e o Node avisa quando você faz isso dentro de laço.
+Monte fora, formate dentro.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>'pt-BR'</code></dt>
+  <dd>O idioma da leitura: nome de mês, ordem dos números, separador. <code>'pt-BR'</code> dá
+  <code>29/11/2024</code>; <code>'en-US'</code> daria <code>11/29/2024</code>. Não é o fuso.</dd>
+  <dt data-n="2"><code>timeZone: 'America/Sao_Paulo'</code></dt>
+  <dd>O fuso da leitura. É um nome da base IANA, com barra e maiúsculas — <code>America/Sao_Paulo</code>,
+  não <code>BRT</code> nem <code>-03:00</code>. Nome errado lança <code>RangeError</code>.</dd>
+  <dt data-n="3"><code>dateStyle: 'short', timeStyle: 'short'</code></dt>
+  <dd>Atalhos de formato. <code>'short'</code> dá <code>29/11/2024, 00:13</code>;
+  <code>'long'</code> dá <code>29 de novembro de 2024</code>. Também existem
+  <code>'full'</code> e <code>'medium'</code>.</dd>
+</dl>
+<p>O mesmo instante, lido em três paredes diferentes, é a prova de que o fuso é uma escolha de quem
+formata:</p>
+<pre class="term">const agora = new Date();
+const opcoes = { dateStyle: 'short', timeStyle: 'short' };
+const loja = new Intl.DateTimeFormat('pt-BR', { ...opcoes, timeZone: 'America/Sao_Paulo' });
+const novaYork = new Intl.DateTimeFormat('pt-BR', { ...opcoes, timeZone: 'America/New_York' });
+const utc = new Intl.DateTimeFormat('pt-BR', { ...opcoes, timeZone: 'UTC' });
+console.log('loja:', loja.format(agora));
+console.log('nova york:', novaYork.format(agora));
+console.log('utc:', utc.format(agora));
+
+$ node tres-fusos.js
+loja: 29/11/2024, 00:13
+nova york: 28/11/2024, 22:13
+utc: 29/11/2024, 03:13</pre>
+<p>A loja abre às 9h em São Paulo. O servidor em UTC comemora a virada do dia às 21h da véspera. E o
+cliente em Nova York vê <code>28/11/2024, 22:13</code> — o dia anterior, porque lá é três horas antes.
+Nenhuma das três leituras está errada; todas leem o mesmo <code>1732850000000</code>.</p>
+
+<h2>4. Guardar em ISO, mostrar no fuso</h2>
+<p>A regra que resolve 90% dos casos da Ana cabe em duas linhas: <strong>guarde o instante em ISO, mostre
+com o fuso da loja</strong>. O ISO tem ordem fixa (ano, mês, dia), não tem ambiguidade, ordena como texto
+e é o que as APIs trocam entre si.</p>
+<pre class="term">const agora = new Date();
+const fuso = 'America/Sao_Paulo';
+console.log(agora.toISOString());
+console.log(agora.toLocaleDateString('pt-BR', { timeZone: fuso }));
+console.log(agora.toLocaleTimeString('pt-BR', { timeZone: fuso }));
+console.log(new Intl.DateTimeFormat('pt-BR', { timeZone: fuso, dateStyle: 'long' }).format(agora));
+console.log(new Intl.DateTimeFormat('pt-BR', { timeZone: fuso, weekday: 'long' }).format(agora));
+
+$ node mostrar.js
+2024-11-29T03:13:20.000Z
+29/11/2024
+00:13:20
+29 de novembro de 2024
+sexta-feira</pre>
+<p>A primeira linha é a que vai para o arquivo e para o banco: sempre em UTC, sempre com o
+<code>Z</code>, sempre igual — não importa se o programa roda no notebook ou no servidor. As outras quatro
+são leituras para gente, todas presas ao fuso da loja. Repare que <code>toLocaleDateString</code> e
+<code>Intl.DateTimeFormat</code> aceitam as mesmas opções de fuso, e que o nome do dia da semana
+(<code>sexta-feira</code>) só existe porque o idioma e o fuso foram ditos.</p>
+<p>A tabela da seção <em>Formas diferentes</em> resume qual usar em cada lugar do programa. Antes dela,
+duas armadilhas reais: a data que muda de dia e o fuso que muda sozinho.</p>
+
+<h2>5. O fuso que muda sozinho</h2>
+<p>A Ana achou que tinha resolvido tudo quando trocou o fuso. Aí um relatório antigo, de janeiro de 2018,
+saiu com uma hora de diferença. A explicação não é bug: naquele ano o Brasil tinha horário de verão.</p>
+<pre class="term">const fuso = 'America/Sao_Paulo';
+const curto = new Intl.DateTimeFormat('pt-BR', { timeZone: fuso, timeStyle: 'short' });
+console.log(curto.format(new Date('2018-01-15T12:00:00Z')));
+console.log(curto.format(new Date('2024-01-15T12:00:00Z')));
+
+$ node verao.js
+10:00
+09:00</pre>
+<p>Dois instantes parecidos, duas leituras diferentes: <code>10:00</code> em 2018 e <code>09:00</code> em
+2024. Em janeiro de 2018, São Paulo estava em UTC−2 (horário de verão); desde 2019, o estado ficou em
+UTC−3 o ano inteiro. Quem tivesse escrito <code>- 3 * 3600000</code> no código teria acertado o relatório
+de hoje e errado o de 2018 — e erraria de novo se o horário de verão voltasse.</p>
+<p>É por isso que o nome <code>America/Sao_Paulo</code> é melhor que um número de deslocamento: o nome é
+uma <em>regra</em>, e o Node aplica a regra que valia na data que você está formatando. O deslocamento
+numérico é uma foto do passado que você congela sem perceber.</p>
+<p>O fuso do processo, o nome da máquina e o resto do que o <code>os</code> responde ficam para
+<a href="os-info.html">Informações do sistema</a>, a próxima aula.</p>
+
+<h2>6. Ler data de texto (e quando não dá)</h2>
+<p>Data chega como texto: do formulário, do JSON do fornecedor, do banco. O <code>new Date(texto)</code>
+aceita o formato ISO e mais alguns que variam com a implementação. O que ele <strong>não</strong> aceita é
+o formato brasileiro com barras:</p>
+<pre class="term">const certo = new Date('2024-11-29T03:13:20Z');
+console.log(certo.toISOString());
+const soData = new Date('2024-11-29');
+console.log(soData.toISOString());
+const brasileiro = new Date('29/11/2024');
+console.log(brasileiro.toString());
+console.log(Number.isNaN(brasileiro.getTime()));
+
+$ node texto.js
+2024-11-29T03:13:20.000Z
+2024-11-29T00:00:00.000Z
+Invalid Date
+true</pre>
+<p>Leia as quatro linhas como um mapa do que é seguro. <code>'2024-11-29T03:13:20Z'</code> é data e hora
+com fuso explícito — o melhor formato que existe. <code>'2024-11-29'</code> é só a data: o Node completa
+com meia-noite <strong>UTC</strong>, e é aí que mora a pegadinha — em São Paulo esse instante ainda é 28 de
+novembro, 21h. <code>'29/11/2024'</code> devolve <code>Invalid Date</code>, e
+<code>Number.isNaN(data.getTime())</code> é o teste que diz isso sem lançar erro.</p>
+<p>Um detalhe importante: <code>Invalid Date</code> não é uma data errada, é um objeto que não representa
+instante nenhum. Ele não lança na criação — lança depois, quando alguém pede o texto ISO:</p>
+<pre class="term">const data = new Date('29/11/2024');
+console.log(data.toString());
+try {
+  console.log(data.toISOString());
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node invalida.js
+Invalid Date
+RangeError: Invalid time value</pre>
+<p><code>RangeError: Invalid time value</code> é a mensagem mais confusa da lista, porque ela não fala de
+data inválida: fala de <em>valor de tempo</em> fora do intervalo. O erro aconteceu na leitura, não na
+criação. Por isso o teste certo é logo depois de criar, antes de guardar ou imprimir.</p>
+<p>Outra origem comum: a data que veio dentro de um JSON. O <code>JSON.stringify</code> transforma o
+<code>Date</code> em texto — o caminho de ida funciona —, mas o <code>JSON.parse</code> devolve
+<strong>texto</strong>, não <code>Date</code>:</p>
+<pre class="term">const agora = new Date();
+const texto = JSON.stringify({ criadoEm: agora });
+console.log(texto);
+const voltou = JSON.parse(texto);
+console.log(typeof voltou.criadoEm);
+console.log(new Date(voltou.criadoEm).toISOString());
+
+$ node ida-e-volta.js
+{"criadoEm":"2024-11-29T03:13:20.000Z"}
+string
+2024-11-29T03:13:20.000Z</pre>
+<p>A terceira linha mostra o instante de volta — e é ela que muita gente esquece. Sem o
+<code>new Date</code>, a propriedade continua texto, e chamar um método de data nela dá erro de tipo (o
+cenário da seção <em>Quando dá errado</em> mostra a mensagem inteira). O conserto é uma linha, e o hábito
+que vale é este: <strong>dado que veio de fora nunca é data até passar por <code>new Date</code></strong>.</p>
+
+<h2>7. Contar prazo em dias</h2>
+<p>O último pedaço é aritmética. A transportadora promete cinco dias; a Ana quer saber quantos dias faltam
+e se a encomenda chega antes da promoção de sexta. Subtrair uma data da outra devolve milissegundos:</p>
+<pre class="term">const pedido = new Date('2024-11-28T03:13:20Z');
+const entrega = new Date('2024-12-02T15:00:00Z');
+const dias = (entrega - pedido) / 86400000;
+console.log('dias exatos:', dias);
+console.log('dias cheios:', Math.ceil(dias));
+console.log('chega antes de sexta?', entrega &lt; new Date('2024-12-06T00:00:00Z'));
+
+$ node prazo.js
+dias exatos: 4.4907407407407405
+dias cheios: 5
+chega antes de sexta? true</pre>
+<p><code>4.4907407407407405</code> dias é a resposta exata, e é inútil para falar com cliente:
+<code>Math.ceil</code> arredonda para cima e responde a pergunta de verdade — "faltam 5 dias". Compare
+sempre com <code>&lt;</code> e <code>&gt;</code> entre datas: o JavaScript converte cada uma para número
+antes de comparar, e a resposta é sobre o instante, não sobre o texto.</p>
+<p>Duas regras fecham o passo. Primeira: <strong>nunca compare duas datas com <code>===</code></strong> —
+dois objetos diferentes nunca são o mesmo objeto. Segunda: <code>getHours()</code>, <code>getDate()</code>
+e <code>getMonth()</code> devolvem a leitura no fuso da <em>máquina</em>, que pode não ser o da loja:</p>
+<pre class="term">const agora = new Date();
+console.log(agora.getHours());
+console.log(new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', hour: '2-digit', hour12: false }).format(agora));
+
+$ node horas.js
+3
+00</pre>
+<p><code>3</code> é a hora do servidor em UTC; <code>00</code> é a hora da loja. Se o seu programa pergunta
+"que horas são na loja?", a resposta não pode vir de <code>getHours()</code> — tem que vir de um
+<code>Intl</code> com o fuso certo.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:29/11/2024, 00:13">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo mostra a hora do pedido no fuso do notebook
+(<code>03:13</code>). Faça ele imprimir a leitura na parede da loja, no formato curto:
+<code>29/11/2024, 00:13</code>.</p>
+<pre class="net">
+const agora = new Date();
+console.log(agora.toLocaleString('pt-BR'));
+</pre>
+<pre class="out">
+29/11/2024, 03:13:20
+</pre>
+<pre class="solucao">
+const agora = new Date();
+const opcoes = { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' };
+console.log(new Intl.DateTimeFormat('pt-BR', opcoes).format(agora));
+</pre>
+</div>
+
+<div class="trynode" data-modo="js" data-goal="texto:faltam 5 dias">
+<p class="try-task"><strong>Missão:</strong> a transportadora promete entrega em cinco dias. O programa
+imprime a diferença em milissegundos; troque a última linha para imprimir
+<code>faltam 5 dias</code>, arredondando para cima.</p>
+<pre class="net">
+const pedido = new Date('2024-11-28T03:13:20Z');
+const entrega = new Date('2024-12-02T15:00:00Z');
+console.log(entrega - pedido);
+</pre>
+<pre class="out">
+388000000
+</pre>
+<pre class="solucao">
+const pedido = new Date('2024-11-28T03:13:20Z');
+const entrega = new Date('2024-12-02T15:00:00Z');
+const dias = Math.ceil((entrega - pedido) / 86400000);
+console.log('faltam ' + dias + ' dias');
+</pre>
+</div>
+
+<div class="trynode" data-modo="js" data-goal="texto:data inválida">
+<p class="try-task"><strong>Missão:</strong> a planilha do fornecedor pode chegar com a data no formato
+brasileiro. Em vez de o programa morrer com <code>RangeError</code>, ele deve imprimir
+<code>data inválida</code> quando o texto não for uma data que o Node entende.</p>
+<pre class="net">
+const data = new Date('29/11/2024');
+console.log('data válida: ' + data.toISOString());
+</pre>
+<pre class="out">
+RangeError: Invalid time value
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:36)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const data = new Date('29/11/2024');
+if (Number.isNaN(data.getTime())) {
+  console.log('data inválida');
+} else {
+  console.log('data válida: ' + data.toISOString());
+}
+</pre>
+</div>
+
+<h2>Formas diferentes de escrever a mesma data</h2>
+<p>As cinco leituras abaixo saem do <em>mesmo</em> instante. A diferença entre elas é o que cada uma
+garante, e é isso que decide qual vai para o arquivo e qual vai para a tela.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar, e por quê</caption>
+<thead>
+<tr><th>Forma</th><th>Devolve</th><th>Muda com o fuso?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>toISOString()</code></td><td><code>2024-11-29T03:13:20.000Z</code></td><td>não</td><td>guardar em arquivo, banco, log e API</td></tr>
+<tr><td><code>toString()</code></td><td><code>Fri Nov 29 2024 03:13:20 GMT+0000 …</code></td><td>sim, o da máquina</td><td>depurar; nunca para mostrar ao cliente</td></tr>
+<tr><td><code>toLocaleDateString('pt-BR')</code></td><td><code>29/11/2024</code></td><td>sim, o da máquina</td><td>tela simples, quando o fuso do servidor é o da loja</td></tr>
+<tr><td><code>Intl.DateTimeFormat(…).format()</code></td><td><code>29/11/2024, 00:13</code></td><td>sim, e você escolhe qual</td><td>tela e relatório: é o único que aceita <code>timeZone</code></td></tr>
+<tr><td><code>getTime()</code></td><td><code>1732850000000</code></td><td>não</td><td>comparar, somar prazo, guardar como número</td></tr>
+</tbody>
+</table>
+</div>
+<p>O critério é sempre o mesmo: se o valor vai ser <em>lido por uma pessoa</em>, formate com o fuso dela;
+se vai ser <em>guardado ou comparado</em>, use ISO ou milissegundos. Misturar os dois é a origem da
+maioria dos relatórios com hora errada.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>RangeError: Invalid time value</code> ao imprimir</strong>
+<p>A data veio da planilha como <code>'29/11/2024'</code> e o programa não reclamou na criação — só na
+hora de gravar:</p>
+<pre class="term">const data = new Date('29/11/2024');
+console.log('data válida: ' + data.toISOString());
+
+$ node planilha.js
+RangeError: Invalid time value
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:36)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A anatomia da mensagem: <code>RangeError</code> é "valor fora do intervalo permitido";
+<code>Invalid time value</code> é o Node dizendo que o número por baixo do objeto é <code>NaN</code>. O
+conserto é testar antes, com <code>Number.isNaN(data.getTime())</code>, e mostrar uma mensagem de verdade
+em vez de derrubar o processo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: as duas datas são iguais, mas o <code>===</code> diz que não</strong>
+<p>A Ana comparou a data do pedido com a data do pagamento para achar duplicados. As duas eram o mesmo
+dia, e nenhuma foi encontrada:</p>
+<pre class="term">const a = new Date('2024-11-29T00:00:00Z');
+const b = new Date('2024-11-29T00:00:00Z');
+console.log('a === b:', a === b);
+console.log('a.getTime() === b.getTime():', a.getTime() === b.getTime());
+
+$ node duplicados.js
+a === b: false
+a.getTime() === b.getTime(): true</pre>
+<p><code>===</code> compara <em>objetos</em>: cada <code>new Date</code> cria um objeto novo, mesmo com o
+mesmo instante dentro. O conserto é comparar o número — <code>a.getTime() === b.getTime()</code> — ou, para
+saber se é o mesmo dia, comparar as strings de data: <code>a.toISOString().slice(0, 10)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a data que veio do JSON é texto</strong>
+<p>O arquivo gravado tinha <code>{"criadoEm":"2024-11-29T03:13:20.000Z"}</code>. Na volta, o programa
+chamou um método de data direto na propriedade:</p>
+<pre class="term">const pedido = JSON.parse('{"criadoEm":"2024-11-29T03:13:20.000Z"}');
+console.log(pedido.criadoEm.getFullYear());
+
+$ node semDate.js
+TypeError: pedido.criadoEm.getFullYear is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:29)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>TypeError</code> é tipo errado; <code>is not a function</code> é "isto não é uma função", e a
+propriedade apontada é o texto. O conserto é <code>new Date(pedido.criadoEm)</code> — e, se o texto vier de
+fora, a validação com <code>Number.isNaN</code> antes de qualquer conta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a hora da máquina não é a hora da loja</strong>
+<p>O relatório agrupava os pedidos por hora e usava <code>getHours()</code>:</p>
+<pre class="term">const pedidos = ['2024-11-29T03:13:20Z', '2024-11-29T03:40:00Z'];
+for (const texto of pedidos) {
+  const d = new Date(texto);
+  console.log('pedido das', d.getHours() + 'h');
+}
+
+$ node porHora.js
+pedido das 3h
+pedido das 3h</pre>
+<p><code>3</code> é a hora do servidor, que roda em UTC; <code>00</code> é a hora que interessa. Todo
+método <code>get…</code> (<code>getHours</code>, <code>getDate</code>, <code>getMonth</code>) lê no fuso
+da máquina — e num servidor de nuvem esse fuso quase nunca é o da loja. O conserto é formatar com
+<code>Intl</code> e <code>timeZone</code>, como nas seções 3 e 4.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: somar três horas na mão e errar o ano</strong>
+<p>Antes de conhecer o <code>timeZone</code>, a Ana "consertou" o fuso com
+<code>new Date(agora.getTime() - 3 * 3600000)</code>. Funcionou em 2024 e errou o relatório de janeiro de
+2018, quando São Paulo estava em UTC−2 por causa do horário de verão. A saída da seção 5 é a prova:
+<code>10:00</code> em 2018 e <code>09:00</code> em 2024, para o mesmo horário do dia. Deslocamento fixo é
+uma foto; <code>America/Sao_Paulo</code> é a regra.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>new Date('2024-11-29')</code> mostra o dia anterior</strong>
+<p>O programa formatou a data pura com o fuso da loja e o resultado foi 28 de novembro:</p>
+<pre class="term">const data = new Date('2024-11-29');
+const fuso = 'America/Sao_Paulo';
+console.log(data.toISOString());
+console.log(new Intl.DateTimeFormat('pt-BR', { timeZone: fuso, dateStyle: 'short' }).format(data));
+
+$ node diaAnterior.js
+2024-11-29T00:00:00.000Z
+28/11/2024</pre>
+<p>O texto sem hora é interpretado como meia-noite <strong>UTC</strong>; três horas antes, em São Paulo,
+ainda é dia 28. Quando o dado é só o dia, não formate com fuso: use a string como ela veio, ou crie a data
+com <code>new Date(2024, 10, 29)</code> (ano, mês começando em zero, dia) e formate sem
+<code>timeZone</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções que aparecem nesta aula</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new Date()</code></td><td>Date</td><td>o instante de agora</td></tr>
+<tr><td><code>new Date('2024-11-29T03:13:20Z')</code></td><td>Date</td><td>ISO com fuso é o formato seguro</td></tr>
+<tr><td><code>Date.parse(texto)</code></td><td>número</td><td><code>NaN</code> se o texto não for data</td></tr>
+<tr><td><code>data.getTime()</code></td><td>número</td><td>milissegundos desde 1970; compare com este</td></tr>
+<tr><td><code>data.toISOString()</code></td><td>string</td><td>lança <code>RangeError</code> se a data for inválida</td></tr>
+<tr><td><code>Intl.DateTimeFormat(fuso, opções).format(data)</code></td><td>string</td><td>a leitura no fuso que você escolher</td></tr>
+<tr><td><code>Number.isNaN(data.getTime())</code></td><td>booleano</td><td><code>true</code> quando é <code>Invalid Date</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As opções do <code>Intl.DateTimeFormat</code></caption>
+<thead>
+<tr><th>Opção</th><th>Valores</th><th>Efeito</th></tr>
+</thead>
+<tbody>
+<tr><td><code>timeZone</code></td><td><code>'America/Sao_Paulo'</code>, <code>'UTC'</code></td><td>o fuso da leitura; nome da base IANA</td></tr>
+<tr><td><code>dateStyle</code></td><td><code>'short'</code>, <code>'medium'</code>, <code>'long'</code>, <code>'full'</code></td><td>atalho para o formato da data</td></tr>
+<tr><td><code>timeStyle</code></td><td>os mesmos quatro</td><td>atalho para o formato da hora</td></tr>
+<tr><td><code>weekday</code></td><td><code>'long'</code>, <code>'short'</code></td><td>acrescenta o dia da semana</td></tr>
+<tr><td><code>hour</code>, <code>minute</code></td><td><code>'2-digit'</code>, <code>'numeric'</code></td><td>escolhe os campos um a um, sem os atalhos</td></tr>
+<tr><td><code>hour12</code></td><td><code>false</code></td><td>força o relógio de 24 horas</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>hora três horas adiantada</td><td>formatou sem <code>timeZone</code>, no fuso do servidor</td><td><code>Intl.DateTimeFormat</code> com <code>America/Sao_Paulo</code></td></tr>
+<tr><td><code>Invalid Date</code></td><td>texto no formato brasileiro ou com erro de digitação</td><td>converter para ISO e validar com <code>Number.isNaN</code></td></tr>
+<tr><td><code>RangeError: Invalid time value</code></td><td><code>toISOString()</code> numa data inválida</td><td>testar antes de imprimir</td></tr>
+<tr><td><code>… is not a function</code></td><td>data que veio de JSON e continuou texto</td><td><code>new Date(texto)</code></td></tr>
+<tr><td>duas datas iguais que não batem</td><td>comparação com <code>===</code> entre objetos</td><td>comparar <code>getTime()</code></td></tr>
+<tr><td>relatório antigo com uma hora a mais</td><td>deslocamento fixo e horário de verão</td><td>usar o nome do fuso, não o número</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para saber se a data é válida:
+<code>if (Number.<input data-answer="isNaN">(data.getTime())) { console.log('data inválida'); }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a leitura no fuso da loja:
+<code>new Intl.DateTimeFormat('pt-BR', { <input data-answer="timeZone">: 'America/Sao_Paulo' }).format(agora)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>data.toISOString()</code> devolve?</p>
+<label><input type="radio" name="q1"> A hora local do computador, em português</label>
+<label><input type="radio" name="q1"> O instante em UTC, no formato <code>2024-11-29T03:13:20.000Z</code></label>
+<label><input type="radio" name="q1"> A data no fuso de São Paulo</label>
+<label><input type="radio" name="q1"> Um número de milissegundos</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O pedido aparece como 03:13, mas em São Paulo eram 00:13. Qual é a causa?</p>
+<label><input type="radio" name="q2"> O relógio do servidor está errado</label>
+<label><input type="radio" name="q2"> O <code>Date</code> guardou a data errada</label>
+<label><input type="radio" name="q2"> A formatação usou o fuso da máquina, sem <code>timeZone</code></label>
+<label><input type="radio" name="q2"> O horário de verão voltou</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Como saber se um texto virou uma data válida?</p>
+<label><input type="radio" name="q3"> <code>Number.isNaN(data.getTime())</code></label>
+<label><input type="radio" name="q3"> <code>data === Invalid Date</code></label>
+<label><input type="radio" name="q3"> <code>data.length > 0</code></label>
+<label><input type="radio" name="q3"> <code>data.toISOString() === ''</code></label>
+</div>
+
+<h2>Missão final: o carimbo do pedido no fuso da loja</h2>
+<p>O programa que a Ana vai usar no balcão precisa de duas coisas: o carimbo em ISO, que vai para o
+arquivo, e a leitura na parede da loja, que vai para o cliente. A caixa abaixo faz só a primeira. Sua
+tarefa: acrescentar a segunda linha, no formato <code>29/11/2024, 00:13</code>, sem tocar na primeira.</p>
+<div class="trynode" data-modo="js" data-goal="texto:2024-11-29T03:13:20.000Z;;texto:29/11/2024, 00:13">
+<p class="try-task"><strong>Missão:</strong> imprima as duas linhas — o ISO do carimbo e a leitura em
+<code>America/Sao_Paulo</code> com <code>dateStyle</code> e <code>timeStyle</code> curtos.</p>
+<pre class="net">
+const agora = new Date();
+console.log(agora.toISOString());
+console.log(agora.toString());
+</pre>
+<pre class="out">
+2024-11-29T03:13:20.000Z
+Fri Nov 29 2024 03:13:20 GMT+0000 (Coordinated Universal Time)
+</pre>
+<pre class="solucao">
+const agora = new Date();
+console.log(agora.toISOString());
+const opcoes = { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' };
+console.log(new Intl.DateTimeFormat('pt-BR', opcoes).format(agora));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um <code>Date</code> guarda um instante em milissegundos desde 1970; o texto que você vê é só uma leitura desse número.</li>
+  <li><code>toISOString()</code> devolve sempre UTC, com o <code>Z</code>, e é o formato para guardar e comparar.</li>
+  <li>Para mostrar a hora da loja, formate com <code>Intl.DateTimeFormat</code> e <code>timeZone: 'America/Sao_Paulo'</code>.</li>
+  <li><code>getHours()</code>, <code>getDate()</code> e <code>toLocaleString()</code> leem no fuso da máquina, que num servidor raramente é o da loja.</li>
+  <li>O nome do fuso é uma regra que respeita o horário de verão; deslocamento fixo como <code>-3 horas</code> erra o relatório de 2018.</li>
+  <li><code>new Date('29/11/2024')</code> dá <code>Invalid Date</code>; valide com <code>Number.isNaN(data.getTime())</code> antes de usar.</li>
+  <li>Data que passou por <code>JSON</code> volta como texto: recrie com <code>new Date(...)</code> e compare sempre com <code>getTime()</code>, nunca com <code>===</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

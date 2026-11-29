@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buffer | Guia Node.js</title>
+<meta name="description" content="Buffer no Node.js com a saída real: Buffer.from, toString em utf8, hex e base64, byteLength, subarray que compartilha memória e Buffer.concat para juntar pedaços.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Bytes: o <span class="hl">Buffer</span></h1>
+<p class="intro">A Ana precisou mandar o nome dos produtos para o sistema do fornecedor, que só aceita até
+40 bytes por campo. Ela contou as letras do maior nome — "Café torrado especial" — e mandou. O fornecedor
+recusou: o campo tinha mais bytes do que letras. No mesmo dia, ela abriu um arquivo de imagem no editor e viu
+um monte de caracteres estranhos, e concluiu que o arquivo estava "corrompido". Nas duas vezes o culpado era a
+mesma confusão entre <strong>texto</strong> e <strong>bytes</strong>. Nesta aula você vai ver o que é um
+<code>Buffer</code>, converter para texto e de volta, cortar e juntar pedaços — com a saída de verdade de cada
+programa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que 4 letras podem ocupar 5 bytes, e como medir com <code>Buffer.byteLength</code>.</li>
+  <li>O que aparece na tela quando você imprime um <code>Buffer</code>, e por que é hexadecimal.</li>
+  <li>Converter texto em bytes com <code>Buffer.from</code> e voltar com <code>toString</code>.</li>
+  <li>Os formatos <code>utf8</code>, <code>hex</code> e <code>base64</code>, e quando cada um serve.</li>
+  <li><code>subarray</code>: a fatia que não copia — e muda o original quando você a altera.</li>
+  <li><code>Buffer.concat</code> para juntar pedaços de uma resposta que chegou em partes.</li>
+  <li>O que fazer quando os bytes não são texto nenhum.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa de tijolos e a etiqueta</h2>
+<p>Um texto é uma <strong>etiqueta</strong>: tem letras, acentos e a promessa de que alguém vai ler. Um
+conjunto de bytes é uma <strong>caixa de tijolos</strong>: só o material, sem promessa nenhuma. Enquanto você
+está no mundo dos textos, "Café" tem quatro símbolos. No mundo dos bytes, cada símbolo precisa ser escrito com
+tijolos de um tamanho fixo — e o <code>é</code> não cabe em um tijolo só.</p>
+<p>Quem faz a tradução é a codificação. O <code>utf8</code> reserva um tijolo para as letras simples e dois
+para as acentuadas; por isso <code>Café</code> gasta 5 tijolos para 4 letras. O <code>latin1</code> usa um
+tijolo para tudo, mas então não consegue escrever "Caneca 🍵". É como embalar: a mesma peça ocupa caixas
+diferentes conforme o padrão da transportadora.</p>
+<p>O <code>Buffer</code> é a caixa do Node. Ele guarda bytes e nada mais: não sabe se aquilo é uma imagem, um
+JSON ou uma frase. Quem sabe é você, e é você que diz na hora de converter — <code>toString('utf8')</code>
+para texto, <code>toString('hex')</code> para olhar byte por byte, e nenhuma conversão quando o conteúdo é
+imagem, áudio ou zip. Converter imagem para texto não "conserta" nada: inventa caracteres que não estavam lá.</p>
+
+<h2>1. O problema: quatro letras, cinco bytes</h2>
+<p>O programa mede o nome de duas formas: o tamanho do texto, com <code>.length</code>, e o tamanho em bytes,
+com <code>Buffer.byteLength</code>.</p>
+<pre class="term">const nome = 'Café';
+console.log(nome.length + ' letras');
+console.log(Buffer.byteLength(nome) + ' bytes');
+
+$ node app.js
+4 letras
+5 bytes</pre>
+<p>O <code>é</code> ocupa dois bytes em UTF-8 — <code>0xc3</code> e <code>0xa9</code>, como você vai ver na
+próxima seção. O fornecedor da Ana conta bytes, porque o banco dele guarda bytes; a Ana contava letras, porque
+está acostumada a ler. Nenhum dos dois está errado: são unidades diferentes.</p>
+<p>Daqui para a frente, uma regra que resolve quase todos os problemas de acento: <strong>para medir o que
+vai no fio ou no banco, use <code>Buffer.byteLength</code>; para medir o que o leitor vê, use
+<code>.length</code></strong>. E se o limite é de 40 bytes, você precisa cortar por bytes —
+<code>.slice(0, 40)</code> pode cortar um acento ao meio.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:15 bytes;;nao:14 bytes">
+<p class="try-task"><strong>Missão:</strong> o programa mede o texto com <code>.length</code> e diz
+<code>14 bytes</code>, mas o campo do fornecedor conta <strong>bytes</strong>, não letras. Corrija a conta
+para <code>Café com leite</code> e imprima <code>15 bytes</code>.</p>
+<pre class="net">
+const texto = 'Café com leite';
+console.log(texto.length + ' bytes');
+</pre>
+<pre class="out">
+14 bytes
+</pre>
+<pre class="solucao">
+const texto = 'Café com leite';
+console.log(Buffer.byteLength(texto) + ' bytes');
+</pre>
+</div>
+
+<h2>2. O <code>Buffer</code>: a caixa aberta na tela</h2>
+<p>Quem imprime um <code>Buffer</code> com <code>console.log</code> vê hexadecimal, e não o texto. Não é erro:
+é o Node mostrando os bytes como eles são.</p>
+<pre class="term">const bytes = Buffer.from('Caneca');
+console.log(bytes);
+console.log(bytes.length + ' bytes');
+
+$ node app.js
+&lt;Buffer 43 61 6e 65 63 61&gt;
+6 bytes</pre>
+<p>Cada par de dígitos é um byte em hexadecimal: <code>43</code> é <code>C</code>, <code>61</code> é
+<code>a</code>, <code>6e</code> é <code>n</code>. O Node usa hexadecimal porque é o jeito mais curto de
+mostrar um número de 0 a 255 — e porque, no caso de uma imagem, é a única informação que faz sentido imprimir.
+Você já viu essa tela na aula de <a href="ler-arquivo.html">Ler um arquivo</a>, quando esqueceu o
+<code>'utf8'</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Buffer</code></dt>
+  <dd>Um tipo global do Node, como <code>console</code>: não precisa de <code>require</code>. É uma subclasse
+  de <code>Uint8Array</code>, com métodos extras para converter texto.</dd>
+  <dt data-n="2"><code>Buffer.from('Caneca')</code></dt>
+  <dd>Cria um buffer com os bytes desse texto, em UTF-8 por padrão. Aceita também um array de números
+  (<code>Buffer.from([0x43, 0x41])</code>) e outro buffer.</dd>
+  <dt data-n="3"><code>.length</code></dt>
+  <dd>Quantidade de <strong>bytes</strong>, não de caracteres. Para <code>'Caneca'</code> dá o mesmo; para
+  <code>'Café'</code> dá 5.</dd>
+  <dt data-n="4"><code>&lt;Buffer 43 61 …&gt;</code></dt>
+  <dd>É só a forma de imprimir. O conteúdo continua sendo bytes; para virar texto de verdade, é preciso
+  <code>toString()</code>.</dd>
+</dl>
+
+<h2>3. Texto ⇄ bytes: <code>toString</code> e os formatos</h2>
+<p><code>toString()</code> sem argumento assume <code>utf8</code>. Com argumento, muda o alfabeto de saída:
+<code>hex</code> para inspecionar, <code>base64</code> para transportar.</p>
+<pre class="term">const codigo = Buffer.from('Caneca');
+console.log(codigo.toString());
+console.log(codigo.toString('hex'));
+console.log(codigo.toString('base64'));
+console.log(Buffer.from('43616e656361', 'hex').toString());
+
+$ node app.js
+Caneca
+43616e656361
+Q2FuZWNh
+Caneca</pre>
+<p>Três conversões e uma volta. O <code>hex</code> serve para olhar o byte; o <code>base64</code> serve para
+levar bytes por um canal que só aceita texto — é o que o JSON faz com imagens e anexos. E o
+<code>Buffer.from(texto, 'hex')</code> é o caminho de volta: quando o encoding é o segundo argumento, o Node lê
+o texto <em>como</em> aquele formato e não como UTF-8.</p>
+<p>Repare que <code>toString('hex')</code> não põe espaços nem separadores: 12 dígitos para 6 bytes. É por isso
+que a saída do <code>console.log</code> (com espaço) e a do <code>toString('hex')</code> (sem espaço) parecem
+formatos diferentes — elas são. A primeira é para ler; a segunda é para guardar.</p>
+
+<h2>4. Fatiar sem copiar: <code>subarray</code></h2>
+<p>Para separar o nome do preço dentro de uma linha, o jeito natural é cortar. O <code>subarray</code> corta
+<strong>sem copiar</strong>: o pedaço é uma janela para os mesmos bytes.</p>
+<pre class="term">const original = Buffer.from('Caneca29.9');
+const nome = original.subarray(0, 6);
+console.log(nome.toString());
+nome.write('X');
+console.log(nome.toString());
+console.log(original.toString());
+
+$ node app.js
+Caneca
+Xaneca
+Xaneca29.9</pre>
+<p>A terceira linha é a prova: alterar o pedaço mudou o original. Isso é <em>por desenho</em> — é o que torna
+o corte barato em arquivos grandes —, mas pega muita gente de surpresa. Se você precisa de um pedaço
+independente, copie: <code>Buffer.from(original.subarray(0, 6))</code> cria bytes novos e o original fica
+intacto.</p>
+<p>Os índices são <strong>bytes</strong>, e o fim é exclusivo, igual ao <code>slice</code> de string:
+<code>subarray(0, 6)</code> pega as posições 0 a 5. Se você cortar no meio de um acento, o pedaço não é texto
+válido — e o <code>toString()</code> dele vai mostrar o caractere de substituição, como no primeiro
+cenário de <em>Quando dá errado</em>.</p>
+
+<h2>5. Juntar pedaços: <code>Buffer.concat</code></h2>
+<p>Quando a resposta de uma API chega em pedaços, os pedaços são buffers. Somar com <code>+</code> não
+funciona; juntar é trabalho do <code>Buffer.concat</code>.</p>
+<pre class="term">const pedacos = [Buffer.from('{"pedido":'), Buffer.from('"caneca"'), Buffer.from('}')];
+console.log(pedacos);
+console.log(Buffer.concat(pedacos).toString());
+console.log('total:', Buffer.concat(pedacos).length, 'bytes');
+
+$ node app.js
+[
+  &lt;Buffer 7b 22 70 65 64 69 64 6f 22 3a&gt;,
+  &lt;Buffer 22 63 61 6e 65 63 61 22&gt;,
+  &lt;Buffer 7d&gt;
+]
+{"pedido":"caneca"}
+total: 19 bytes</pre>
+<p>O <code>concat</code> devolve um buffer novo, com a soma dos pedaços na ordem do array. O tamanho final é a
+soma dos tamanhos, e o <code>toString()</code> no fim é o que transforma o resultado em texto — nunca no meio,
+pedaço por pedaço: um acento partido entre dois pedaços vira dois caracteres de substituição, mesmo que o texto
+completo estivesse perfeito.</p>
+<p>É o mesmo cuidado de sempre, e nesta ordem: <strong>junte primeiro, converta depois</strong>. A
+aula de <a href="stream-leitura.html">Stream de leitura</a> mostra o mesmo problema com arquivos de verdade,
+onde os pedaços chegam de 64 KB em 64 KB.</p>
+
+<h2>Formas diferentes de olhar os bytes</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual conversão usar</caption>
+<thead>
+<tr><th>Você tem</th><th>Você quer</th><th>Código</th><th>Resultado</th></tr>
+</thead>
+<tbody>
+<tr><td>texto</td><td>bytes</td><td><code>Buffer.from(t)</code></td><td>Buffer em UTF-8</td></tr>
+<tr><td>bytes</td><td>texto</td><td><code>b.toString('utf8')</code></td><td>string</td></tr>
+<tr><td>bytes</td><td>inspecionar</td><td><code>b.toString('hex')</code></td><td>string de dígitos, 2 por byte</td></tr>
+<tr><td>bytes</td><td>transportar em JSON</td><td><code>b.toString('base64')</code></td><td>string sem acentos nem quebras</td></tr>
+<tr><td>pedaços</td><td>um buffer</td><td><code>Buffer.concat(lista)</code></td><td>Buffer novo</td></tr>
+<tr><td>texto</td><td>tamanho real</td><td><code>Buffer.byteLength(t)</code></td><td>número de bytes</td></tr>
+</tbody>
+</table>
+</div>
+<p>Existe também o caminho de percorrer byte por byte, com <code>for (const byte of b)</code>, que devolve
+números de 0 a 255. É útil para formatos binários — o cabeçalho de uma imagem, um protocolo de rede — e
+inútil para texto comum, onde <code>toString</code> já resolve.</p>
+
+<h2>6. Do disco para o Buffer</h2>
+<p>Ler um arquivo sem encoding é o jeito mais rápido de encontrar um Buffer de verdade no dia a dia. O
+programa grava uma linha de aviso e lê de volta medindo as duas coisas:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('dados/aviso.txt', 'Café com leite\n');
+const bytes = fs.readFileSync('dados/aviso.txt');
+console.log(bytes.length + ' bytes no disco');
+const texto = bytes.toString();
+console.log(texto.length + ' caracteres no texto');
+console.log(JSON.stringify(texto));
+
+$ node app.js
+16 bytes no disco
+15 caracteres no texto
+"Café com leite\n"</pre>
+<p>Um byte de diferença entre o arquivo e o texto, e ele não é mistério: o <code>é</code> ocupa dois e a
+quebra de linha ocupa um. O arquivo tem 16 bytes; o texto tem 15 caracteres. O <code>JSON.stringify</code> no
+fim mostra o <code>\n</code> que o <code>console.log</code> esconderia — a mesma dica serve para achar espaço
+no fim de campo vindo de planilha.</p>
+<p>É por isso que a aula de <a href="ler-arquivo.html">Ler um arquivo</a> insiste no <code>'utf8'</code>: sem
+ele, você recebe o Buffer e a conversão fica por sua conta. Com texto, passar o encoding é mais curto; com
+binário, o Buffer é o resultado, e não o problema.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: os bytes não eram texto</strong>
+<p>A Ana abriu o começo de uma imagem como se fosse texto e viu um caractere estranho no lugar dos bytes. O
+<code>toString</code> não deu erro — ele inventou.</p>
+<pre class="term">const foto = Buffer.from([0xff, 0xd8, 0xff, 0x41]);
+console.log(foto.toString());
+console.log(foto.toString('hex'));
+
+$ node app.js
+���A
+ffd8ff41</pre>
+<p>O <code>0xff</code> não é um byte válido em UTF-8, então o decodificador o troca por <code>�</code>
+(U+FFFD, o caractere de substituição). O <code>0x41</code> é um <code>A</code> normal e passou. Como
+consertar: se o conteúdo é binário, <strong>não converta</strong> — grave o Buffer, mande o Buffer, e use
+<code>toString('hex')</code> só para inspecionar. Um caractere de substituição no meio do arquivo é sinal de
+conversão indevida, não de arquivo corrompido.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: somar dois buffers com <code>+</code></strong>
+<p>Parece inofensivo, porque a saída até parece certa. O problema é o tipo do resultado.</p>
+<pre class="term">const a = Buffer.from('Loja ');
+const b = Buffer.from('da Ana');
+const junto = a + b;
+console.log(junto);
+console.log(Buffer.isBuffer(junto));
+
+$ node app.js
+Loja da Ana
+false</pre>
+<p>O <code>+</code> chama <code>toString()</code> nos dois lados e concatena <em>strings</em>: você perdeu o
+Buffer e ganhou texto. Para gravar um arquivo binário, mandar uma imagem ou medir bytes, isso quebra na
+sequência. Como consertar: <code>Buffer.concat([a, b])</code>. E note o <code>false</code>: o tipo é a
+diferença entre "parece certo na tela" e "está certo".</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a etiqueta cortou o nome sem avisar</strong>
+<p>O <code>write</code> grava o que couber e devolve quantos bytes gravou — sem erro, sem aviso.</p>
+<pre class="term">const etiqueta = Buffer.alloc(4);
+etiqueta.write('CANECA');
+console.log(etiqueta);
+console.log(etiqueta.toString());
+
+$ node app.js
+&lt;Buffer 43 41 4e 45&gt;
+CANE</pre>
+<p>Seis bytes em um espaço de quatro: o <code>write</code> gravou <code>CANE</code> e voltou com
+<code>4</code>, e a etiqueta saiu truncada. Como consertar: crie o buffer do tamanho certo —
+<code>Buffer.from(texto)</code> já faz isso — ou confira o retorno do <code>write</code>, que é exatamente
+quantos bytes entraram. <code>Buffer.alloc(n)</code> sempre nasce zerado; o
+<code>Buffer.allocUnsafe(n)</code> é mais rápido e <em>pode</em> conter sobra de memória antiga, então só use
+quando for sobrescrever tudo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada função faz</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Buffer.from(texto)</code></td><td>Buffer</td><td>UTF-8 por padrão; aceita array de bytes</td></tr>
+<tr><td><code>Buffer.byteLength(t)</code></td><td>número</td><td>bytes, não caracteres</td></tr>
+<tr><td><code>Buffer.alloc(n)</code></td><td>Buffer de <code>n</code> bytes</td><td>nasce zerado</td></tr>
+<tr><td><code>b.toString(enc)</code></td><td>string</td><td><code>utf8</code> (padrão), <code>hex</code>, <code>base64</code>, <code>latin1</code></td></tr>
+<tr><td><code>b.subarray(i, f)</code></td><td>Buffer</td><td>janela para os mesmos bytes; <code>f</code> é exclusivo</td></tr>
+<tr><td><code>Buffer.concat(lista)</code></td><td>Buffer novo</td><td>a ordem do array é a ordem dos bytes</td></tr>
+<tr><td><code>Buffer.isBuffer(x)</code></td><td>boolean</td><td>distingue Buffer de string parecida</td></tr>
+<tr><td><code>b.write(texto)</code></td><td>bytes gravados</td><td>corta o que não couber, sem erro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>&lt;Buffer 43 61 …&gt;</code> na tela</td><td>faltou <code>toString()</code></td><td><code>b.toString('utf8')</code></td></tr>
+<tr><td><code>�</code> no meio do texto</td><td>byte que não é UTF-8, ou corte no meio de um acento</td><td>não converter binário; juntar antes de converter</td></tr>
+<tr><td>o limite de bytes estourou</td><td>contou letras com <code>.length</code></td><td><code>Buffer.byteLength</code></td></tr>
+<tr><td>o valor virou string sem querer</td><td><code>+</code> entre buffers</td><td><code>Buffer.concat</code></td></tr>
+<tr><td>alterar o pedaço mudou o original</td><td><code>subarray</code> compartilha memória</td><td>copiar com <code>Buffer.from(pedaco)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Quantos bytes tem o texto <code>'Café'</code>?
+<code>Buffer.<input data-answer="byteLength">('Café')</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Junte dois pedaços em um buffer novo:
+<code>Buffer.<input data-answer="concat">([parte1, parte2])</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>Buffer.from('Caneca').toString('hex')</code> devolve?</p>
+<label><input type="radio" name="q1"> <code>Caneca</code></label>
+<label><input type="radio" name="q1"> <code>43616e656361</code></label>
+<label><input type="radio" name="q1"> <code>&lt;Buffer 43 61 6e 65 63 61&gt;</code></label>
+<label><input type="radio" name="q1"> <code>Q2FuZWNh</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que <code>'Café'.length</code> dá 4 e <code>Buffer.byteLength('Café')</code> dá 5?</p>
+<label><input type="radio" name="q2"> Porque o Buffer conta o terminador de string</label>
+<label><input type="radio" name="q2"> Porque <code>.length</code> está errado em textos acentuados</label>
+<label><input type="radio" name="q2"> Porque o <code>é</code> ocupa dois bytes em UTF-8</label>
+<label><input type="radio" name="q2"> Porque o Node usa UTF-16 por padrão</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Você cortou um Buffer com <code>subarray</code> e alterou o pedaço. O que aconteceu com o
+original?</p>
+<label><input type="radio" name="q3"> Foi copiado automaticamente antes da alteração</label>
+<label><input type="radio" name="q3"> Ficou igual, porque <code>subarray</code> sempre copia</label>
+<label><input type="radio" name="q3"> Foi apagado da memória</label>
+<label><input type="radio" name="q3"> Mudou também: os dois apontam para os mesmos bytes</label>
+</div>
+
+<h2>Missão final: a resposta montada em pedaços</h2>
+<p>O servidor do fornecedor manda o JSON em três pedaços, e o programa imprime os buffers crus. Sua tarefa:
+juntar os três com <code>Buffer.concat</code> e imprimir o texto <code>{"pedido":"caneca"}</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:{&quot;pedido&quot;:&quot;caneca&quot;}">
+<p class="try-task"><strong>Missão:</strong> junte <code>pedacos</code> em um buffer só com
+<code>Buffer.concat</code> e converta o resultado com <code>toString()</code>. A saída tem de ser
+<code>{"pedido":"caneca"}</code> — não os três buffers separados, e não a string com
+<code>&lt;Buffer …&gt;</code> dentro.</p>
+<pre class="net">
+const pedacos = [Buffer.from('{"pedido":'), Buffer.from('"caneca"'), Buffer.from('}')];
+console.log(pedacos);
+</pre>
+<pre class="out">
+[
+  &lt;Buffer 7b 22 70 65 64 69 64 6f 22 3a&gt;,
+  &lt;Buffer 22 63 61 6e 65 63 61 22&gt;,
+  &lt;Buffer 7d&gt;
+]
+</pre>
+<pre class="solucao">
+const pedacos = [Buffer.from('{"pedido":'), Buffer.from('"caneca"'), Buffer.from('}')];
+const corpo = Buffer.concat(pedacos);
+console.log(corpo.toString());
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Texto e bytes são coisas diferentes: <code>'Café'.length</code> é 4 e <code>Buffer.byteLength('Café')</code> é 5.</li>
+  <li><code>Buffer.from(texto)</code> cria bytes em UTF-8; <code>toString()</code> é o caminho de volta.</li>
+  <li>Imprimir um Buffer mostra hexadecimal: é a forma de ver bytes, não um erro de codificação.</li>
+  <li><code>toString('hex')</code> serve para inspecionar e <code>toString('base64')</code> para transportar bytes por canais de texto.</li>
+  <li><code>subarray</code> corta sem copiar: alterar o pedaço altera o original; para copiar, use <code>Buffer.from(pedaco)</code>.</li>
+  <li><code>Buffer.concat</code> junta pedaços na ordem do array; junte primeiro e converta para texto só no fim.</li>
+  <li>Conteúdo binário não se converte para texto: aparece <code>�</code> no lugar dos bytes que não são UTF-8.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

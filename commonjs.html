@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CommonJS | Guia Node.js</title>
+<meta name="description" content="CommonJS no Node.js: module.exports, exports e require explicados com dois arquivos reais, a fronteira de cada módulo e os erros mais comuns, com a saída verdadeira.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">CommonJS</span></h1>
+<p class="intro">O <code>app.js</code> da Ana chegou a duzentas linhas, e com ele veio o hábito que parece
+economia e custa caro: ela copiava a função <code>comTaxa</code> para dentro de cada arquivo novo. No dia em
+que o imposto subiu, a Ana mudou a taxa em um arquivo e esqueceu os outros dois — e a loja passou a cobrar
+dois preços diferentes. Uma amiga falou “divide em módulos”, e a Ana achou que precisava instalar alguma
+coisa. Não precisava: <strong>todo arquivo <code>.js</code> do Node já é um módulo</strong>. Falta combinar
+o que cada um entrega e como o outro pega.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um módulo, e por que o padrão do Node se chama CommonJS.</li>
+  <li>Que cada arquivo <code>.js</code> é um módulo com fronteira: o que é de dentro não vaza para fora.</li>
+  <li><code>module.exports</code>, o balcão de onde o módulo entrega o que quer entregar.</li>
+  <li><code>require('./preco')</code>, do outro lado, pegando o que foi entregue.</li>
+  <li>Por que <code>exports</code> é um apelido de <code>module.exports</code> — e o que quebra quando você
+  reatribui o apelido.</li>
+  <li>As duas formas de exportar: um objeto com várias funções ou uma função sozinha.</li>
+  <li>Por que dois <code>require</code> do mesmo arquivo devolvem o mesmo objeto.</li>
+</ul>
+</div>
+
+<h2>A ideia: cada arquivo é uma loja com um balcão</h2>
+<p>Pense em cada arquivo do projeto como uma loja pequena dentro de um shopping. A loja tem depósito, tem
+estoque, tem as contas do mês — e nada disso o cliente vê. O cliente encosta no <strong>balcão</strong>, pede
+o que quer e leva embora o que foi entregue ali. O depósito fica lá dentro, fora do alcance de quem está na
+rua.</p>
+<p>Um módulo é essa loja. As variáveis e funções que você declara no arquivo são o depósito; a única coisa
+que sai para fora é o que você põe em <code>module.exports</code>, o balcão. O <code>require</code> é o
+cliente: ele entra na loja, pega o que está no balcão e segue a vida. Se a loja entrega um objeto com três
+funções, o cliente recebe um objeto com três funções; se a loja não põe nada no balcão, o cliente sai com as
+mãos vazias — um objeto vazio.</p>
+<p>O nome “CommonJS” é histórico: em 2009 o JavaScript só existia dentro do navegador, sem nenhuma forma
+oficial de dividir código em arquivos. Para o Node rodar programas grandes no computador, foi preciso
+inventar esse combinado — <code>require</code> de um lado, <code>module.exports</code> do outro — e chamá-lo
+de CommonJS, o sistema de módulos “comum”. Anos depois a linguagem ganhou o seu próprio,
+<code>import</code>/<code>export</code>, que é a <a href="esm.html">próxima matéria do grupo</a>. O Node
+continua entendendo os dois, e este guia usa CommonJS porque é o padrão de todo projeto que você vai abrir
+por aí.</p>
+
+<h2>1. O problema: a mesma conta escrita em três lugares</h2>
+<p>Antes de dividir, vamos ver o que a Ana tinha: um arquivo só, com a regra do imposto dentro dele. Este
+programa funciona, e é assim que todo projeto começa:</p>
+<pre class="term">function comTaxa(valor) {
+  return valor * 1.1;
+}
+
+console.log(comTaxa(100).toFixed(2));
+console.log(comTaxa(59.9).toFixed(2));
+
+$ node app.js
+110.00
+65.89</pre>
+<p>O incômodo aparece quando o segundo programa precisa da mesma conta. A Ana copia a função, e a partir daí
+existem duas cópias que precisam ser mudadas juntas — mas são arquivos diferentes, e um dia uma delas fica
+para trás. O erro não dá mensagem: ele cobra o preço errado, silenciosamente. É exatamente o problema que a
+<a href="funcoes.html">aula de funções</a> resolve dentro de um arquivo, e que os módulos resolvem entre
+arquivos.</p>
+
+<h2>2. O primeiro módulo: um arquivo, um balcão</h2>
+<p>A divisão é literalmente cortar e colar: o cálculo vai para <code>preco.js</code>, e o
+<code>app.js</code> passa a pedir a conta pronta. O que faz a ligação entre os dois é uma linha em cada
+ponta — <code>module.exports</code> de um lado, <code>require</code> do outro:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+function comTaxa(valor) {
+  return valor * (1 + TAXA);
+}
+module.exports = { TAXA, comTaxa };
+
+// app.js
+const { TAXA, comTaxa } = require('./preco');
+console.log('taxa', TAXA);
+console.log('100 vira', comTaxa(100).toFixed(2));
+
+$ node app.js
+taxa 0.1
+100 vira 110.00</pre>
+<p>Nada de configuração, nada de instalação: dois arquivos na mesma pasta e o caminho
+<code>'./preco'</code>. O <code>./</code> no começo diz “comece pela pasta deste arquivo”, e o
+<code>preco</code> é o nome do arquivo sem o <code>.js</code> — o Node completa a extensão sozinho nesse
+caso (a <a href="require.html">aula de require</a> mostra a ordem exata em que ele procura).</p>
+<p>Do lado de lá, a desestruturação faz o serviço de sempre: <code>const { TAXA, comTaxa } =
+require('./preco')</code> pega duas propriedades do objeto devolvido. Se a Ana quisesse o objeto inteiro,
+escreveria <code>const preco = require('./preco')</code> e usaria <code>preco.comTaxa</code>. As duas formas
+são a mesma coisa; a primeira só é mais curta quando você usa quase tudo.</p>
+
+<h2>3. O que é exatamente o <code>module.exports</code></h2>
+<p>Vale abrir a caixa e ver a peça por dentro, porque é ela que aparece em quase todo erro de módulo. O
+<code>console.log</code> do objeto que o <code>require</code> devolve mostra o balcão como ele é:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+function comTaxa(valor) {
+  return valor * (1 + TAXA);
+}
+module.exports = { TAXA, comTaxa };
+
+// app.js
+console.log(require('./preco'));
+
+$ node app.js
+{ TAXA: 0.1, comTaxa: [Function: comTaxa] }</pre>
+<p>O que saiu é um objeto comum do JavaScript — com uma propriedade numérica e uma função. Não há nada de
+mágico nele: se você imprimir <code>typeof</code> dá <code>object</code>, e as chaves são as mesmas que você
+escreveu. As três partes da linha que monta isso:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>module</code></dt>
+  <dd>O objeto que representa <em>este arquivo</em>. O Node cria um <code>module</code> novo antes de rodar
+  o seu código, e ele existe em todo arquivo <code>.js</code> — até no <code>app.js</code>. É por isso que
+  não há nenhum <code>import</code> de <code>module</code>: ele já está lá, como <code>console</code>.</dd>
+  <dt data-n="2"><code>.exports</code></dt>
+  <dd>A propriedade do <code>module</code> que o Node vai ler <strong>depois</strong> que o arquivo
+  terminar de rodar. O valor dela é o que o <code>require</code> devolve. Começa sendo um objeto vazio
+  <code>{}</code> — e é por isso que um arquivo que não exporta nada devolve <code>{}</code>.</dd>
+  <dt data-n="3"><code>= { TAXA, comTaxa }</code></dt>
+  <dd>A atribuição: troca o objeto vazio por um novo, com duas propriedades. <code>{ TAXA, comTaxa }</code>
+  é o atalho para <code>{ TAXA: TAXA, comTaxa: comTaxa }</code>. Repare que do lado de fora só existem
+  <em>estas duas</em> — o <code>valor</code> da função e o resto do arquivo continuam no depósito.</dd>
+</dl>
+<p>Uma consequência que confunde no começo: o <code>require</code> devolve o que estiver no balcão
+<em>quando o arquivo termina</em>. Se o módulo demora para montar o objeto, quem chamou espera — a
+<a href="require.html">aula de require</a> volta a esse ponto.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:110.00">
+<p class="try-task"><strong>Missão:</strong> o <code>preco.js</code> calcula o preço com taxa, mas o balcão
+só entrega <code>TAXA</code> — e o <code>app.js</code> recebe <code>undefined</code> no lugar da função.
+Ponha <code>comTaxa</code> no <code>module.exports</code> e faça a saída ser <code>110.00</code>.</p>
+<pre class="net">
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+function comTaxa(valor) {
+  return valor * (1 + TAXA);
+}
+module.exports = { TAXA };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('./preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; preco.js &lt;&lt; 'EOF'
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+TypeError: comTaxa is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+function comTaxa(valor) {
+  return valor * (1 + TAXA);
+}
+module.exports = { TAXA, comTaxa };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('./preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>4. <code>exports</code> é um apelido — e apelido não muda o dono</h2>
+<p>Existe uma segunda forma de escrever, mais curta: em vez de montar um objeto e atribuir, você pendura as
+coisas direto em <code>exports</code>. Funciona porque, no começo de todo arquivo, o Node faz
+<code>exports</code> apontar para o mesmo objeto que <code>module.exports</code>. Os dois nomes, um
+objeto:</p>
+<pre class="term">// util.js
+exports.a = 1;
+module.exports.b = 2;
+exports.c = 3;
+
+// app.js
+console.log(require('./util'));
+
+$ node app.js
+{ a: 1, b: 2, c: 3 }</pre>
+<p>Três escritas, três propriedades no mesmo objeto — <code>exports.a</code> e
+<code>module.exports.b</code> e <code>exports.c</code> convivem sem briga, porque são o mesmo balcão visto
+por dois apelidos. É por isso que o estilo mais antigo, com <code>exports.funcao = function () {…}</code>,
+aparece tanto em código de dez anos atrás: era o único jeito que existia.</p>
+<p>A pegadinha está na atribuição. Se você escrever <code>exports = { taxa }</code>, o apelido passa a
+apontar para <em>outro</em> objeto — e o <code>module.exports</code> continua no antigo, vazio. O programa
+roda sem erro nenhum, e quem pede uma propriedade recebe <code>undefined</code>. O experimento abaixo mostra
+as duas metades no mesmo arquivo: o que foi pendurado <em>antes</em> da reatribuição e o que se perdeu
+<em>depois</em> dela:</p>
+<pre class="term">// preco.js
+console.log('preco.js rodou');
+exports.taxa = 0.1;
+exports = { comTaxa: 100 };
+
+// app.js
+console.log(require('./preco'));
+
+$ node app.js
+preco.js rodou
+{ taxa: 0.1 }</pre>
+<p>Leia a saída duas vezes. O módulo imprimiu <code>preco.js rodou</code> e o <code>require</code>
+devolveu <code>{ taxa: 0.1 }</code>: a propriedade que foi pendurada no objeto <em>antes</em> da reatribuição
+chegou, e o <code>comTaxa</code> que veio <em>depois</em> desapareceu — porque foi para outro objeto, que
+ninguém lê. A regra que evita o problema inteiro: <strong>para trocar o balcão, use
+<code>module.exports =</code>; para acrescentar uma propriedade, use <code>exports.nome =</code></strong>.
+Nunca <code>exports =</code>.</p>
+
+<h2>5. Cada arquivo é uma caixa fechada</h2>
+<p>A fronteira vale nos dois sentidos: assim como o depósito não sai, o que está no <code>app.js</code> não
+entra no <code>preco.js</code> — e vice-versa. A Ana tentou usar a constante do outro arquivo e levou um
+erro que, à primeira vista, parece impossível:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+module.exports = { taxa: TAXA };
+
+// app.js
+const preco = require('./preco');
+console.log(preco.taxa);
+console.log(TAXA);
+
+$ node app.js
+0.1
+ReferenceError: TAXA is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ReferenceError: TAXA is not defined</code>: para o <code>app.js</code>, <code>TAXA</code> não
+existe. Ela foi declarada dentro de outro módulo, que é outro escopo — a loja vizinha. Isso é uma proteção,
+não uma limitação: com duas cópias do mesmo projeto abertas, cada uma com sua <code>TAXA</code>, ninguém
+sobrescreve a do vizinho por acidente. Se o valor precisa ser usado fora, ele vai para o balcão (como
+<code>TAXA</code> no exemplo da seção 2).</p>
+<p>O Node também dá a cada módulo duas informações sobre o próprio endereço, e elas são a base de todo
+caminho que não depende de onde você rodou o comando:</p>
+<pre class="term">// preco.js
+console.log(__filename);
+console.log(__dirname);
+console.log(module.filename);
+module.exports = 1;
+
+// app.js
+require('./preco');
+console.log(__filename);
+
+$ node app.js
+/home/ana/loja/preco.js
+/home/ana/loja
+/home/ana/loja/preco.js
+/home/ana/loja/app.js</pre>
+<p><code>__filename</code> é o caminho completo do arquivo, <code>__dirname</code> é a pasta dele e
+<code>module.filename</code> é o mesmo valor que <code>__filename</code>. Note que os valores mudam
+conforme o arquivo: dentro de <code>preco.js</code> apareceu
+<code>/home/ana/loja/preco.js</code>; no <code>app.js</code>, <code>/home/ana/loja/app.js</code>. É essa
+dupla que a aula <a href="caminhos.html">Caminhos</a> usa para montar caminho que funciona de qualquer
+pasta.</p>
+
+<h2>6. O mesmo módulo é o mesmo objeto</h2>
+<p>Duas chamadas de <code>require</code> para o mesmo caminho não rodam o arquivo duas vezes: a primeira
+executa e guarda o resultado; a segunda entrega o guardado. Isso tem uma consequência visível — os dois
+nomes apontam para <strong>o mesmo objeto</strong>, e mexer em um mexe no outro:</p>
+<pre class="term">// config.js
+module.exports = { loja: 'Loja da Ana' };
+
+// app.js
+const a = require('./config');
+const b = require('./config');
+console.log(a === b);
+a.loja = 'Loja Nova';
+console.log(b.loja);
+
+$ node app.js
+true
+Loja Nova</pre>
+<p><code>true</code> na primeira linha e <code>Loja Nova</code> na segunda: são duas variáveis, um objeto
+só. Isso é o que permite um módulo guardar estado (um carrinho, uma configuração, um contador) e todos os
+que o importam enxergarem o mesmo estado. O guardado é feito por caminho de arquivo resolvido; o nome
+técnico é <em>cache de módulos</em>, e a <a href="modulos-proprios.html">próxima aula</a> mostra como usar
+isso a favor do programa em vez de tropeçar nele.</p>
+
+<h2>Formas diferentes de exportar</h2>
+<p>Existem quatro escritas que funcionam para a mesma ideia: dizer o que o módulo entrega. A quinta linha da
+tabela é a que <em>parece</em> funcionar e não funciona — vale conhecer para reconhecer no código dos
+outros.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As formas de exportar, e o que o <code>require</code> devolve</caption>
+<thead>
+<tr><th>No módulo</th><th>Quem chama escreve</th><th>Devolve</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>module.exports = { comTaxa, TAXA }</code></td><td><code>const { comTaxa } = require('./preco')</code></td><td>um objeto com as chaves</td><td>o módulo entrega várias coisas (o caso mais comum)</td></tr>
+<tr><td><code>module.exports = function (v) { … }</code></td><td><code>const comTaxa = require('./preco')</code></td><td>a função em si</td><td>o módulo faz <em>uma</em> coisa só</td></tr>
+<tr><td><code>module.exports.comTaxa = comTaxa</code></td><td><code>const { comTaxa } = require('./preco')</code></td><td>um objeto com a chave</td><td>quando o arquivo cresce aos poucos</td></tr>
+<tr><td><code>exports.comTaxa = comTaxa</code></td><td>igual ao anterior</td><td>igual ao anterior</td><td>estilo antigo; hoje se prefere <code>module.exports</code></td></tr>
+<tr><td><code>exports = { comTaxa }</code></td><td>—</td><td><strong>nada</strong> (objeto vazio)</td><td>nunca: o apelido foi trocado, não o balcão</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Frete: R$ 10.00">
+<p class="try-task"><strong>Missão:</strong> este módulo faz <em>uma</em> coisa só, então o balcão devia ser
+a função, não um objeto com ela dentro. Faça o <code>app.js</code> chamar <code>frete(4)</code> direto e
+imprimir <code>Frete: R$ 10.00</code>.</p>
+<pre class="net">
+cat &gt; frete.js &lt;&lt; 'EOF'
+const TAXA = 2.5;
+function frete(peso) {
+  return peso * TAXA;
+}
+module.exports = { frete };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const frete = require('./frete');
+console.log('Frete: R$ ' + frete(4).toFixed(2));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; frete.js &lt;&lt; 'EOF'
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+TypeError: frete is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:28)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; frete.js &lt;&lt; 'EOF'
+const TAXA = 2.5;
+function frete(peso) {
+  return peso * TAXA;
+}
+module.exports = frete;
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const frete = require('./frete');
+console.log('Frete: R$ ' + frete(4).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>exports = …</code>, o balcão trocado</strong>
+<p>A Ana quis entregar <code>taxa</code> e escreveu <code>exports = { taxa: TAXA }</code>. O programa rodou
+sem nenhum erro e imprimiu <code>undefined</code> — o pior tipo de defeito, porque não acusa nada:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+exports = { taxa: TAXA };
+
+// app.js
+console.log(require('./preco').taxa);
+
+$ node app.js
+undefined</pre>
+<p>Não há erro porque não há nada errado para o JavaScript: você trocou o valor de uma variável local
+chamada <code>exports</code>. O <code>module.exports</code>, que é o que o Node lê no fim, continuou
+<code>{}</code>. <strong>Como consertar:</strong> <code>module.exports = { taxa: TAXA };</code> — ou
+<code>exports.taxa = TAXA;</code>, que acrescenta no objeto certo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o módulo que não existe</strong>
+<p>Um erro de digitação no caminho, e o Node responde antes de rodar qualquer linha do
+<code>app.js</code>:</p>
+<pre class="term">// preco.js
+module.exports = { TAXA: 0.1 };
+
+// app.js
+const preco = require('./precos');
+console.log(preco.TAXA);
+
+$ node app.js
+Error: Cannot find module './precos'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Cannot find module './preco'</code> é a frase; <code>Require stack</code> mostra a pilha de quem
+pediu — aqui, só o <code>app.js</code>. O caminho aparece como foi escrito, e é essa a pista: o
+<code>./</code> diz “na pasta deste arquivo”, então o Node procurou <code>preco.js</code> ao lado do
+<code>app.js</code>. <strong>Como consertar:</strong> confira o nome com <code>ls</code> (é
+<code>precos.js</code>? <code>preco.js</code>?) e não esqueça o <code>./</code> — sem ele,
+<code>require('preco')</code> procura um pacote instalado em <code>node_modules</code>, e o erro é o
+mesmo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>require</code> que faltou</strong>
+<p>A Ana dividiu o código, escreveu a função no módulo e esqueceu de pedir o módulo no arquivo que a usa. O
+erro é o mesmo <code>ReferenceError</code> da seção 5, mas a causa é outra:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+function comTaxa(valor) {
+  return valor * (1 + TAXA);
+}
+module.exports = { comTaxa };
+
+// app.js
+console.log(comTaxa(100));
+
+$ node app.js
+ReferenceError: comTaxa is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:9)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ReferenceError: comTaxa is not defined</code> quer dizer que, no <code>app.js</code>, esse nome
+não existe — e é verdade: ele foi declarado no <code>preco.js</code> e exportado, mas ninguém o trouxe para
+cá. O <code>require</code> é essa vinda. <strong>Como consertar:</strong> acrescente
+<code>const { comTaxa } = require('./preco');</code> no topo do arquivo. Repare que a mensagem cita o nome
+que <em>não</em> existe, nunca o arquivo onde ele mora: quem lê precisa saber o que procurar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o módulo que não exporta nada</strong>
+<p>A Ana escreveu a função <code>dobro</code>, esqueceu o <code>module.exports</code> e o
+<code>require</code> devolveu um objeto vazio:</p>
+<pre class="term">// util.js
+function dobro(n) {
+  return n * 2;
+}
+
+// app.js
+const util = require('./util');
+console.log(util);
+
+$ node app.js
+{}</pre>
+<p><code>{}</code> é a resposta para “o que este módulo entrega?” quando a resposta é “nada”. Não é erro: é
+o valor inicial do balcão. <strong>Como consertar:</strong> acrescente
+<code>module.exports = { dobro };</code> no fim do arquivo — no fim mesmo, depois de a função existir, para
+não exportar <code>undefined</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do CommonJS</caption>
+<thead>
+<tr><th>Peça</th><th>Onde vive</th><th>O que é</th></tr>
+</thead>
+<tbody>
+<tr><td><code>module</code></td><td>todo arquivo <code>.js</code></td><td>o objeto que representa o arquivo atual</td></tr>
+<tr><td><code>module.exports</code></td><td>todo arquivo <code>.js</code></td><td>o balcão: o que o <code>require</code> devolve (começa <code>{}</code>)</td></tr>
+<tr><td><code>exports</code></td><td>todo arquivo <code>.js</code></td><td>apelido para o mesmo objeto de <code>module.exports</code></td></tr>
+<tr><td><code>require('./preco')</code></td><td>todo arquivo <code>.js</code></td><td>executa o módulo e devolve o balcão dele</td></tr>
+<tr><td><code>__filename</code> / <code>__dirname</code></td><td>todo arquivo <code>.js</code></td><td>caminho completo do arquivo / da pasta dele</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada escrita faz com o balcão</caption>
+<thead>
+<tr><th>Escrita</th><th>Efeito</th><th>Devolve ao <code>require</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>module.exports = { a }</code></td><td>troca o objeto</td><td><code>{ a }</code></td></tr>
+<tr><td><code>module.exports.a = 1</code></td><td>acrescenta uma chave</td><td><code>{ a: 1 }</code></td></tr>
+<tr><td><code>exports.a = 1</code></td><td>acrescenta uma chave (mesmo objeto)</td><td><code>{ a: 1 }</code></td></tr>
+<tr><td><code>exports = { a: 1 }</code></td><td>troca o apelido, não o balcão</td><td><code>{}</code></td></tr>
+<tr><td>nada</td><td>o balcão fica como veio</td><td><code>{}</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> onde devia vir um valor</td><td><code>exports = …</code> no módulo</td><td>usar <code>module.exports = …</code></td></tr>
+<tr><td><code>{}</code> impresso no lugar do objeto</td><td>o módulo não exporta nada</td><td>acrescentar <code>module.exports</code></td></tr>
+<tr><td><code>TypeError: x is not a function</code></td><td>a chave existe no arquivo, mas não no balcão</td><td>exportar a função ou conferir o nome na desestruturação</td></tr>
+<tr><td><code>Cannot find module './x'</code></td><td>caminho ou nome do arquivo errado</td><td>conferir com <code>ls</code> e manter o <code>./</code></td></tr>
+<tr><td><code>ReferenceError: X is not defined</code></td><td>variável de outro módulo, não exportada</td><td>exportar ou passar como argumento</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">7. Complete a linha que põe a função no balcão:
+<code><input data-answer="module.exports|module.exports ="> = { comTaxa };</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">8. Complete a chamada que carrega o módulo vizinho:
+<code>const preco = require('<input data-answer="./preco|./preco.js">');</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">9. Um arquivo <code>.js</code> do Node que não tem <code>module.exports</code> devolve o quê
+para quem dá <code>require</code> nele?</p>
+<label><input type="radio" name="q9"> Nada: o <code>require</code> falha com erro</label>
+<label><input type="radio" name="q9"> Um objeto vazio, <code>{}</code></label>
+<label><input type="radio" name="q9"> Todas as funções do arquivo, automaticamente</label>
+<label><input type="radio" name="q9"> O caminho completo do arquivo</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">10. Qual linha exporta de verdade?</p>
+<label><input type="radio" name="q10"> <code>exports = { taxa: 0.1 }</code></label>
+<label><input type="radio" name="q10"> <code>return { taxa: 0.1 }</code></label>
+<label><input type="radio" name="q10"> <code>module.exports = { taxa: 0.1 }</code></label>
+<label><input type="radio" name="q10"> <code>export default { taxa: 0.1 }</code> sem configuração</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">11. O que acontece quando dois arquivos dão <code>require('./config')</code>?</p>
+<label><input type="radio" name="q11"> Os dois recebem o mesmo objeto, e o arquivo roda uma vez só</label>
+<label><input type="radio" name="q11"> Cada um recebe uma cópia nova e o arquivo roda duas vezes</label>
+<label><input type="radio" name="q11"> O segundo <code>require</code> dá erro de duplicidade</label>
+<label><input type="radio" name="q11"> O segundo recebe uma versão só de leitura</label>
+</div>
+
+<h2>Missão final: o módulo que ainda não existe</h2>
+<p>O <code>app.js</code> já sabe usar um módulo de desconto — ele só não foi escrito ainda. Sua tarefa é
+criar o arquivo que falta, com a função no balcão, do jeito que o <code>app.js</code> espera.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:R$ 26.91">
+<p class="try-task"><strong>Missão:</strong> crie <code>desconto.js</code> exportando uma função que recebe
+um preço e devolve 90% dele. O <code>app.js</code> já chama <code>desconto(29.9)</code> e imprime o
+resultado: a saída tem de ser <code>R$ 26.91</code>.</p>
+<pre class="net">
+cat &gt; app.js &lt;&lt; 'EOF'
+const desconto = require('./desconto');
+console.log('R$ ' + desconto(29.9).toFixed(2));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+Error: Cannot find module './desconto'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; desconto.js &lt;&lt; 'EOF'
+module.exports = function (preco) {
+  return preco * 0.9;
+};
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const desconto = require('./desconto');
+console.log('R$ ' + desconto(29.9).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>CommonJS é o sistema de módulos do Node: cada arquivo <code>.js</code> é um módulo com o próprio escopo.</li>
+  <li><code>module.exports</code> é o balcão do módulo; o que não está nele não sai do arquivo.</li>
+  <li><code>require('./preco')</code> executa o módulo e devolve o que o balcão entregou.</li>
+  <li><code>exports</code> é apelido de <code>module.exports</code>: <code>exports.a = 1</code> funciona, <code>exports = {…}</code> não muda o que é exportado.</li>
+  <li>Um módulo sem <code>module.exports</code> devolve <code>{}</code>, e o erro só aparece longe, na hora de usar.</li>
+  <li>O mesmo <code>require</code> duas vezes devolve o mesmo objeto: o arquivo roda uma vez e fica guardado.</li>
+  <li><code>__filename</code> e <code>__dirname</code> dão o caminho do próprio módulo, e mudam de um arquivo para o outro.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>console e log | Guia Node.js</title>
+<meta name="description" content="console.log no Node.js: vários argumentos, %s %d %j %o, console.table, console.error no stderr e um log com hora e nível — com a saída real de cada exemplo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>console e <span class="hl">log</span></h1>
+<p class="intro">O programa da Ana imprimia tudo do mesmo jeito: a venda que deu certo, o estoque que
+acabou e o erro que derrubou o pedido saíam como três linhas iguais na tela, sem hora e sem dizer o que
+eram. Quando o servidor caiu de madrugada, ela abriu o arquivo de log e encontrou quarenta linhas de
+texto solto — nenhuma dizia <em>quando</em> nem <em>o que</em>. Nesta aula você vai usar o
+<code>console</code> de verdade: os argumentos que ele aceita, a formatação com <code>%s</code> e
+<code>%d</code>, a tabela do <code>console.table</code>, o canal de erro do
+<code>console.error</code> e o formato de log que dá para procurar depois.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que três <code>console.log</code> iguais não são um log.</li>
+  <li>Vários argumentos: o que o <code>console</code> junta com espaço e o que ele inspeciona.</li>
+  <li>Formatação com <code>%s</code>, <code>%d</code>, <code>%i</code>, <code>%j</code>, <code>%o</code> e <code>%%</code>.</li>
+  <li>O <code>[Object]</code> do objeto aninhado e o <code>JSON.stringify</code> que mostra tudo.</li>
+  <li><code>console.table</code>: a lista de produtos em colunas.</li>
+  <li><code>console.error</code> e <code>console.warn</code>: o canal de erro do processo.</li>
+  <li>Um log com hora, nível e contexto — o formato que ferramenta de busca entende.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno de bordo do navio</h2>
+<p>Um navio tem um caderno de bordo, e cada linha dele responde às mesmas perguntas: <em>quando</em>,
+<em>quem</em>, <em>o que aconteceu</em> e <em>com que gravidade</em>. Quem lê o caderno três dias depois
+não estava lá, então a linha precisa se explicar sozinha. “Motor parou” não serve; “14h20, sala de
+máquinas, motor 2 parou, temperatura 98 graus, risco alto” serve.</p>
+<p>O <code>console.log</code> é a caneta desse caderno, e ele é mais esperto do que parece: aceita vários
+argumentos numa chamada, converte objeto em texto legível, aceita marcadores de formato e tem uma função
+separada para o que é erro. O problema nunca é a caneta — é a linha. A maioria dos programas começa com
+<code>console.log('erro')</code> e <code>console.log(valor)</code>, e o log vira um bloco de texto sem
+hora, sem nível e sem saber a qual pedido a linha pertence.</p>
+<p>E há os dois canais. O programa escreve em <strong>dois</strong> lugares diferentes: a saída padrão
+(<em>stdout</em>), por onde vão os resultados, e a saída de erro (<em>stderr</em>), por onde vão os
+problemas. O <code>console.log</code> usa a primeira; o <code>console.error</code> e o
+<code>console.warn</code> usam a segunda. No terminal os dois aparecem na tela, e por isso a diferença
+passa despercebida — mas no dia em que você manda o resultado para um arquivo e o erro para outro, é ela
+que salva o dia.</p>
+
+<h2>1. O problema: três linhas que não dizem nada</h2>
+<p>Este é o programa da Ana no dia do incidente. Três acontecimentos, três chamadas iguais:</p>
+<pre class="term">console.log('venda');
+console.log('erro');
+console.log('estoque');
+
+$ node registro.js
+venda
+erro
+estoque</pre>
+<p>O que falta nessas linhas é tudo o que importa. Não há hora — então não dá para saber se o erro veio
+antes ou depois da venda. Não há nível — então não dá para filtrar só os problemas. Não há dado — então
+não se sabe qual produto, qual pedido, qual cliente. E não há canal — o erro saiu pelo mesmo lugar que a
+mensagem de sucesso, e quem lê o arquivo de saída do programa recebe as duas coisas misturadas.</p>
+<p>Cada uma dessas faltas tem um recurso do <code>console</code> que resolve. É o que as seções abaixo
+percorrem, na ordem em que a Ana foi consertando o registro.</p>
+
+<h2>2. Vários argumentos numa chamada</h2>
+<p>O <code>console.log</code> aceita quantos argumentos você quiser e junta todos com um espaço. Strings
+saem como estão; o resto passa pelo inspetor do Node, que é o mesmo que desenha objeto e array na
+tela:</p>
+<pre class="term">const caneca = { nome: 'Caneca', preco: 29.9 };
+
+console.log('relatorio', 3, 'itens', true);
+console.log('objeto:', caneca, 'array:', [1, 2]);
+console.log('soma', 1 + 1);
+
+$ node args.js
+relatorio 3 itens true
+objeto: { nome: 'Caneca', preco: 29.9 } array: [ 1, 2 ]
+soma 2</pre>
+<p>Nada de concatenação com <code>+</code>: passe as partes separadas por vírgula e deixe o
+<code>console</code> juntar. Isso evita aquele <code>'total: ' + total</code> que vira
+<code>'total: undefined'</code> quando a variável não existe — e, no console, o número sai como número,
+com todas as casas, em vez de virar texto.</p>
+<p>O inspetor é a razão de o objeto aparecer bonito: <code>{ nome: 'Caneca', preco: 29.9 }</code> em vez
+de <code>[object Object]</code>. É o mesmo mecanismo do <code>console.dir</code>, que faz a mesma coisa
+com um argumento só — e é dele que a seção 4 fala.</p>
+
+<h2>3. Formatação com <code>%s</code>, <code>%d</code> e companhia</h2>
+<p>Quando a mensagem tem forma fixa e os valores mudam, os marcadores de formato deixam a linha mais
+legível do que uma sequência de vírgulas. O primeiro argumento é o molde; os outros preenchem os
+marcadores na ordem:</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log('%s custa R$ %d', produto.nome, produto.preco);
+console.log('estoque: %i unidade(s)', produto.estoque);
+console.log('dados: %j', { caneca: 12 });
+console.log('resumo: %o', produto);
+console.log('100%% conferido');
+
+$ node formato.js
+Caneca custa R$ 29.9
+estoque: 12 unidade(s)
+dados: {"caneca":12}
+resumo: { nome: 'Caneca', preco: 29.9, estoque: 12 }
+100% conferido</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>%s</code></dt>
+  <dd>Texto. Se o valor não for string, o <code>console</code> converte — e é por isso que
+  <code>%s</code> com um objeto imprime o objeto inspecionado, não <code>[object Object]</code>.</dd>
+  <dt data-n="2"><code>%d</code> e <code>%i</code></dt>
+  <dd>Número. <code>%d</code> passa por <code>Number</code> (aceita decimal) e <code>%i</code> por
+  <code>parseInt</code> (corta a parte fracionária). Use quando o valor precisa sair como número, mesmo
+  que a variável seja string.</dd>
+  <dt data-n="3"><code>%j</code></dt>
+  <dd>JSON. Chama o <code>JSON.stringify</code> no valor — é o marcador do dado que outra ferramenta vai
+  ler, não do texto que a pessoa vai ler.</dd>
+  <dt data-n="4"><code>%o</code></dt>
+  <dd>Objeto inspecionado, com o mesmo formato do <code>console.log</code>. É o <code>%s</code> dos
+  objetos, e mostra as chaves quando você quer ver a estrutura.</dd>
+  <dt data-n="5"><code>%%</code></dt>
+  <dd>Um sinal de porcentagem literal. Sem a dupla, o <code>%</code> seguido de uma letra que não é
+  marcador fica como está; com a dupla você garante o que quer.</dd>
+</dl>
+<p>Uma armadilha de quem vem de outras linguagens: se o primeiro argumento <strong>não</strong> tem
+marcador nenhum, o <code>console.log</code> não formata nada — ele só junta os argumentos com espaço. E
+se um marcador sobra sem valor correspondente, ele aparece literalmente na saída
+(<code>%d</code>), o que é uma pista de que faltou um argumento.</p>
+
+<h2>4. O <code>[Object]</code> do objeto aninhado</h2>
+<p>O inspetor tem um limite: ele desce dois níveis e, do terceiro em diante, escreve
+<code>[Object]</code>. Num pedido com itens dentro, é exatamente aí que a informação desaparece:</p>
+<pre class="term">const pedido = {
+  cliente: 'Ana',
+  itens: [{ produto: 'Caneca', qtd: 2, preco: 29.9 }],
+  total: 59.8
+};
+
+console.log(pedido);
+console.log(JSON.stringify(pedido, null, 2));
+
+$ node pedido.js
+{
+  cliente: 'Ana',
+  itens: [ { produto: [Object], qtd: [Object], preco: [Object] } ],
+  total: 59.8
+}
+{
+  "cliente": "Ana",
+  "itens": [
+    {
+      "produto": "Caneca",
+      "qtd": 2,
+      "preco": 29.9
+    }
+  ],
+  "total": 59.8
+}</pre>
+<p>O primeiro <code>console.log</code> mostra a forma e esconde o conteúdo — ótimo para ver “tem um item
+aqui”, péssimo para descobrir o preço errado. O <code>JSON.stringify</code> com indentação
+<code>2</code> mostra tudo, e é o que você usa quando precisa <em>ver</em> o objeto inteiro. O preço é
+que o JSON perde o que não é dado: funções, <code>undefined</code> e datas viram texto ou somem.</p>
+<p>A regra prática: <code>console.log(objeto)</code> para uma olhada rápida na forma,
+<code>JSON.stringify</code> quando o valor é o suspeito. E, para despejar um objeto grande num arquivo de
+log, o JSON é o formato — porque a próxima ferramenta que ler aquilo vai querer dado, não texto
+formatado.</p>
+
+<h2>5. <code>console.table</code>: a lista em colunas</h2>
+<p>Quando o dado é uma lista de objetos com as mesmas chaves, o <code>console.table</code> desenha a
+tabela em vez de despejar estrutura:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+console.table(produtos);
+
+$ node tabela.js
+┌─────────┬────────────┬───────┬─────────┐
+│ (index) │ nome       │ preco │ estoque │
+├─────────┼────────────┼───────┼─────────┤
+│ 0       │ 'Caneca'   │ 29.9  │ 12      │
+│ 1       │ 'Camiseta' │ 59.9  │ 5       │
+│ 2       │ 'Chaveiro' │ 9.9   │ 40      │
+└─────────┴────────────┴───────┴─────────┘</pre>
+<p>A coluna <code>(index)</code> é a posição no array; as outras são as chaves do objeto. Strings
+aparecem entre aspas simples, números sem aspas — e isso não é enfeite: é a diferença entre
+<code>'12'</code> (texto) e <code>12</code> (número), que é a causa de metade dos defeitos de conta em
+JavaScript. Uma tabela bem impressa denuncia o tipo errado na hora.</p>
+<p>O <code>console.table</code> é ferramenta de inspeção, não de log: ele usa vários caracteres especiais
+e linhas largas, e um arquivo de log cheio disso é ilegível para busca. Use na tela, durante o
+desenvolvimento — e <code>JSON.stringify</code> quando a linha precisa ir para o arquivo.</p>
+
+<h2>6. <code>console.error</code> e <code>console.warn</code>: o outro canal</h2>
+<p>O programa tem duas saídas. O <code>console.log</code> escreve na saída padrão; o
+<code>console.error</code> e o <code>console.warn</code> escrevem na saída de erro:</p>
+<pre class="term">console.log('pedido 1 ok');
+console.error('pedido 2 falhou');
+console.warn('estoque baixo');
+console.log('fim');
+
+$ node canais.js
+pedido 1 ok
+pedido 2 falhou
+estoque baixo
+fim</pre>
+<p>Na caixa da aula os quatro aparecem juntos, porque ela mostra os dois canais na mesma tela — e no
+terminal também parece que são a mesma coisa. A diferença aparece quando alguém separa os canais com uma
+redireção no shell: <code>node canais.js &gt; saida.txt</code> manda só a saída padrão para o arquivo, e
+as linhas de <code>console.error</code> continuam na tela, porque o erro não foi redirecionado. É assim
+que um programa pode gravar o relatório limpo num arquivo e deixar o aviso para quem está olhando.</p>
+<p>A escolha do canal é uma decisão sobre <em>quem lê</em>. Resultado de trabalho vai para a saída
+padrão: o relatório, a lista, o JSON que o próximo programa da fila vai ler. Problema vai para o erro:
+falha, aviso, tempo esgotado. Se você mandar o aviso pelo canal normal, ele se mistura ao resultado — e
+um dia um programa que lê a saída vai tentar interpretar “estoque baixo” como se fosse dado.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca x2 = R$ 59.80">
+<p class="try-task"><strong>Missão:</strong> o programa imprime os itens da venda soltos, e o cupom
+precisa de uma linha por item no formato <code>Caneca x2 = R$ 59.80</code>. Use os marcadores
+<code>%s</code> e <code>%d</code> para montar cada linha.</p>
+<pre class="net">
+console.log('Caneca', 2, 29.9);
+console.log('Camiseta', 1, 59.9);
+</pre>
+<pre class="out">
+Caneca 2 29.9
+Camiseta 1 59.9
+</pre>
+<pre class="solucao">
+console.log('%s x%d = R$ %s', 'Caneca', 2, (2 * 29.9).toFixed(2));
+console.log('%s x%d = R$ %s', 'Camiseta', 1, (1 * 59.9).toFixed(2));
+</pre>
+</div>
+
+<h2>7. Um log que dá para procurar</h2>
+<p>Juntando as peças: hora em formato ordenável, nível, mensagem e o dado que interessa. Uma função de
+quinze linhas dá conta, e o resultado é uma linha de JSON por acontecimento — o formato que
+<code>grep</code> encontra e que ferramenta de log entende:</p>
+<pre class="term">function log(nivel, mensagem, dados) {
+  const linha = {
+    hora: new Date().toISOString(),
+    nivel: nivel,
+    mensagem: mensagem,
+    dados: dados
+  };
+  console.log(JSON.stringify(linha));
+}
+
+log('INFO', 'venda registrada', { produto: 'Caneca', total: 29.9 });
+log('ERRO', 'estoque insuficiente', { produto: 'Camiseta', pedido: 8 });
+
+$ node log.js
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"INFO","mensagem":"venda registrada","dados":{"produto":"Caneca","total":29.9}}
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"ERRO","mensagem":"estoque insuficiente","dados":{"produto":"Camiseta","pedido":8}}</pre>
+<p>Cada linha é um objeto JSON completo, e por isso pode ser lida por programa: filtrar
+<code>"nivel":"ERRO"</code>, contar quantas vendas por hora, mandar tudo para uma ferramenta de busca.
+O preço é que a linha fica feia para o olho humano — e esse é um preço que se paga de bom grado, porque
+o log raramente é lido por uma pessoa em tempo real.</p>
+<p>Repare que a hora sai do <code>toISOString()</code>: <code>2024-11-29T03:13:20.000Z</code> ordena
+sozinho porque ano vem antes de mês, que vem antes de dia. Na caixa da aula o relógio é fixo, então as
+duas linhas saem com a mesma hora; no seu terminal cada uma terá a sua.</p>
+
+<h2>Formas diferentes de escrever a mesma informação</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções do <code>console</code> que aparecem nesta aula</caption>
+<thead>
+<tr><th>Chamada</th><th>Onde escreve</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log(…)</code></td><td>saída padrão</td><td>resultado, relatório, progresso</td></tr>
+<tr><td><code>console.info(…)</code></td><td>saída padrão</td><td>igual ao <code>log</code>; é apelido dele</td></tr>
+<tr><td><code>console.warn(…)</code></td><td>saída de erro</td><td>aviso que não impede o trabalho</td></tr>
+<tr><td><code>console.error(…)</code></td><td>saída de erro</td><td>falha, exceção, pedido recusado</td></tr>
+<tr><td><code>console.table(lista)</code></td><td>saída padrão</td><td>lista de objetos com as mesmas chaves</td></tr>
+<tr><td><code>console.dir(objeto)</code></td><td>saída padrão</td><td>ver a estrutura de um objeto só</td></tr>
+<tr><td><code>console.time(rot)</code> / <code>timeEnd(rot)</code></td><td>saída padrão</td><td>medir tempo — aula <a href="medir-tempo.html">Medir tempo</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Mais funções do <code>console</code> existem, mas a maioria é conveniência de navegador. Se o que você
+está escrevendo é o registro de um serviço, o caminho é o log estruturado da seção 7 — a aula de
+<a href="logs.html">Logs</a> continua daí para a rotação e os níveis.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a concatenação que virou texto</strong>
+<p>A Ana montou a linha com <code>+</code> e o preço entrou como string, sem as casas decimais:</p>
+<pre class="term">const preco = '29.9';
+console.log('total: ' + preco * 2);
+console.log('total: ' + (preco * 2).toFixed(2));
+
+$ node concat.js
+total: 59.8
+total: 59.80</pre>
+<p>O primeiro sai <code>59.8</code> porque a conversão automática não preserva o formato; o segundo sai
+como a Ana queria. Com o marcador <code>%s</code> e o valor já formatado, a linha fica previsível:
+<code>console.log('total: %s', (preco * 2).toFixed(2))</code>. <strong>Como consertar:</strong> formatar
+o número antes de juntar, e preferir vírgulas a <code>+</code> quando há mais de duas partes.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>[Object]</code> no lugar do dado</strong>
+<p>O log do pedido mostrava a estrutura e escondia o item — e o defeito estava justamente no item:</p>
+<pre class="term">const pedido = { cliente: 'Ana', itens: [{ produto: 'Caneca', qtd: 2 }] };
+
+console.log('pedido:', pedido);
+
+$ node pedido.js
+pedido: { cliente: 'Ana', itens: [ { produto: [Object], qtd: [Object] } ] }</pre>
+<p>O inspetor corta no segundo nível: <code>[Object]</code> é “tem um objeto aqui e eu não vou abrir”.
+<strong>Como consertar:</strong> <code>console.log(JSON.stringify(pedido))</code>, ou imprimir o campo
+que interessa — <code>console.log(pedido.itens[0])</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro que foi para a saída padrão</strong>
+<p>O programa gravava o relatório na saída e, no mesmo canal, avisava da falha. Quem lia o arquivo
+recebia o aviso como se fosse linha do relatório:</p>
+<pre class="term">console.log('Caneca;29.90');
+console.log('FALHOU: camiseta sem estoque');
+console.log('Chaveiro;9.90');
+
+$ node relatorio.js
+Caneca;29.90
+FALHOU: camiseta sem estoque
+Chaveiro;9.90</pre>
+<p>É isso que vai para dentro do arquivo quando alguém roda
+<code>node relatorio.js &gt; relatorio.csv</code>: a linha de falha entra no CSV e quebra o programa que
+lia o arquivo depois — três colunas viram uma frase.
+<strong>Como consertar:</strong> <code>console.error('FALHOU: …')</code>, que vai para a saída de erro e
+não entra no arquivo redirecionado. Resultado num canal, problema no outro.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os marcadores de formato</caption>
+<thead>
+<tr><th>Marcador</th><th>Faz</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>%s</code></td><td>texto</td><td><code>%s</code> com <code>'Caneca'</code> → <code>Caneca</code></td></tr>
+<tr><td><code>%d</code></td><td>número (<code>Number</code>)</td><td><code>%d</code> com <code>'29.9'</code> → <code>29.9</code></td></tr>
+<tr><td><code>%i</code></td><td>inteiro (<code>parseInt</code>)</td><td><code>%i</code> com <code>'29.9'</code> → <code>29</code></td></tr>
+<tr><td><code>%f</code></td><td>decimal (<code>parseFloat</code>)</td><td><code>%f</code> com <code>'29.90'</code> → <code>29.9</code></td></tr>
+<tr><td><code>%j</code></td><td>JSON</td><td><code>%j</code> com <code>{ a: 1 }</code> → <code>{"a":1}</code></td></tr>
+<tr><td><code>%o</code></td><td>objeto inspecionado</td><td><code>%o</code> com <code>{ a: 1 }</code> → <code>{ a: 1 }</code></td></tr>
+<tr><td><code>%%</code></td><td>porcentagem literal</td><td><code>100%%</code> → <code>100%</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual função usar para cada coisa</caption>
+<thead>
+<tr><th>Você quer</th><th>Use</th><th>Não use</th></tr>
+</thead>
+<tbody>
+<tr><td>ver um objeto pequeno</td><td><code>console.log(objeto)</code></td><td>concatenação com <code>+</code></td></tr>
+<tr><td>ver um objeto fundo</td><td><code>JSON.stringify(obj, null, 2)</code></td><td><code>console.log</code> (corta em <code>[Object]</code>)</td></tr>
+<tr><td>ver uma lista de produtos</td><td><code>console.table(lista)</code></td><td><code>console.log</code> linha por linha</td></tr>
+<tr><td>avisar de um problema</td><td><code>console.error</code></td><td><code>console.log</code> (mistura com o resultado)</td></tr>
+<tr><td>registrar para depois</td><td>log em JSON com hora e nível</td><td>texto solto, sem hora</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[Object]</code> no lugar do dado</td><td>o inspetor cortou no segundo nível</td><td><code>JSON.stringify</code></td></tr>
+<tr><td><code>%d</code> impresso literalmente</td><td>faltou um argumento para o marcador</td><td>conferir a ordem dos valores</td></tr>
+<tr><td><code>total: undefined</code></td><td>concatenação com variável vazia</td><td>passar por vírgula e conferir a variável</td></tr>
+<tr><td>o aviso aparece dentro do relatório</td><td><code>console.log</code> para mensagem de erro</td><td><code>console.error</code></td></tr>
+<tr><td>o log não diz quando aconteceu</td><td>falta hora na linha</td><td><code>new Date().toISOString()</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete o marcador que imprime o preço como número:
+<code>console.log('%s custa R$ <input data-answer="%d">', produto.nome, produto.preco);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a função que mostra a lista de produtos em colunas:
+<code>console.<input data-answer="table">(produtos);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Onde o <code>console.error</code> escreve?</p>
+<label><input type="radio" name="q1"> Na saída padrão, junto com o <code>console.log</code></label>
+<label><input type="radio" name="q1"> Na saída de erro, o <code>stderr</code></label>
+<label><input type="radio" name="q1"> Num arquivo chamado <code>error.log</code></label>
+<label><input type="radio" name="q1"> Na tela do navegador</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. O que <code>console.log('%j', { caneca: 12 })</code> imprime?</p>
+<label><input type="radio" name="q2"> <code>{ caneca: 12 }</code></label>
+<label><input type="radio" name="q2"> <code>%j { caneca: 12 }</code></label>
+<label><input type="radio" name="q2"> <code>{"caneca":12}</code></label>
+<label><input type="radio" name="q2"> <code>[object Object]</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Por que o <code>console.table</code> não serve para gravar log em arquivo?</p>
+<label><input type="radio" name="q3"> Porque ele desenha caixas e linhas largas, difíceis de ler por programa</label>
+<label><input type="radio" name="q3"> Porque ele apaga o arquivo antes de escrever</label>
+<label><input type="radio" name="q3"> Porque ele só funciona no navegador</label>
+<label><input type="radio" name="q3"> Porque ele usa a saída de erro</label>
+</div>
+
+<h2>Missão final: o registro com nível</h2>
+<p>A Ana quer que o erro de estoque fique registrado como uma linha de JSON, com hora, nível e os dados
+do pedido — do jeito que a ferramenta de busca dela entende. A caixa abaixo imprime texto solto; sua
+tarefa é trocar por um objeto com <code>nivel: 'ERRO'</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:&quot;nivel&quot;:&quot;ERRO&quot;">
+<p class="try-task"><strong>Missão:</strong> monte um objeto com as chaves <code>hora</code>,
+<code>nivel</code>, <code>mensagem</code> e <code>dados</code>, e imprima com
+<code>JSON.stringify</code>. A saída tem de conter <code>"nivel":"ERRO"</code>.</p>
+<pre class="net">
+const pedido = { produto: 'Camiseta', pedido: 8, estoque: 5 };
+
+console.log('estoque insuficiente', pedido);
+</pre>
+<pre class="out">
+estoque insuficiente { produto: 'Camiseta', pedido: 8, estoque: 5 }
+</pre>
+<pre class="solucao">
+const pedido = { produto: 'Camiseta', pedido: 8, estoque: 5 };
+
+const linha = {
+  hora: new Date().toISOString(),
+  nivel: 'ERRO',
+  mensagem: 'estoque insuficiente',
+  dados: pedido
+};
+
+console.log(JSON.stringify(linha));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>console.log</code> junta os argumentos com espaço e inspeciona o que não é string — prefira vírgulas à concatenação.</li>
+  <li>Os marcadores <code>%s</code>, <code>%d</code>, <code>%i</code>, <code>%j</code> e <code>%o</code> formatam o primeiro argumento com os valores seguintes.</li>
+  <li>O inspetor corta objetos no segundo nível e mostra <code>[Object]</code>; <code>JSON.stringify</code> mostra tudo.</li>
+  <li><code>console.table</code> desenha listas de objetos em colunas — e denuncia número guardado como texto.</li>
+  <li><code>console.error</code> e <code>console.warn</code> escrevem na saída de erro, que não se mistura ao resultado redirecionado.</li>
+  <li>Um log útil tem hora em formato ordenável, nível, mensagem e o dado do caso — uma linha de JSON por acontecimento.</li>
+  <li>Log é para ser lido por programa: formato estável vale mais do que linha bonita.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

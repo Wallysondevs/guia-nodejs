@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Variáveis de ambiente | Guia Node.js</title>
+<meta name="description" content="process.env no Node.js: NODE_ENV, PORT e o que já vem no ambiente, por que tudo chega como texto, o padrão com ||, a variável obrigatória e o segredo que não vai no código.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Variáveis de <span class="hl">ambiente</span></h1>
+<p class="intro">O mesmo programa da Ana roda em dois lugares: no notebook dela, onde ela testa, e no
+servidor da loja, onde os clientes compram. No notebook a porta é 3000 e ela quer todos os logs; no
+servidor a porta é 8080 e os logs detalhados só atrapalham. Durante um mês ela editou as duas linhas antes
+de subir o arquivo — e numa sexta esqueceu de desfazer, então o servidor passou o fim de semana imprimindo
+a senha do banco no log. Nesta aula você vai tirar a configuração de dentro do código e deixar que o
+ambiente diga ao programa onde ele está rodando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <code>process.env</code> e de onde ele vem antes de o seu arquivo rodar.</li>
+  <li>Quais variáveis já existem no ambiente do laboratório — e como listá-las.</li>
+  <li>Como <code>NODE_ENV</code> separa desenvolvimento de produção sem editar o código.</li>
+  <li>Por que <code>PORT</code> chega como texto e o que <code>Number</code> resolve.</li>
+  <li>O padrão com <code>||</code>, quando ele engana e quando <code>??</code> é o certo.</li>
+  <li>Como falhar cedo quando uma variável obrigatória não existe.</li>
+  <li>Por que segredo não mora no código nem no repositório.</li>
+</ul>
+</div>
+
+<h2>A ideia: o crachá que já vem vestido</h2>
+<p>Quando a Ana contrata alguém, a pessoa não escolhe o próprio horário nem a própria seção: chega na
+segunda-feira e recebe um crachá com nome, setor e turno. O crachá foi preenchido antes, pela loja. O
+funcionário só precisa saber <em>ler</em> o que está escrito nele — e o que fazer quando um campo veio em
+branco.</p>
+<p>O ambiente de um processo é esse crachá. Antes de o Node rodar a primeira linha do seu arquivo, o sistema
+operacional já entregou um conjunto de pares nome/valor: quem é o usuário, qual é a pasta pessoal, onde
+estão os programas, em que modo a aplicação está. O programa não escolhe nada disso; ele consulta. Quem
+inicia o processo — você no terminal, o <code>systemd</code> no servidor, o Docker — é quem preenche o
+crachá.</p>
+<p>E tem a mesma limitação do crachá escrito à mão: <strong>todo campo é texto</strong>. O setor é "3", não o
+número três; a porta é "8080", não oito mil e oitenta. Além disso, campo que ninguém preencheu simplesmente
+não existe — e ler um campo que não existe devolve <code>undefined</code>, sem aviso e sem erro.</p>
+
+<h2>1. O problema: a configuração está dentro do código</h2>
+<p>O programa da Ana começou assim, com as duas decisões escritas no arquivo:</p>
+<pre class="term">const porta = 3000;
+const debug = true;
+
+console.log('Servidor na porta', porta);
+console.log('Logs detalhados:', debug ? 'sim' : 'não');
+
+$ node app.js
+Servidor na porta 3000
+Logs detalhados: sim</pre>
+<p>Enquanto existe um lugar só, funciona. O problema é o segundo lugar: o servidor precisa da porta 8080 e
+dos logs desligados. Se a configuração está no código, "mudar a configuração" é editar o arquivo — e aí
+duas coisas dão errado. Primeiro, o arquivo que sobe para o servidor deixa de ser o mesmo que foi testado.
+Segundo, alguém vai esquecer de desfazer a edição, e o próximo teste roda com a porta de produção.</p>
+<p>Configuração não é código: é o que muda de máquina para máquina. O lugar dela é o ambiente — o mesmo
+raciocínio da aula <a href="process-argv.html">Argumentos</a>, em que o produto entra pela linha de comando
+em vez de ficar escrito no arquivo.</p>
+
+<h2>2. <code>process.env</code>: o crachá do processo</h2>
+<p><code>process.env</code> é um objeto comum — dá para ler com ponto, com colchete e percorrer com
+<code>Object.keys</code>. Cada propriedade é uma variável de ambiente:</p>
+<pre class="term">console.log('usuário:', process.env.USER);
+console.log('casa:', process.env.HOME);
+console.log('modo:', process.env.NODE_ENV);
+console.log('porta:', process.env.PORT);
+
+$ node app.js
+usuário: ana
+casa: /home/ana
+modo: development
+porta: undefined   « ninguém definiu PORT</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>process.env</code></dt>
+  <dd>O objeto com o ambiente inteiro. Como <code>process.argv</code>, ele já existe em qualquer arquivo,
+  sem <code>require</code>.</dd>
+  <dt data-n="2"><code>process.env.USER</code></dt>
+  <dd>O nome do usuário que iniciou o processo. No laboratório, <code>ana</code>; no servidor, o usuário do
+  serviço.</dd>
+  <dt data-n="3"><code>process.env.PORT</code></dt>
+  <dd>Uma variável que ninguém definiu. Ler devolve <code>undefined</code> — sem erro, sem aviso. É a
+  diferença mais importante entre ambiente e arquivo de configuração: o campo em branco não reclama.</dd>
+</dl>
+<p>Repare que <code>PORT</code> não apareceu como <code>''</code> nem como <code>0</code>: apareceu
+<code>undefined</code>. Guarde isso, porque é o que permite dar um padrão com uma linha só.</p>
+
+<h2>3. O que já vem no crachá do laboratório</h2>
+<p>O ambiente não é mágico nem infinito: é o que o processo recebeu. No laboratório do guia ele tem quatro
+variáveis, e listar é o primeiro comando de quem está depurando configuração:</p>
+<pre class="term">const nomes = Object.keys(process.env).sort();
+console.log(nomes.length, 'variáveis:', nomes.join(', '));
+
+$ node app.js
+4 variáveis: HOME, NODE_ENV, PATH, USER</pre>
+<p><code>NODE_ENV</code> é <code>development</code> no notebook e <code>production</code> no servidor. As
+outras três são do sistema: <code>HOME</code> e <code>USER</code> vêm do login e <code>PATH</code> é a
+lista de pastas onde o shell procura programas. Nada disso foi escrito pelo programa.</p>
+<p>Em produção o crachá é maior — o <code>systemd</code> ou o Docker acrescentam <code>PORT</code>,
+caminhos de log e credenciais. O que o seu código vê é sempre o retrato do momento em que ele nasceu: mudar
+uma variável no terminal depois de o processo subir não muda nada dentro dele.</p>
+
+<h2>4. <code>NODE_ENV</code>: o botão de duas posições</h2>
+<p>A convenção mais antiga do Node é usar <code>NODE_ENV</code> para dizer em que tipo de máquina o programa
+está. Não é uma variável especial: é só um nome que todo mundo combinou de usar. O código lê e escolhe o
+caminho:</p>
+<pre class="term">const modo = process.env.NODE_ENV || 'development';
+console.log('modo:', modo);
+
+if (modo === 'production') {
+  console.log('logs detalhados: não');
+} else {
+  console.log('logs detalhados: sim');
+}
+
+$ node app.js
+modo: development
+logs detalhados: sim</pre>
+<p>No notebook, <code>NODE_ENV</code> já vem <code>development</code>, então o <code>||</code> nem entra em
+ação. No servidor, quem inicia o processo escreve o valor na frente do comando — a variável vale só para
+aquele comando, e não fica no arquivo:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">$ NODE_ENV=production node app.js
+modo: production
+logs detalhados: não</pre>
+<p>O bloco acima é a <strong>transcrição</strong> de um terminal de verdade: a caixa do guia tem um ambiente
+fixo e não deixa trocar <code>NODE_ENV</code> antes de rodar. No seu terminal, a variável escrita antes do
+comando vale só para ele; se você quiser que valha para a sessão inteira, use
+<code>export NODE_ENV=production</code> e depois rode o programa.</p>
+
+<h2>5. <code>PORT</code> chega como texto</h2>
+<p>Como todo campo do crachá, a porta é string. <code>'8080' + 1</code> não é <code>8081</code>: é
+<code>'80801'</code>. E quando a variável não existe, a conta vira <code>NaN</code>. O caminho é converter e
+dar o padrão na mesma linha:</p>
+<pre class="term">const porta = Number(process.env.PORT) || 3000;
+console.log('Porta:', porta);
+
+$ node app.js
+Porta: 3000</pre>
+<p><code>Number(undefined)</code> é <code>NaN</code>, e <code>NaN</code> é falso, então o <code>||</code>
+entrega o <code>3000</code>. Com a variável definida, o mesmo programa segue outro caminho — e quem define é
+o ambiente, não o código:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">$ PORT=8080 node app.js
+Porta: 8080</pre>
+<p>A ordem das duas operações só muda o resultado em um caso — a porta <code>0</code>, que é válida e pede
+uma porta livre ao sistema: <code>Number('0') || 3000</code> devolve <code>3000</code>, porque zero é falso.
+Se zero for resposta legítima no seu problema, use <code>??</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Porta: 3000;;texto:Modo: development">
+<p class="try-task"><strong>Missão:</strong> o ambiente da caixa não tem <code>PORT</code>, e o programa
+imprime <code>Porta: NaN</code>. Dê o padrão de <code>3000</code> à porta, leia o modo com padrão
+<code>development</code> e imprima as duas linhas: <code>Porta: 3000</code> e
+<code>Modo: development</code>.</p>
+<pre class="net">
+const porta = Number(process.env.PORT);
+console.log('Porta:', porta);
+console.log('Modo:', process.env.NODE_ENV);
+</pre>
+<pre class="out">
+Porta: NaN
+Modo: development
+</pre>
+<pre class="solucao">
+const porta = Number(process.env.PORT) || 3000;
+const modo = process.env.NODE_ENV || 'development';
+console.log('Porta:', porta);
+console.log('Modo:', modo);
+</pre>
+</div>
+
+<h2>6. Variável obrigatória: falhe cedo</h2>
+<p>Nem toda variável tem um padrão razoável. Chave de API, senha do banco, nome do serviço: se faltar, o
+programa não tem como adivinhar — e continuar rodando só transforma um erro claro em um erro confuso três
+funções depois. A regra é a do vigia: sem crachá, não entra.</p>
+<pre class="term">if (!process.env.DATABASE_URL) {
+  console.error('falta DATABASE_URL');
+  process.exit(1);
+}
+
+console.log('conectado');
+
+$ node app.js
+falta DATABASE_URL</pre>
+<p>Três coisas acontecem nesse bloco. O <code>if (!process.env.DATABASE_URL)</code> testa a ausência antes
+de qualquer uso; o <code>console.error</code> escreve no canal de erro, que é o que aparece mesmo quando a
+saída vai para um arquivo; e <code>process.exit(1)</code> termina na hora com o código que diz ao shell "não
+deu". Sem o <code>exit</code>, o programa imprimiria a mensagem e sairia com <code>0</code> — e o
+<code>systemd</code> acharia que deu tudo certo. A aula <a href="exit-codes.html">Código
+de saída</a> mostra como testar isso.</p>
+
+<h2>7. O que não vai para o código</h2>
+<p>Variável de ambiente é o lugar de configuração e de segredo. Nome de banco, porta e modo podem ficar no
+repositório; token de API e senha, não. O motivo é simples: o repositório é copiado, clonado e publicado, e
+tudo o que está nele passa a ser público para sempre — mesmo depois de apagado, porque o histórico guarda.</p>
+<p>No dia a dia, o servidor injeta as variáveis pelo <code>systemd</code> ou pelo Docker. No notebook, o
+arquivo <code>.env</code> é a forma mais comum: um arquivo de pares <code>NOME=valor</code> que fica fora do
+repositório (listado no <code>.gitignore</code>) e é lido por quem inicia o programa. O Node 20 tem
+<code>node --env-file=.env app.js</code> para isso; a caixa do guia não simula esse arquivo, então os
+exemplos desta página definem o valor no próprio ambiente mesmo.</p>
+
+<h2>Formas diferentes de ler a mesma variável</h2>
+<p>Todas leem o mesmo objeto; a diferença é quanta decisão fica em cada linha.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de pegar a porta</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Resultado sem <code>PORT</code></th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>direto</td><td><code>process.env.PORT</code></td><td><code>undefined</code></td><td>a variável é obrigatória e você vai falhar</td></tr>
+<tr><td>com <code>||</code></td><td><code>process.env.PORT || 3000</code></td><td><code>3000</code></td><td>texto vazio ou ausente devem virar padrão</td></tr>
+<tr><td>com <code>??</code></td><td><code>process.env.PORT ?? 3000</code></td><td><code>3000</code></td><td>só ausência deve virar padrão; <code>''</code> é resposta válida</td></tr>
+<tr><td>destructuring</td><td><code>const { PORT = 3000 } = process.env</code></td><td><code>3000</code></td><td>várias variáveis de uma vez</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>destructuring</code> com padrão só entra em ação quando a propriedade é <code>undefined</code> —
+se ela existir vazia (<code>PORT=</code>), o valor é <code>''</code> e o padrão não vale. O programa abaixo
+define a variável no meio só para mostrar os dois casos; no terminal, quem preenche é o ambiente:</p>
+<pre class="term">const { PORT = 3000 } = process.env;
+console.log('PORT:', PORT, '-', typeof PORT);
+
+process.env.PORT = '';
+const { PORT: vazia = 3000 } = process.env;
+console.log('PORT vazia:', JSON.stringify(vazia));
+
+$ node app.js
+PORT: 3000 - number
+PORT vazia: ""</pre>
+<p>É por isso que o <code>||</code> é o mais usado para porta: no ambiente, vazio e ausente dão no mesmo —
+não há porta vazia. Já para um valor em que a string vazia signifique alguma coisa, o <code>??</code> é o
+único que não confunde os dois casos.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o nome da variável com maiúscula diferente</strong>
+<p>O programa procurava <code>node_env</code> e o ambiente tinha <code>NODE_ENV</code>. Variável de
+ambiente, no Linux, diferencia maiúscula de minúscula:</p>
+<pre class="term">console.log(process.env.node_env);
+console.log(process.env.NODE_ENV);
+
+$ node app.js
+undefined   « nome com minúsculas não existe
+development</pre>
+<p>O primeiro <code>undefined</code> não é "variável não definida" no sentido de configuração faltando: é
+"esse nome não existe". <strong>Como consertar:</strong> copie o nome do lugar onde a variável é definida —
+não digite de memória. No Windows o ambiente é insensível a maiúsculas, o que só piora a vida de quem
+desenvolve nele e publica no Linux.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>DEBUG=false</code> e os logs aparecem</strong>
+<p>A Ana desligou o modo de depuração com <code>DEBUG=false</code> e os logs continuaram saindo. O
+<code>if</code> não lê o que você quis dizer; ele lê se a string está vazia:</p>
+<pre class="term">process.env.DEBUG = 'false';
+
+if (process.env.DEBUG) {
+  console.log('logs ligados');
+} else {
+  console.log('logs desligados');
+}
+
+$ node app.js
+logs ligados</pre>
+<p><code>'false'</code> é uma string de cinco caracteres — verdadeira para o <code>if</code>. O valor
+"desligado" não existe em ambiente: existe a string <code>'false'</code>. <strong>Como consertar:</strong>
+compare o texto (<code>if (process.env.DEBUG === 'true')</code>) ou não defina a variável quando quiser
+desligar — ausente é <code>undefined</code>, e <code>undefined</code> é falso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a conta com a porta que veio do ambiente</strong>
+<p>Quem escreve <code>process.env.PORT + 1</code> espera <code>8081</code> e recebe outra coisa:</p>
+<pre class="term">const porta = process.env.PORT;
+console.log('próxima porta:', porta + 1);
+
+$ node app.js
+próxima porta: NaN</pre>
+<p>Sem a variável, <code>undefined + 1</code> é <code>NaN</code>. Com ela, <code>'8080' + 1</code> seria
+<code>'80801'</code> — pior ainda, porque não parece erro. <strong>Como consertar:</strong> converta uma vez,
+no começo do programa, e trabalhe com número do resto para baixo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a variável obrigatória usada sem checagem</strong>
+<p>O programa não checou <code>API_KEY</code> e foi direto ao <code>split</code>:</p>
+<pre class="term">const chave = process.env.API_KEY.split('-');
+console.log(chave[0]);
+
+$ node app.js
+TypeError: Cannot read properties of undefined (reading 'split')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:35)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é a mesma da aula de argumentos: leia "não tem como ler a propriedade <code>split</code> de
+<code>undefined</code>". A causa não está nessa linha: está na variável que nunca foi checada.
+<strong>Como consertar:</strong> a guarda da seção 6, no topo do arquivo, antes de qualquer uso.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O ambiente do laboratório</caption>
+<thead>
+<tr><th>Variável</th><th>Valor</th><th>De onde vem</th></tr>
+</thead>
+<tbody>
+<tr><td><code>NODE_ENV</code></td><td><code>development</code></td><td>convenção da aplicação; em produção, <code>production</code></td></tr>
+<tr><td><code>USER</code></td><td><code>ana</code></td><td>o login que iniciou o processo</td></tr>
+<tr><td><code>HOME</code></td><td><code>/home/ana</code></td><td>a pasta pessoal do login</td></tr>
+<tr><td><code>PATH</code></td><td><code>/usr/local/bin:/usr/bin:/bin</code></td><td>onde o shell procura programas</td></tr>
+<tr><td><code>PORT</code></td><td><code>undefined</code></td><td>ninguém definiu; em produção, o serviço define</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada leitura devolve</caption>
+<thead>
+<tr><th>Leitura</th><th>Devolve</th><th>Tipo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.env.PORT</code></td><td><code>undefined</code> (não definida) ou <code>'8080'</code></td><td>string</td></tr>
+<tr><td><code>Number(process.env.PORT)</code></td><td><code>NaN</code> ou <code>8080</code></td><td>number</td></tr>
+<tr><td><code>process.env.PORT || 3000</code></td><td><code>3000</code> ou <code>'8080'</code></td><td>string ou number</td></tr>
+<tr><td><code>Number(process.env.PORT) || 3000</code></td><td><code>3000</code> ou <code>8080</code></td><td>number</td></tr>
+<tr><td><code>Object.keys(process.env)</code></td><td>os nomes, em qualquer ordem</td><td>array</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> ao ler a variável</td><td>nome errado, ou ninguém definiu</td><td>conferir maiúsculas e definir o padrão</td></tr>
+<tr><td><code>NaN</code> na porta</td><td>texto convertido tarde ou nunca</td><td><code>Number(...) || 3000</code></td></tr>
+<tr><td><code>'80801'</code> em vez de <code>8081</code></td><td>soma de string com número</td><td>converter antes de calcular</td></tr>
+<tr><td>logs ligados com <code>DEBUG=false</code></td><td><code>'false'</code> é string verdadeira</td><td>comparar com <code>'true'</code></td></tr>
+<tr><td>funciona no terminal e não no serviço</td><td>o serviço não recebeu as variáveis</td><td>declarar no <code>systemd</code> ou no Docker</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para a porta virar número, com padrão de 3000:
+<code>const porta = <input data-answer="Number">(process.env.PORT) || 3000;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para falhar quando a variável não existir:
+<code>if (!process.env.<input data-answer="DATABASE_URL">) process.exit(1);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>process.env.PORT</code> devolve quando ninguém definiu a variável?</p>
+<label><input type="radio" name="q1"> Zero</label>
+<label><input type="radio" name="q1"> <code>undefined</code></label>
+<label><input type="radio" name="q1"> Uma string vazia</label>
+<label><input type="radio" name="q1"> Um erro <code>ENOENT</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que <code>'8080' + 1</code> devolve?</p>
+<label><input type="radio" name="q2"> <code>8081</code></label>
+<label><input type="radio" name="q2"> <code>NaN</code></label>
+<label><input type="radio" name="q2"> <code>'80801'</code></label>
+<label><input type="radio" name="q2"> Um erro, porque string não soma</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Por que <code>if (process.env.DEBUG)</code> entra no bloco quando
+<code>DEBUG=false</code>?</p>
+<label><input type="radio" name="q3"> Porque o Node converte <code>'false'</code> em <code>false</code></label>
+<label><input type="radio" name="q3"> Porque a variável não foi definida</label>
+<label><input type="radio" name="q3"> Porque <code>DEBUG</code> é sempre verdadeiro</label>
+<label><input type="radio" name="q3"> Porque a string <code>'false'</code> não é vazia</label>
+</div>
+
+<h2>Missão final: o servidor que se recusa a subir sem PORT</h2>
+<p>A regra que a Ana quer no servidor: em produção, sem <code>PORT</code>, o programa tem de parar com
+mensagem e código 1; fora de produção, sobe com o padrão 3000. A caixa roda em
+<code>development</code>, então o caminho testado aqui é o segundo — e o Verificar confere o código de
+saída 0. No seu terminal, <code>NODE_ENV=production node app.js</code> tem de sair com 1 e a mensagem.</p>
+<div class="trynode" data-modo="js" data-goal="codigo:0;;texto:modo: development">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo se recusa a subir sempre, mesmo em
+desenvolvimento. Conserte para ele só parar quando <code>NODE_ENV</code> for <code>production</code> e
+<code>PORT</code> não existir; em desenvolvimento, imprima <code>modo: development</code> e saia com
+código 0.</p>
+<pre class="net">
+const modo = process.env.NODE_ENV || 'development';
+
+if (!process.env.PORT) {
+  console.error('produção exige PORT');
+  process.exit(1);
+}
+
+console.log('modo:', modo);
+</pre>
+<pre class="out">
+produção exige PORT
+</pre>
+<pre class="solucao">
+const modo = process.env.NODE_ENV || 'development';
+
+if (modo === 'production' &amp;&amp; !process.env.PORT) {
+  console.error('produção exige PORT');
+  process.exit(1);
+}
+
+console.log('modo:', modo);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>process.env</code> é o ambiente que o processo recebeu pronto; o programa lê, não escolhe.</li>
+  <li>Toda variável chega como string, e variável ausente é <code>undefined</code>, não erro.</li>
+  <li><code>NODE_ENV</code> é uma convenção: <code>development</code> no notebook, <code>production</code> no servidor.</li>
+  <li><code>Number(process.env.PORT) || 3000</code> converte e dá o padrão na mesma linha.</li>
+  <li><code>||</code> troca vazio e ausente; <code>??</code> troca só <code>null</code> e <code>undefined</code>.</li>
+  <li>Variável obrigatória se checa no topo do arquivo, com mensagem no canal de erro e <code>process.exit(1)</code>.</li>
+  <li>Segredo vive no ambiente, não no código: o repositório guarda tudo para sempre.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

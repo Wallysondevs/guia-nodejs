@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buffer — bytes | Guia Node.js</title>
+<meta name="description" content="Referência do Buffer no Node.js: Buffer.from, alloc, toString em utf8, hex e base64, concat, equals e o Buffer no arquivo e no JSON, com o resultado real do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Buffer</span>: quando o dado é byte</h1>
+<p class="intro">O <code>Buffer</code> é o que aparece quando a Ana lê um arquivo sem dizer o encoding, ou
+quando um pedaço de upload chega pela rede: não é texto, é uma sequência de bytes. As tabelas abaixo estão
+agrupadas por tarefa e seguem sempre as mesmas colunas — <strong>Função</strong>, <strong>Faz</strong>,
+<strong>Exemplo</strong>, <strong>Resultado</strong> e <strong>Aula</strong>. O resultado é o que o motor
+devolveu ao rodar o exemplo, e ele vem em dois formatos: <code>&lt;Buffer 41 6e 61&gt;</code> é o objeto
+mostrado em hexadecimal pelo <code>console.log</code>, e <code>'Ana'</code> é o mesmo conteúdo já convertido
+em texto por <code>.toString()</code>. Guarde a diferença: bytes não são letras até alguém dizer qual é a
+codificação.</p>
+
+<h2>1. Criar um Buffer</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>De texto, de lista e de zeros</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Buffer.from('texto')</code></td><td>codifica o texto em bytes UTF-8</td><td><code>Buffer.from('Ana')</code></td><td><code>&lt;Buffer 41 6e 61&gt;</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.from('texto').length</code></td><td>quantos bytes o conteúdo tem</td><td><code>Buffer.from('Ana').length</code></td><td><code>3</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.from(lista)</code></td><td>monta a partir de números de 0 a 255</td><td><code>Buffer.from([0x41, 0x6e, 0x61])</code></td><td><code>&lt;Buffer 41 6e 61&gt;</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.alloc(n)</code></td><td>cria <code>n</code> bytes zerados</td><td><code>Buffer.alloc(4)</code></td><td><code>&lt;Buffer 00 00 00 00&gt;</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.alloc(n, valor)</code></td><td>cria já preenchido</td><td><code>Buffer.alloc(4, 1)</code></td><td><code>&lt;Buffer 01 01 01 01&gt;</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.byteLength(texto)</code></td><td>quantos bytes o texto ocupa</td><td><code>Buffer.byteLength('Caneca')</code></td><td><code>6</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O hexadecimal da saída é só a forma de mostrar: <code>41</code> é o byte da letra <code>A</code>,
+<code>6e</code> é <code>n</code>, <code>61</code> é <code>a</code>. <code>alloc</code> é o único jeito
+seguro de criar buffer vazio — ele zera a memória, enquanto um buffer "cru" poderia trazer lixo de outra parte
+do processo.</p>
+<pre class="term">console.log(Buffer.from('Ana'));
+console.log(Buffer.from('Ana').toString('hex'));
+console.log(Buffer.from('Ana').toString('base64'));
+console.log(Buffer.from('Q2FuZWNh', 'base64').toString());
+
+$ node bytes.js
+&lt;Buffer 41 6e 61&gt;
+416e61
+QW5h
+Caneca</pre>
+<p>As três conversões partem do mesmo buffer e mostram o mesmo conteúdo em três alfabetos: hexadecimal
+(<code>416e61</code>), base64 (<code>QW5h</code>) e texto (<code>Caneca</code>, depois de decodificar o
+base64). Nenhuma delas "comprime" nada — só muda a forma de escrever os mesmos bytes.</p>
+
+<h2>2. Ler como texto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption><code>toString</code> e seus encodings</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>buf.toString()</code></td><td>UTF-8, o padrão</td><td><code>Buffer.from('Ana').toString()</code></td><td><code>'Ana'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.toString('hex')</code></td><td>cada byte em dois dígitos</td><td><code>Buffer.from('Ana').toString('hex')</code></td><td><code>'416e61'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.toString('base64')</code></td><td>texto seguro para URL e JSON</td><td><code>Buffer.from('Caneca').toString('base64')</code></td><td><code>'Q2FuZWNh'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.from(t, 'base64')</code></td><td>decodifica base64 de volta</td><td><code>Buffer.from('Q2FuZWNh', 'base64').toString()</code></td><td><code>'Caneca'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.toString('latin1')</code></td><td>lê byte a byte como caractere</td><td><code>Buffer.from('São Paulo').toString('latin1')</code></td><td><code>'SÃ£o Paulo'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.toString('utf8', início, fim)</code></td><td>só um trecho</td><td><code>Buffer.from('Ana').toString('utf8', 0, 1)</code></td><td><code>'A'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>String(buf)</code></td><td>atalho para <code>toString()</code></td><td><code>String(Buffer.from('Ana'))</code></td><td><code>'Ana'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A linha do <code>latin1</code> é a explicação de um acidente clássico: <code>São</code> em UTF-8 tem
+<code>ã</code> ocupando dois bytes, e ler esses dois bytes como dois caracteres soltos produz
+<code>Ã£</code>. Não é arquivo corrompido, é codificação trocada — o texto de um lado e os bytes do outro.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca">
+<p class="try-task"><strong>Missão:</strong> a etiqueta chegou em base64 e o programa imprime o código.
+Decodifique com <code>Buffer.from(…, 'base64')</code> para a saída ser <code>Caneca</code>.</p>
+<pre class="net">
+const etiqueta = 'Q2FuZWNh';
+console.log(etiqueta);
+</pre>
+<pre class="out">
+Q2FuZWNh
+</pre>
+<pre class="solucao">
+const etiqueta = 'Q2FuZWNh';
+console.log(Buffer.from(etiqueta, 'base64').toString('utf8'));
+</pre>
+</div>
+
+<h2>3. Juntar, comparar e cortar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Operações sobre o conteúdo</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Buffer.concat([a, b])</code></td><td>junta vários buffers em um</td><td><code>Buffer.concat([Buffer.from('Loja '), Buffer.from('da Ana')]).toString()</code></td><td><code>'Loja da Ana'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.isBuffer(x)</code></td><td>diz se o valor é um buffer</td><td><code>Buffer.isBuffer(Buffer.from('x'))</code></td><td><code>true</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>Buffer.isBuffer(x)</code></td><td>texto comum não é buffer</td><td><code>Buffer.isBuffer('x')</code></td><td><code>false</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>a.equals(b)</code></td><td>mesmo conteúdo, byte a byte</td><td><code>Buffer.from('Ana').equals(Buffer.from('Ana'))</code></td><td><code>true</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>a.equals(b)</code></td><td>maiúscula e minúscula são diferentes</td><td><code>Buffer.from('Ana').equals(Buffer.from('ana'))</code></td><td><code>false</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.subarray(início, fim)</code></td><td>recorta uma janela de bytes</td><td><code>Buffer.from('Caneca').subarray(0, 3).toString()</code></td><td><code>'Can'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+<tr><td><code>buf.slice(início, fim)</code></td><td>o mesmo recorte, nome antigo</td><td><code>Buffer.from('Caneca').slice(0, 3).toString()</code></td><td><code>'Can'</code></td><td><a href="buffer.html">Bytes: o Buffer</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>equals</code> compara bytes, não texto: letra maiúscula tem código diferente de minúscula, então
+<code>'Ana'</code> e <code>'ana'</code> nunca são iguais. E cuidado ao recortar com índice: o corte é em
+bytes, não em letras — cortar <code>'São'</code> em dois pedaços parte o <code>ã</code> ao meio.</p>
+
+<h2>4. Buffer no arquivo, no JSON e na resposta</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde o byte aparece no dia a dia</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.readFileSync(p)</code></td><td>sem encoding, a leitura vem em bytes</td><td><code>typeof fs.readFileSync('dados/produtos.json')</code></td><td><code>'object'</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>buf.subarray(0, n).toString()</code></td><td>converte só o começo</td><td><code>fs.readFileSync('dados/produtos.json').subarray(0, 4).toString()</code></td><td><code>'[\n  '</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>buf.toJSON()</code></td><td>o formato que o JSON usa para byte</td><td><code>JSON.stringify(Buffer.from('Ana'))</code></td><td><code>'{"type":"Buffer","data":[65,110,97]}'</code></td><td><a href="json.html">JSON</a></td></tr>
+<tr><td><code>JSON.stringify({ nome: buf })</code></td><td>buffer dentro de objeto também vira lista</td><td><code>JSON.stringify({ nome: Buffer.from('Ana') })</code></td><td><code>'{"nome":{"type":"Buffer","data":[65,110,97]}}'</code></td><td><a href="json.html">JSON</a></td></tr>
+<tr><td><code>res.end(buf)</code></td><td>manda os bytes crus na resposta</td><td><code>res.end(Buffer.from('ok'))</code></td><td><code>Content-Length: 2</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>Buffer.byteLength(texto)</code></td><td>o tamanho que vai no <code>Content-Length</code></td><td><code>Buffer.byteLength('Caneca não encontrada')</code></td><td><code>22</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>É por causa dessas linhas que o guia insiste: se o conteúdo é texto, passe <code>'utf8'</code> na leitura.
+Sem ele o programa recebe um objeto que parece estranho, e o <code>JSON.stringify</code> transforma em
+<code>{"type":"Buffer",…}</code> — que nenhum outro sistema entende como o texto original.</p>
+<pre class="term">console.log(Buffer.byteLength('Caneca'));
+console.log(Buffer.byteLength('ç'));
+console.log(Buffer.from('São Paulo').length);
+console.log(Buffer.from('São Paulo', 'latin1').length);
+console.log(Buffer.from('São Paulo').toString('latin1'));
+
+$ node tamanhos.js
+6
+2
+10
+9
+SÃ£o Paulo</pre>
+<p>As quatro primeiras linhas medem bytes, não letras. <code>'Caneca'</code> tem 6 letras e 6 bytes;
+<code>'ç'</code> tem 1 letra e 2 bytes; <code>'São Paulo'</code> tem 9 letras e 10 bytes em UTF-8 — mas 9
+bytes se for codificado em <code>latin1</code>, onde cada acento ocupa um byte só. A última linha mostra o
+preço de misturar as duas: os bytes de UTF-8 lidos como <code>latin1</code>.</p>
+
+<h2>Quando dá errado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>&lt;Buffer 5b 0a 20 20 7b 0a&gt;</code> na tela</td><td>faltou o <code>'utf8'</code> na leitura</td><td>passar o encoding ou usar <code>.toString('utf8')</code></td></tr>
+<tr><td><code>SÃ£o Paulo</code> no lugar de <code>São Paulo</code></td><td>bytes UTF-8 lidos como <code>latin1</code></td><td>ler e escrever com a mesma codificação</td></tr>
+<tr><td><code>S�</code> no lugar de <code>São</code></td><td><code>subarray</code> cortou o acento ao meio</td><td>converter para texto antes de recortar</td></tr>
+<tr><td><code>i�</code> depois de decodificar base64</td><td>o texto não era base64 válido</td><td>validar o texto antes de decodificar</td></tr>
+<tr><td><code>InvalidCharacterError: Invalid character</code></td><td>caractere fora do alfabeto base64</td><td>conferir a origem e tratar com <code>try/catch</code></td></tr>
+<tr><td><code>Content-Length</code> maior que o texto</td><td>contou letras em vez de bytes</td><td><code>Buffer.byteLength(texto)</code></td></tr>
+<tr><td>outro sistema não entende o JSON</td><td>mandou o buffer cru dentro do objeto</td><td><code>buf.toString('utf8')</code> antes de serializar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>Buffer</code> é a forma do Node de guardar bytes; o <code>console.log</code> mostra em hexadecimal.</li>
+  <li><code>Buffer.from</code> cria de texto ou de lista; <code>Buffer.alloc</code> cria zerado.</li>
+  <li><code>.toString()</code> sem argumento decodifica UTF-8; <code>'hex'</code> e <code>'base64'</code> mostram o mesmo conteúdo em outros alfabetos.</li>
+  <li><code>Buffer.byteLength</code> conta bytes: acento em UTF-8 ocupa dois, e <code>Content-Length</code> é sempre em bytes.</li>
+  <li><code>concat</code> junta buffers, <code>equals</code> compara byte a byte e <code>subarray</code> recorta uma janela.</li>
+  <li>Ler arquivo sem <code>'utf8'</code> devolve <code>Buffer</code>; recorrer a <code>.toString()</code> é o que transforma em texto.</li>
+  <li>No JSON, um buffer vira <code>{"type":"Buffer","data":[…]}</code> — converta para texto antes de serializar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

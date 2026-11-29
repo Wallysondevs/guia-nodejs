@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JSON | Guia Node.js</title>
+<meta name="description" content="JSON no Node.js: JSON.stringify e JSON.parse, o terceiro argumento para indentar, o que some no caminho, o ciclo ler-alterar-gravar e os erros de JSON inválido.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">JSON</span>: o texto que guarda dado</h1>
+<p class="intro">A Ana queria mandar o catálogo para o fornecedor. Selecionou o objeto no terminal, copiou e
+colou na conversa — chegou <code>[object Object]</code>. Tentou salvar o objeto no arquivo e o arquivo saiu
+<strong>vazio</strong>, sem erro nenhum. No fim ela abriu o
+<code>dados/produtos.json</code> para conferir como o arquivo que já funcionava estava escrito e viu
+aspas duplas, chaves e nada de vírgula sobrando. Aquele formato tem nome — <strong>JSON</strong> — e o Node
+vem com as duas funções que fazem a tradução nos dois sentidos. Nesta aula você vai ver o
+<code>JSON.stringify</code> e o <code>JSON.parse</code> de verdade, o que se perde no caminho, o ciclo
+ler-alterar-gravar que todo programa de verdade usa e por que às vezes aparece
+<code>SyntaxError</code> onde você jurava que o dado estava certo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que objeto não vira texto sozinho, e o que o <code>[object Object]</code> significa.</li>
+  <li><code>JSON.stringify</code>: objeto → texto, com indentação legível quando precisar.</li>
+  <li><code>JSON.parse</code>: texto → objeto, e os erros de formato que ele lança.</li>
+  <li>O que não sobrevive ao JSON: <code>undefined</code>, função, <code>Date</code> e número grande.</li>
+  <li>O ciclo completo: ler o arquivo, alterar o dado, gravar com <code>stringify</code> e ler de novo.</li>
+  <li>O terceiro argumento do <code>stringify</code> e o replacer que escolhe campos.</li>
+  <li>Como tratar <code>SyntaxError</code> sem derrubar o processo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a ficha que qualquer sistema entende</h2>
+<p>O fornecedor da Ana aceita pedido de três jeitos: por telefone (só quem fala português entende), num
+papel com o logotipo dela (só ela entende o formato) e numa <strong>ficha padronizada</strong>, com campos
+numerados, que qualquer sistema do mundo lê igual. O JSON é essa ficha. Ele não é um objeto do JavaScript,
+nem um arquivo: é um <strong>texto</strong> com regras bem chatas e bem poucas — chave entre aspas duplas,
+dois-pontos, vírgula entre os itens, sem vírgula no último, sem comentário.</p>
+<p>Como é texto, ele atravessa qualquer fronteira: vai por HTTP, fica em arquivo, entra em fila de mensagem,
+é lido por Python, PHP ou Go. O preço dessa universalidade é que ele só conhece seis coisas: objeto, array,
+texto, número, <code>true</code>/<code>false</code> e <code>null</code>. Nada de função, nada de
+<code>undefined</code>, nada de <code>Date</code>. Tudo o que o JavaScript tem além disso precisa ser
+traduzido ou perdido — e é essa tradução que a aula mostra.</p>
+<p>As duas funções são uma ponte de mão dupla. <code>JSON.stringify</code> pega o dado da memória e escreve
+a ficha; <code>JSON.parse</code> pega a ficha e devolve o dado. A ponte é só de ida e volta para o que o
+JSON conhece: o que não é JSON não atravessa.</p>
+
+<h2>1. O problema: objeto não é texto</h2>
+<p>O primeiro programa da Ana mostra o mal-entendido. O <code>console.log</code> do objeto parece JSON na
+tela — mas é só o jeito do Node de imprimir objeto, e o <code>+</code> com texto revela o que acontece
+quando o JavaScript precisa converter sozinho.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+
+console.log('Produto: ' + produto);
+console.log(produto);
+
+$ node objeto.js
+Produto: [object Object]
+{ nome: 'Caneca', preco: 29.9 }</pre>
+<p>O <code>[object Object]</code> é a conversão automática: o JavaScript não sabe transformar um objeto em
+texto útil, então escreve o nome do tipo entre colchetes. E o <code>console.log(produto)</code> engana
+porque mostra <code>{ nome: 'Caneca' }</code> — com <strong>aspas simples</strong> e sem aspas nas chaves,
+que não é JSON válido. Aquilo é inspeção de objeto, não ficha padronizada.</p>
+<p>Se esse texto for para um arquivo ou para a rede, ninguém do outro lado consegue ler. É para isso que
+existe a função da próxima seção.</p>
+
+<h2>2. <code>JSON.stringify</code>: objeto vira texto</h2>
+<pre class="term">const caneca = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+const texto = JSON.stringify(caneca);
+console.log(texto);
+console.log(typeof texto);
+console.log(texto.length);
+
+$ node stringify.js
+{"nome":"Caneca","preco":29.9,"estoque":12}
+string
+43</pre>
+<p>Saíram 43 caracteres de texto puro, sem espaço nenhum: as chaves com aspas duplas, os textos com aspas
+duplas, os números sem aspas (senão virariam texto), e a vírgula entre os campos — nenhuma depois do último.
+Esse é o formato que o <code>fs.writeFileSync</code> aceita e que a API do fornecedor entende.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>JSON</code></dt>
+  <dd>Um objeto global que já vem no JavaScript — não precisa de <code>require</code>. Ele tem só duas
+  funções que importam: <code>stringify</code> e <code>parse</code>.</dd>
+  <dt data-n="2"><code>stringify(caneca)</code></dt>
+  <dd>Recebe qualquer valor e devolve <em>texto</em> (ou <code>undefined</code>, no caso de função e
+  <code>undefined</code> — seção 5). Não altera o objeto.</dd>
+  <dt data-n="3"><code>texto.length</code></dt>
+  <dd>Prova que virou texto: dá para medir, cortar, comparar. Antes, <code>caneca.length</code> seria
+  <code>undefined</code>.</dd>
+</dl>
+<p>Repare na diferença de aspas em relação ao <code>console.log</code> da seção 1: aqui todas as chaves e
+todos os textos usam aspas duplas, e é isso que faz o texto ser JSON válido. Aspas simples não existem em
+JSON.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:string 43">
+<p class="try-task"><strong>Missão:</strong> o programa mede o objeto, não a ficha. Transforme
+<code>caneca</code> em JSON para a saída ser <code>string 43</code>.</p>
+<pre class="net">
+const caneca = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+const texto = caneca;
+
+console.log(typeof texto + ' ' + texto.length);
+</pre>
+<pre class="out">
+object undefined
+</pre>
+<pre class="solucao">
+const caneca = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+const texto = JSON.stringify(caneca);
+
+console.log(typeof texto + ' ' + texto.length);
+</pre>
+</div>
+
+<h2>3. <code>stringify</code> legível: o terceiro argumento</h2>
+<p>Uma linha só é ótima para a máquina e péssima para o olho humano. O terceiro argumento do
+<code>stringify</code> diz quantos espaços usar na indentação; com <code>2</code>, o texto fica com uma
+propriedade por linha — o formato do <code>dados/produtos.json</code> da Ana.</p>
+<pre class="term">const caneca = {
+  nome: 'Caneca',
+  preco: 29.9,
+  estoque: 12,
+  ativo: true,
+  tags: ['cozinha', 'presente']
+};
+
+console.log(JSON.stringify(caneca));
+console.log(JSON.stringify(caneca, null, 2));
+
+$ node legivel.js
+{"nome":"Caneca","preco":29.9,"estoque":12,"ativo":true,"tags":["cozinha","presente"]}
+{
+  "nome": "Caneca",
+  "preco": 29.9,
+  "estoque": 12,
+  "ativo": true,
+  "tags": [
+    "cozinha",
+    "presente"
+  ]
+}</pre>
+<p>O <code>null</code> no meio não é enfeite: a assinatura é
+<code>JSON.stringify(valor, replacer, espaços)</code>, e o segundo lugar é reservado para o
+<em>replacer</em> (seção 6). Para só indentar, passe <code>null</code> ali. Também vale uma string:
+<code>JSON.stringify(obj, null, '\t')</code> indenta com tabulação, o que agrada o editor de quem prefere
+tab.</p>
+<p>Indentar aumenta o arquivo — cada espaço é um byte a mais — e por isso API em produção manda compacto e
+arquivo de configuração manda indentado. O conteúdo é o mesmo; muda só o espaço em branco, que o
+<code>JSON.parse</code> ignora.</p>
+
+<h2>4. <code>JSON.parse</code>: texto vira objeto</h2>
+<p>O caminho de volta. O <code>parse</code> recebe a string e devolve o valor que ela representa — objeto,
+array, número, texto, <code>true</code>, <code>false</code> ou <code>null</code>.</p>
+<pre class="term">const texto = '{"nome":"Caneca","preco":29.9,"estoque":12}';
+const produto = JSON.parse(texto);
+
+console.log(produto.nome);
+console.log(produto.preco * produto.estoque);
+console.log(typeof produto);
+
+$ node parse.js
+Caneca
+358.79999999999995
+object</pre>
+<p>A terceira linha é a prova de que voltou a ser objeto de verdade: <code>.nome</code> funciona,
+<code>typeof</code> diz <code>object</code>. A segunda linha é um lembrete: <code>29.9 × 12</code> dá
+<code>358.79999999999995</code> porque número em JavaScript é ponto flutuante — o JSON não tem culpa, e o
+<code>toFixed(2)</code> é o que resolve na hora de mostrar.</p>
+<p>Texto, número e <code>null</code> também são JSON válidos, desde que escritos nas regras dele:</p>
+<pre class="term">console.log(JSON.parse('42'));
+console.log(JSON.parse('true'));
+console.log(JSON.parse('null'));
+console.log(JSON.parse('"Caneca"'));
+
+$ node escalares.js
+42
+true
+null
+Caneca</pre>
+<p>O último caso é o que mais confunde: texto em JSON precisa de aspas <em>dentro</em> da string. Se você
+chamar <code>JSON.parse('Caneca')</code>, o erro é imediato, porque <code>Caneca</code> sem aspas não é
+JSON — é uma palavra solta.</p>
+
+<h2>5. O que não atravessa a ponte</h2>
+<p>O JSON conhece seis tipos. Tudo o que o JavaScript tem além disso é descartado ou convertido, e o
+<code>stringify</code> não avisa:</p>
+<pre class="term">const caneca = {
+  nome: 'Caneca',
+  preco: undefined,
+  saudar: function () { return 'oi'; }
+};
+
+console.log(JSON.stringify(caneca));
+console.log(typeof JSON.stringify(undefined));
+
+const pedido = { nome: 'Caneca', quando: new Date('2024-03-10T14:30:00Z') };
+const texto = JSON.stringify(pedido);
+console.log(texto);
+
+const voltou = JSON.parse(texto);
+console.log(typeof voltou.quando);
+
+$ node perdas.js
+{"nome":"Caneca"}
+undefined
+{"nome":"Caneca","quando":"2024-03-10T14:30:00.000Z"}
+string</pre>
+<p>Três perdas de uma vez. A propriedade <code>preco</code> com <code>undefined</code> e o método
+<code>saudar</code> <strong>sumiram</strong> do texto — não viraram <code>null</code>, desapareceram. O
+<code>stringify</code> de <code>undefined</code> devolveu <code>undefined</code>, que não é string: passado
+direto para <code>writeFileSync</code>, o arquivo também sai vazio. E a <code>Date</code> virou texto ISO na ida e
+<strong>continuou texto</strong> na volta, porque o JSON não tem tipo data — se o programa precisa de
+<code>Date</code>, ele reconstrói com <code>new Date(voltou.quando)</code>.</p>
+<p>Dentro de array é diferente: <code>JSON.stringify([undefined, function () {}, NaN])</code> devolve
+<code>[null,null,null]</code>, porque array não pode ter buraco no JSON. Objeto perde a chave; array vira
+<code>null</code>. É a mesma regra ("JSON não tem esses tipos"), com dois resultados diferentes.</p>
+
+<h2>6. O ciclo completo: ler, alterar, gravar</h2>
+<p>Juntando com a <a href="ler-arquivo.html">aula de arquivos</a>, este é o programa que a Ana usa toda semana para mudar um preço. Ele lê o
+arquivo, transforma em dado, altera o dado, transforma em texto de novo e grava.</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+produtos[0].preco = 27.9;
+const texto = JSON.stringify(produtos, null, 2);
+fs.writeFileSync('dados/produtos.json', texto);
+
+const deVolta = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log(deVolta[0]);
+console.log(texto.split('\n').length + ' linhas');
+
+$ node alterar.js
+{ id: 1, nome: 'Caneca', preco: 27.9, estoque: 12 }
+20 linhas</pre>
+<p>Cada linha tem um papel: <code>readFileSync</code> traz bytes com <code>'utf8'</code>; <code>parse</code>
+transforma em array; a atribuição altera o objeto na memória; <code>stringify</code> com
+<code>null, 2</code> devolve texto indentado; <code>writeFileSync</code> grava. O segundo <code>readFileSync</code>
+é só para provar que o arquivo ficou como esperado — num programa real, ele não é necessário.</p>
+<p>Se esquecer o <code>stringify</code>, o <code>writeFileSync</code> recebe um objeto e não sabe
+transformá-lo em texto: o arquivo é criado com <strong>zero byte</strong>, sem erro nenhum. É o pior tipo de
+defeito — o programa termina feliz e o arquivo só é descoberto vazio quando alguém o abre. O
+<code>writeFileSync</code> não adivinha formato; quem sabe é o JSON.</p>
+
+<h2>7. O replacer: escolher o que vai</h2>
+<p>Nem tudo que está na memória deve ir para o arquivo ou para a rede — senha, caminho interno, campo que o
+fornecedor não precisa ver. O segundo argumento do <code>stringify</code> resolve isso de dois jeitos: um
+array com as chaves que ficam, ou uma função que decide campo por campo.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 }
+];
+
+console.log(JSON.stringify(produtos, ['nome', 'preco']));
+
+$ node replacer.js
+[{"nome":"Caneca","preco":29.9},{"nome":"Camiseta","preco":59.9}]</pre>
+<p>Com o array de nomes, só essas chaves entram, e o <code>estoque</code> fica de fora — inclusive dentro de
+objeto que está dentro de array. A versão com função recebe cada chave e cada valor e devolve o que deve
+ir no lugar; devolver <code>undefined</code> remove a propriedade. É o que se usa para esconder
+<code>senha</code> em <code>console.log</code> de depuração.</p>
+
+<h2>Formas diferentes de olhar o mesmo dado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Objeto JavaScript × texto JSON</caption>
+<thead>
+<tr><th></th><th>Objeto em memória</th><th>Texto JSON</th></tr>
+</thead>
+<tbody>
+<tr><td>Como se vê</td><td><code>{ nome: 'Caneca' }</code></td><td><code>{"nome":"Caneca"}</code></td></tr>
+<tr><td>Aspas</td><td>simples ou nenhuma</td><td>sempre duplas</td></tr>
+<tr><td>Chave</td><td>pode ficar sem aspas</td><td>sempre entre aspas duplas</td></tr>
+<tr><td>Função e <code>undefined</code></td><td>existem</td><td>não existem (somem)</td></tr>
+<tr><td><code>Date</code></td><td>objeto com hora</td><td>texto ISO</td></tr>
+<tr><td>Vírgula sobrando</td><td>permitida</td><td><code>SyntaxError</code></td></tr>
+<tr><td>Comentário</td><td>permitido no código</td><td>não existe</td></tr>
+<tr><td>Para ir em arquivo ou HTTP</td><td>não vai</td><td>vai</td></tr>
+</tbody>
+</table>
+</div>
+<p>Se o dado precisa viajar, vire texto com <code>stringify</code>. Se chegou texto, vire dado com
+<code>parse</code>. Não existe atalho: o <code>console.log</code> que "parece JSON" não é JSON.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca R$ 29.90;;texto:Chaveiro R$ 9.90">
+<p class="try-task"><strong>Missão:</strong> o arquivo foi lido como texto e <code>texto.map</code> explodiu.
+Transforme o texto em dado com <code>JSON.parse</code> e imprima uma linha por produto, no formato
+<code>Caneca R$ 29.90</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+
+const nomes = texto.map((p) =&gt; p.nome);
+console.log(nomes.join('\n'));
+</pre>
+<pre class="out">
+TypeError: texto.map is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+const produtos = JSON.parse(texto);
+
+console.log(produtos.map((p) =&gt; p.nome + ' R$ ' + p.preco.toFixed(2)).join('\n'));
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a vírgula sobrando antes do <code>}</code></strong>
+<p>O fornecedor mandou o arquivo com uma vírgula depois do último campo. Para o JavaScript, aquilo seria
+normal; para o JSON, não existe:</p>
+<pre class="term">try {
+  JSON.parse('{"nome": "Caneca", "preco": 29.9,}');
+} catch (e) {
+  console.log(e.name);
+  console.log(e.message);
+}
+
+$ node virgula.js
+SyntaxError
+Expected double-quoted property name in JSON at position 33</pre>
+<p>A mensagem tem duas partes: o que o leitor esperava (<code>Expected double-quoted property name</code>,
+ou seja, uma chave entre aspas duplas) e onde parou (<code>at position 33</code>, contando do zero). A
+posição aponta o caractere <em>depois</em> do problema, então procure a vírgula logo antes. O conserto é
+apagar a vírgula — ou, se o arquivo é gerado por outro sistema, validar antes de usar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Converting circular structure to JSON</code></strong>
+<p>O objeto aponta para si mesmo, e o <code>stringify</code> não consegue terminar:</p>
+<pre class="term">const caneca = { nome: 'Caneca' };
+caneca.igual = caneca;
+
+try {
+  console.log(JSON.stringify(caneca));
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node circular.js
+TypeError: Converting circular structure to JSON
+    --> starting at object with constructor 'Object'
+    --- property 'igual' closes the circle</pre>
+<p>O <code>--> starting at</code> e o <code>--- property … closes the circle</code> são o mapa do problema: a
+propriedade <code>igual</code> volta para o objeto de onde saiu. O conserto é não serializar a referência
+(remover o campo antes) ou usar um replacer que troque o objeto repetido por um identificador.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>SyntaxError: "undefined" is not valid JSON</code></strong>
+<p>O texto chegou <code>undefined</code> porque a leitura falhou antes, e o programa seguiu em frente:</p>
+<pre class="term">try {
+  JSON.parse(undefined);
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node semTexto.js
+SyntaxError: "undefined" is not valid JSON</pre>
+<p>É o erro mais traiçoeiro da lista, porque a causa não está no JSON: está no valor que chegou. Acontece
+muito quando o <code>await</code> foi esquecido ou a variável não foi preenchida. Antes de dar
+<code>parse</code>, confira <code>typeof texto</code> — se não for <code>string</code>, o problema está
+antes da ponte.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o número que mudou de valor</strong>
+<p>O JSON não separa inteiro de decimal, e o JavaScript guarda número em ponto flutuante de 64 bits. Um id
+grande perde precisão na ida e volta:</p>
+<pre class="term">const pedido = JSON.parse('{"id": 9007199254740993}');
+console.log(pedido.id);
+console.log(JSON.stringify(pedido));
+
+$ node idGrande.js
+9007199254740992
+{"id":9007199254740992}</pre>
+<p>O número original terminava em 3 e voltou terminando em 2, sem erro nenhum. Se o id pode ser grande,
+guarde como <strong>texto</strong> no JSON (<code>"id": "9007199254740993"</code>) — é o que fazem as APIs
+que lidam com CPF, código de barras e id de banco.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: aspas simples no arquivo</strong>
+<p>O arquivo foi escrito à mão com o jeito do JavaScript, e não do JSON:</p>
+<pre class="term">try {
+  JSON.parse("{'nome': 'Caneca'}");
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node aspas.js
+SyntaxError: Expected property name or '}' in JSON at position 1</pre>
+<p>A posição 1 é o <code>'</code>, logo depois do <code>{</code>. O conserto é trocar todas as aspas simples
+por duplas — um editor com formatador de JSON faz isso em um comando.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As duas funções e seus argumentos</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>JSON.stringify(valor)</code></td><td>string</td><td>compacta, sem espaço</td></tr>
+<tr><td><code>JSON.stringify(valor, null, 2)</code></td><td>string</td><td>indentada com dois espaços</td></tr>
+<tr><td><code>JSON.stringify(valor, ['nome', 'preco'])</code></td><td>string</td><td>só as chaves listadas</td></tr>
+<tr><td><code>JSON.stringify(valor, fn)</code></td><td>string</td><td>a função decide campo por campo</td></tr>
+<tr><td><code>JSON.parse(texto)</code></td><td>objeto, array ou primitivo</td><td>lança <code>SyntaxError</code> se o texto não for JSON</td></tr>
+<tr><td><code>JSON.parse(texto, fn)</code></td><td>o mesmo</td><td>a função transforma cada valor na leitura</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[object Object]</code></td><td>concatenou objeto com texto</td><td><code>JSON.stringify(obj)</code></td></tr>
+<tr><td><code>Unexpected token … in JSON</code></td><td>vírgula sobrando, aspas simples ou comentário</td><td>corrigir o texto e validar antes</td></tr>
+<tr><td><code>"undefined" is not valid JSON</code></td><td>o texto chegou <code>undefined</code></td><td>conferir a leitura antes do <code>parse</code></td></tr>
+<tr><td><code>Converting circular structure</code></td><td>objeto aponta para si mesmo</td><td>remover a referência antes de serializar</td></tr>
+<tr><td>arquivo criado com zero byte</td><td>passou o objeto para <code>writeFileSync</code> sem <code>stringify</code></td><td><code>writeFileSync(p, JSON.stringify(obj))</code></td></tr>
+<tr><td>número grande mudou de valor</td><td>precisão de ponto flutuante</td><td>guardar como texto no JSON</td></tr>
+<tr><td>data virou texto</td><td><code>Date</code> não existe em JSON</td><td><code>new Date(texto)</code> na volta</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que <code>JSON.stringify({ preco: undefined })</code> devolve?</p>
+<label><input type="radio" name="q1"> <code>{"preco":null}</code></label>
+<label><input type="radio" name="q1"> <code>{"preco":undefined}</code></label>
+<label><input type="radio" name="q1"> <code>{}</code> — a chave com <code>undefined</code> desaparece</label>
+<label><input type="radio" name="q1"> Um erro de tipo</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O que o terceiro argumento de <code>JSON.stringify(obj, null, 2)</code> faz?</p>
+<label><input type="radio" name="q2"> Limita a profundidade a dois níveis</label>
+<label><input type="radio" name="q2"> Indenta com dois espaços, deixando o texto legível</label>
+<label><input type="radio" name="q2"> Escolhe as duas primeiras chaves do objeto</label>
+<label><input type="radio" name="q2"> Converte os números em texto</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que acontece com <code>new Date()</code> depois de <code>stringify</code> e <code>parse</code>?</p>
+<label><input type="radio" name="q3"> Vira texto ISO e volta como texto, não como <code>Date</code></label>
+<label><input type="radio" name="q3"> Volta como <code>Date</code>, igual ao original</label>
+<label><input type="radio" name="q3"> Desaparece do objeto</label>
+<label><input type="radio" name="q3"> Vira número (os milissegundos)</label>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Transforme o objeto em texto JSON:
+<code>const texto = JSON.<input data-answer="stringify">(produto);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Transforme o texto do arquivo em dado:
+<code>const produtos = JSON.<input data-answer="parse">(texto);</code></div>
+</div>
+
+<h2>Missão final: o JSON que veio com vírgula sobrando</h2>
+<p>O fornecedor mandou um arquivo com uma vírgula antes do <code>}</code> e o programa da Ana morreu inteiro.
+A caixa abaixo reproduz o problema: o <code>parse</code> lança e nada depois dele roda. Sua tarefa é tratar o
+erro dentro de um <code>try/catch</code> e imprimir <code>JSON inválido</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:JSON inválido">
+<p class="try-task"><strong>Missão:</strong> envolva o <code>JSON.parse</code> num <code>try/catch</code> e
+imprima <code>JSON inválido</code> quando o texto não for JSON válido, sem deixar o programa cair.</p>
+<pre class="net">
+function ler(texto) {
+  return JSON.parse(texto);
+}
+
+console.log(ler('{"nome": "Caneca",}').nome);
+</pre>
+<pre class="out">
+SyntaxError: Expected double-quoted property name in JSON at position 18
+    at ler (/home/ana/loja/app.js:4:15)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+function ler(texto) {
+  try {
+    return JSON.parse(texto);
+  } catch (e) {
+    console.log('JSON inválido');
+    return null;
+  }
+}
+
+console.log(ler('{"nome": "Caneca",}'));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>JSON é texto com regras próprias: chave e texto sempre entre aspas duplas, vírgula só entre os itens.</li>
+  <li><code>JSON.stringify</code> transforma dado em texto e <code>JSON.parse</code> faz o caminho de volta.</li>
+  <li>O terceiro argumento do <code>stringify</code> indenta: <code>JSON.stringify(obj, null, 2)</code> é o formato do arquivo da Ana.</li>
+  <li><code>undefined</code> e função somem na serialização; <code>Date</code> vira texto e não volta como data.</li>
+  <li>O ciclo real é <code>readFileSync</code>, <code>parse</code>, alterar, <code>stringify</code>, <code>writeFileSync</code>.</li>
+  <li><code>parse</code> lança <code>SyntaxError</code> com a posição do problema — e <code>try/catch</code> é o que impede o processo de cair.</li>
+  <li>Número grande e <code>Date</code> precisam de tratamento próprio: id como texto, data reconstruída com <code>new Date</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

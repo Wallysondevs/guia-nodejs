@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLI | Guia Node.js</title>
+<meta name="description" content="Referência do CLI do Node.js: node arquivo, node -e, --watch, --test, --inspect, --version, process.argv e variáveis de ambiente — com saída real do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">CLI</span> do Node: referência rápida</h1>
+<p class="intro">Consulta, não aula: cada linha traz o comando, o que ele faz, um exemplo e a <strong>saída que o
+motor do guia devolveu</strong> no projeto da Ana (<code>/home/ana/loja</code>, Node 20.11.1). As colunas são
+<em>Comando · Faz · Exemplo · Resultado · Aula</em>, e a última leva ao capítulo que explica com calma. Os
+transcritos de terminal aparecem com o <code>$</code> e a linha de comando como você digitaria.</p>
+<p>A convenção da página: <code>$</code> é o prompt do terminal da Ana, e o que vem depois é o que ela digitou.
+Rode de dentro de <code>/home/ana/loja</code>, porque caminho relativo é relativo à pasta do comando. O terminal da
+caixa entende <code>node</code>, <code>npm</code>, <code>ls</code> e <code>cat</code> — <code>export</code>,
+<code>env</code> e <code>echo $?</code> não existem ali, e a seção 3 mostra o que fazer no lugar.</p>
+
+<h2>1. Rodar um programa</h2>
+<p>A forma mais comum é uma palavra e um nome de arquivo. Sem arquivo, o Node abre o REPL — o modo interativo em
+que cada linha é executada quando você aperta Enter.</p>
+<pre class="term">$ node app.js
+Loja da Ana</pre>
+<pre class="term">$ node   « sem arquivo, o Node abre o REPL
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt;   « o prompt espera a sua linha</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>As cinco formas de dar código ao Node</caption>
+<thead>
+<tr><th>Comando</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node arquivo.js</code></td><td>executa o arquivo e sai</td><td><code>node app.js</code></td><td><code>Loja da Ana</code></td><td><a href="primeiro-script.html">O primeiro script</a></td></tr>
+<tr><td><code>node</code></td><td>abre o REPL, linha por linha</td><td><code>node</code></td><td><code>Welcome to Node.js 20.11.1.</code></td><td><a href="repl.html">O REPL</a></td></tr>
+<tr><td><code>node -e "código"</code></td><td>executa o texto entre aspas</td><td><code>node -e "console.log(2 + 3)"</code></td><td><code>5</code></td><td><a href="terminal.html">O terminal</a></td></tr>
+<tr><td><code>node --input-type=module -e "…"</code></td><td>idem, tratando o texto como módulo ES</td><td><code>node --input-type=module -e "const t = `ok`; console.log(t)"</code></td><td><code>ok</code></td><td><a href="esm.html">Módulos ES</a></td></tr>
+<tr><td><code>node --version</code></td><td>mostra a versão instalada</td><td><code>node --version</code></td><td><code>v20.11.1</code></td><td><a href="instalar-node.html">Instalar o Node</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Duas armadilhas de quem começa. A primeira: <code>node -e</code> precisa das aspas em volta do código, e as
+aspas de dentro precisam ser diferentes — com aspas duplas por fora, use simples por dentro. A segunda: dentro do
+REPL, o resultado de <code>2 + 3</code> aparece sozinho, mas dentro de um arquivo só aparece se você chamar
+<code>console.log</code>.</p>
+<pre class="term">$ node -e "console.log(2 + 3)"
+5</pre>
+
+<h2>2. Flags de trabalho</h2>
+<p>As flags mudam o comportamento do processo, não o código. As três que mais aparecem no dia a dia são
+<code>--watch</code>, <code>--test</code> e <code>--inspect</code>; as outras duas da tabela são ajustes que se
+usam quando o problema é memória ou aviso.</p>
+<pre class="term">$ node --watch app.js
+Loja da Ana
+Completed running 'app.js'. Waiting for file changes before restarting...   « o processo fica vivo, esperando o arquivo mudar</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Flags do dia a dia</caption>
+<thead>
+<tr><th>Flag</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--watch</code></td><td>roda e reinicia quando um arquivo muda</td><td><code>node --watch app.js</code></td><td><code>Completed running 'app.js'. Waiting for file changes before restarting...</code></td><td><a href="scripts.html">Scripts</a></td></tr>
+<tr><td><code>--test</code></td><td>roda os testes no padrão de nome</td><td><code>node --test</code></td><td><code>Could not find any test files matching pattern: **/*.test.{js,mjs,cjs}</code></td><td><a href="testes.html">Testes</a></td></tr>
+<tr><td><code>--inspect</code></td><td>abre a porta do depurador</td><td><code>node --inspect app.js</code></td><td><code>Loja da Ana</code> (o anúncio do depurador aparece no Node do terminal)</td><td><a href="depurar.html">Depurar</a></td></tr>
+<tr><td><code>--max-old-space-size=MB</code></td><td>muda o teto de memória do processo</td><td><code>node --max-old-space-size=128 app.js</code></td><td><code>Loja da Ana</code> (aceita; o efeito só aparece sob pressão)</td><td><a href="memoria.html">Memória</a></td></tr>
+<tr><td><code>--trace-warnings</code></td><td>mostra a origem de cada aviso</td><td><code>node --trace-warnings app.js</code></td><td><code>Loja da Ana</code> (só muda a saída quando há aviso)</td><td><a href="console-e-log.html">console e log</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>--test</code> procura arquivos que terminam em <code>.test.js</code> (ou <code>.test.mjs</code>,
+<code>.test.cjs</code>) e roda cada um num processo separado. Quando não acha nenhum, sai com a mensagem do
+exemplo — não é erro, é a busca vazia. E há uma ressalva da caixa: o módulo <code>node:test</code> não existe
+aqui, então um arquivo de teste que faz <code>require('node:test')</code> falha com
+<code>MODULE_NOT_FOUND</code>; a saída acima é só a procura por arquivos.</p>
+<pre class="term">$ node --test
+Could not find any test files matching pattern: **/*.test.{js,mjs,cjs}</pre>
+<pre class="term">$ node --inspect app.js
+Loja da Ana</pre>
+<p>As flags também podem vir antes do arquivo, na ordem que você quiser, e o Node ignora as que não mudam nada no
+seu caso. O que ele <em>não</em> faz é adivinhar: <code>--wacth</code> com letra trocada vira erro de opção
+desconhecida, e o programa não roda.</p>
+
+<h2>3. Variáveis de ambiente</h2>
+<p>Variável de ambiente é configuração que vem de fora do código: o ambiente em que o programa roda, a porta, o
+caminho das coisas. No Node, todas ficam em <code>process.env</code> e chegam como texto — até a porta, que você
+converte com <code>Number</code>.</p>
+<pre class="term">console.log('NODE_ENV:', process.env.NODE_ENV);
+console.log('PORT:', process.env.PORT);
+console.log('HOME:', process.env.HOME);
+console.log('PATH é texto?', typeof process.env.PATH === 'string');
+console.log('cwd:', process.cwd());
+
+$ node ambiente.js
+NODE_ENV: development
+PORT: undefined
+HOME: /home/ana
+PATH é texto? true
+cwd: /home/ana/loja</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que <code>process.env</code> tem na caixa</caption>
+<thead>
+<tr><th>Nome</th><th>Para que serve</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>NODE_ENV</code></td><td>ambiente da aplicação</td><td><code>process.env.NODE_ENV</code></td><td><code>development</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>PORT</code></td><td>porta que o servidor deve usar</td><td><code>process.env.PORT</code></td><td><code>undefined</code> (ninguém definiu)</td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>HOME</code></td><td>pasta pessoal do usuário</td><td><code>process.env.HOME</code></td><td><code>/home/ana</code></td><td><a href="os-info.html">Informações do sistema</a></td></tr>
+<tr><td><code>PATH</code></td><td>onde o sistema procura programas</td><td><code>typeof process.env.PATH</code></td><td><code>string</code></td><td><a href="os-info.html">Informações do sistema</a></td></tr>
+<tr><td><code>process.cwd()</code></td><td>a pasta onde o comando foi digitado</td><td><code>process.cwd()</code></td><td><code>/home/ana/loja</code></td><td><a href="caminhos.html">Caminhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A leitura defensiva tem um idioma só: valor padrão com <code>??</code> e conversão quando o dado é número. Sem
+isso, <code>undefined</code> entra na conta e o servidor tenta escutar na porta <code>NaN</code>.</p>
+<pre class="term">const porta = Number(process.env.PORT ?? 3000);
+const ambiente = process.env.NODE_ENV ?? 'development';
+
+console.log('ambiente:', ambiente);
+console.log('porta:', porta);
+console.log('porta é número?', typeof porta === 'number');
+
+$ node config.js
+ambiente: development
+porta: 3000
+porta é número? true</pre>
+<p>Quem <em>define</em> a variável é o shell, não o Node. No terminal de verdade, a linha é
+<code>NODE_ENV=production node app.js</code> — o valor vale só para aquele comando. Na caixa do guia não há shell
+para isso, e é por isso que o bloco abaixo é útil: ele mostra as duas coisas que a caixa responde quando você
+tenta.</p>
+<pre class="term">$ export PORT=3000
+export: command not found</pre>
+
+<h2>4. Argumentos: o que vem depois do arquivo</h2>
+<p>Tudo o que você escreve depois do nome do arquivo chega em <code>process.argv</code>, um array de textos. As
+duas primeiras posições não são suas: <code>argv[0]</code> é o caminho do executável do Node e
+<code>argv[1]</code> é o caminho do arquivo que está rodando.</p>
+<pre class="term">$ node -e "console.log(process.argv)"
+[ '/usr/bin/node', '/home/ana/loja/app.js' ]</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>As posições de <code>process.argv</code></caption>
+<thead>
+<tr><th>Posição</th><th>O que tem</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>argv[0]</code></td><td>o executável</td><td><code>process.argv[0]</code></td><td><code>/usr/bin/node</code></td><td><a href="process-argv.html">Argumentos</a></td></tr>
+<tr><td><code>argv[1]</code></td><td>o arquivo em execução</td><td><code>process.argv[1]</code></td><td><code>/home/ana/loja/app.js</code></td><td><a href="process-argv.html">Argumentos</a></td></tr>
+<tr><td><code>argv[2]</code> em diante</td><td>o que você digitou depois do arquivo</td><td><code>node app.js --port 3000</code></td><td><code>--port</code>, <code>3000</code></td><td><a href="process-argv.html">Argumentos</a></td></tr>
+<tr><td><code>argv.length</code></td><td>quantos argumentos vieram, contando os dois primeiros</td><td><code>process.argv.length</code></td><td><code>2</code> sem argumento extra</td><td><a href="process-argv.html">Argumentos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Argumento é texto: <code>node app.js 3000</code> entrega <code>'3000'</code>, e a conversão é sua. Quando o
+programa tem muitas opções, vale ler com calma a aula de <a href="process-argv.html">Argumentos</a>, que mostra o
+laço de leitura sem depender de pacote.</p>
+
+<h2>5. A caixa e o terminal de verdade</h2>
+<p>O terminal da caixa do guia entende <code>node</code>, <code>npm</code>, <code>ls</code> e <code>cat</code> — e
+nada além. Quem copia um comando de outro tutorial e cola aqui esbarra nas diferenças da tabela; nenhuma delas
+muda o que você aprende, mas todas mudam o que aparece na tela.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Diferenças entre os dois terminais</caption>
+<thead>
+<tr><th>Item</th><th>No terminal de verdade</th><th>Na caixa</th><th>No lugar, use</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>export VAR=valor</code></td><td>define variável para a sessão</td><td><code>export: command not found</code></td><td>definir no seu terminal; aqui o valor é fixo</td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>echo $?</code></td><td>mostra o código de saída do último comando</td><td>imprime <code>$?</code> literalmente</td><td>ler <code>process.exitCode</code> dentro do código</td><td><a href="exit-codes.html">Código de saída</a></td></tr>
+<tr><td><code>ls -la</code></td><td>lista com detalhes e ocultos</td><td><code>ls: cannot access '-la'</code></td><td><code>ls</code>, sem flag</td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>node --inspect</code></td><td>anuncia a porta do depurador</td><td>roda o arquivo e mais nada</td><td>depurar no Node do seu terminal</td><td><a href="depurar.html">Depurar</a></td></tr>
+<tr><td><code>require('node:test')</code></td><td>roda os testes</td><td><code>Cannot find module 'node:test'</code></td><td>a saída de <code>--test</code> é a procura por arquivos</td><td><a href="testes.html">Testes</a></td></tr>
+<tr><td><code>NODE_ENV</code></td><td>vem do shell, quando definido</td><td>vale <code>development</code> fixo</td><td><code>process.env.NODE_ENV ?? 'development'</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Nada disso é defeito da caixa: é o recorte, para que o programa rode dentro do navegador sem depender da sua
+máquina. A regra que fica: comando que funciona aqui funciona no terminal de verdade, e o contrário nem sempre —
+quando a diferença importar, a tabela diz o que fazer.</p>
+
+<h2>6. Exemplo executável: o comando que abre o dia</h2>
+<p>Juntando as peças: conferir a versão antes de reclamar de um comportamento estranho e, depois, trabalhar com o
+processo se reiniciando a cada mudança de arquivo. É o par de comandos que a Ana usa quando senta para programar.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:v20.11.1;;texto:Waiting for file changes">
+<p class="try-task"><strong>Missão:</strong> a caixa abaixo só confere a versão. Acrescente a linha que roda
+<code>app.js</code> em modo de observação, de forma que a saída tenha <code>v20.11.1</code> e também
+<code>Waiting for file changes</code>.</p>
+<pre class="net">
+node --version
+</pre>
+<pre class="out">
+$ node --version
+v20.11.1
+</pre>
+<pre class="solucao">
+node --version
+node --watch app.js
+</pre>
+</div>
+<p>O <code>--watch</code> não "salva e roda" por mágica: ele mantém um processo vivo olhando os arquivos e
+reinicia quando um deles muda. Em troca, duas coisas deixam de funcionar como antes — o processo não termina
+sozinho, e um erro de sintaxe passa a ser só mais um reinício. Por isso a saída termina com
+<code>Waiting for file changes</code>: o comando está esperando você.</p>
+
+<h2>Sintoma → causa provável</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quando o comando não faz o que você esperava</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th><th>Onde ver</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code></td><td>caminho errado, ou pacote não instalado</td><td>conferir o nome do arquivo; <code>npm install x</code></td><td>a mensagem e a Require stack</td><td><a href="ref-erros.html">Erros</a></td></tr>
+<tr><td><code>command not found</code></td><td>o terminal da caixa não tem shell completo</td><td>usar <code>node -e</code>, <code>npm</code>, <code>ls</code> ou <code>cat</code></td><td>a própria linha da saída</td><td><a href="terminal.html">O terminal</a></td></tr>
+<tr><td><code>Could not find any test files…</code></td><td>não existe arquivo <code>*.test.js</code></td><td>criar o teste com o nome do padrão</td><td>o padrão na mensagem</td><td><a href="testes.html">Testes</a></td></tr>
+<tr><td>a porta saiu como <code>NaN</code></td><td><code>process.env.PORT</code> é texto, ou <code>undefined</code></td><td><code>Number(process.env.PORT ?? 3000)</code></td><td><code>typeof</code> do valor</td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td>o programa não para</td><td>rodou com <code>--watch</code>, ou sobrou <code>setInterval</code></td><td><code>Ctrl+C</code>, ou <code>clearInterval</code></td><td>o prompt não voltou</td><td><a href="timers.html">Timers</a></td></tr>
+<tr><td>opção desconhecida</td><td>flag com letra trocada</td><td>conferir a grafia: <code>--watch</code>, <code>--test</code></td><td>a mensagem de uso</td><td><a href="terminal.html">O terminal</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>node arquivo.js</code> roda um arquivo; <code>node</code> sem argumento abre o REPL; <code>node -e "código"</code> roda um texto.</li>
+  <li><code>node --version</code> responde a versão: na caixa do guia, <code>v20.11.1</code>.</li>
+  <li><code>--watch</code> reinicia a cada mudança, <code>--test</code> roda os testes do padrão <code>*.test.js</code> e <code>--inspect</code> abre o depurador.</li>
+  <li>As variáveis de ambiente ficam em <code>process.env</code>, sempre como texto: converta com <code>Number</code> e dê valor padrão com <code>??</code>.</li>
+  <li>Quem define a variável é o shell (<code>NODE_ENV=production node app.js</code>), não o Node; a caixa não tem shell para isso.</li>
+  <li><code>process.argv[0]</code> é o Node, <code>argv[1]</code> é o arquivo e <code>argv[2]</code> em diante são os seus argumentos.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

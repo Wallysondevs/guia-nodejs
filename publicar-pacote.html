@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Publicar pacote | Guia Node.js</title>
+<meta name="description" content="Como publicar um pacote no npm: nome válido, o que entra no tarball, npm login, npm publish, versão nova a cada envio e o E404 de quem tenta instalar antes da hora.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Publicar</span> um pacote</h1>
+<p class="intro">A Ana escreveu um formatador de preço de oito linhas e a turma do curso pediu: "põe no npm que
+a gente instala". Publicar é isso — pegar uma pasta com código, um <code>package.json</code> e um README, e
+entregar num registro público de onde qualquer pessoa baixa. Parece um comando só, mas tem três decisões antes
+(nome, conteúdo, versão) e uma regra dura depois: <strong>uma versão publicada não volta atrás</strong>. Nesta
+aula você vê o caminho completo, com o que dá para rodar aqui e o que só dá para ver em transcrição.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que exatamente é publicado quando você publica um pacote.</li>
+  <li>As regras de nome — minúsculo, sem espaço, sem começar com ponto.</li>
+  <li>Como o campo <code>files</code> decide o que entra no pacote.</li>
+  <li>Por que versão publicada não se reaproveita e quando subir 1.0.1.</li>
+  <li>O que <code>npm login</code> guarda e por quanto tempo.</li>
+  <li>O que <code>npm publish</code> imprime e o que conferir antes.</li>
+  <li>Por que quem instala cedo demais leva um <code>E404</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: a receita vira produto de prateleira</h2>
+<p>Até agora o código da Ana morava na pasta dela. Quem quisesse usar o formatador copiava o arquivo — e ficava
+com uma cópia que nunca recebia conserto. Publicar muda a natureza da coisa: o código ganha <em>nome</em>,
+<em>versão</em> e <em>endereço</em>, e passa a ser instalado como qualquer outra dependência do projeto.</p>
+<p>O endereço é um registro (o <code>registry</code>), uma biblioteca gigante de pacotes. O nome é a etiqueta
+que o mundo usa para pedir aquele pacote. A versão é a edição — primeira, segunda, com correção. E o pacote em
+si é um arquivo <code>.tar.gz</code> montado na hora: o npm pega a sua pasta, escolhe os arquivos, comprime e
+sobe.</p>
+<p>A consequência prática é que publicar é <strong>assinar embaixo</strong>. O nome fica seu; a versão fica
+gravada; quem já instalou pode ter baixado aquilo. É por isso que o caminho tem mais conferência do que
+comando.</p>
+
+<h2>1. O pacote começa no <code>package.json</code></h2>
+<p>Três campos fazem o trabalho de apresentação: <code>name</code>, <code>version</code> e <code>main</code> —
+o último diz qual arquivo o Node carrega quando alguém faz <code>require('formatador-de-preco')</code>.
+<code>files</code> e <code>license</code> completam a etiqueta:</p>
+<pre class="term">$ cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0",
+  "description": "Formata números como preço em reais",
+  "main": "index.js",
+  "files": ["index.js", "README.md"],
+  "license": "MIT"
+}
+FIM</pre>
+<p>Repare no que <em>não</em> tem: nada de <code>dependencies</code> (o pacote não usa nenhum outro), nada de
+caminho absoluto, nada de dado da máquina da Ana. Um pacote publicado é lido por gente que nunca viu seu
+computador — tudo que estiver ali vira público.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>"name"</code></dt>
+  <dd>A etiqueta mundial do pacote. É o que a pessoa digita em <code>npm install</code> e o que aparece no
+  <code>require</code>. Precisa ser único no registro inteiro.</dd>
+  <dt data-n="2"><code>"version"</code></dt>
+  <dd>A edição, em <code>major.minor.patch</code>. Começa em <code>1.0.0</code> quando o pacote já está estável;
+  antes disso, <code>0.1.0</code> deixa claro que a API ainda muda.</dd>
+  <dt data-n="3"><code>"main"</code></dt>
+  <dd>O arquivo de entrada. Sem ele, o Node procura <code>index.js</code> na raiz do pacote — que é exatamente o
+  que o exemplo usa.</dd>
+  <dt data-n="4"><code>"files"</code></dt>
+  <dd>A lista do que entra no tarball. O que não está aqui fica de fora, mesmo que exista na pasta. Sem
+  <code>files</code>, o npm manda quase tudo — inclusive rascunho.</dd>
+</dl>
+
+<h2>2. O nome não é livre</h2>
+<p>Antes de qualquer comando, o nome passa por um filtro. As regras são poucas e o npm reclama delas uma por
+uma: minúsculas, sem espaço, só letras sem acento, números, ponto, hífen e underline; não pode começar com ponto
+nem underline; e alguns nomes são reservados. Um programa de conferência mostra o diagnóstico:</p>
+<pre class="term">$ cat &gt; nome.js &lt;&lt;'FIM'
+function problemas(nome) {
+  const lista = [];
+  if (nome !== nome.toLowerCase()) lista.push('tem letra maiúscula');
+  if (/\s/.test(nome)) lista.push('tem espaço');
+  if (!/^[a-z0-9._-]+$/.test(nome)) lista.push('tem caractere fora de a-z, 0-9, ponto, hífen e underline');
+  if (/^[._]/.test(nome)) lista.push('começa com ponto ou underline');
+  return lista;
+}
+const nomes = ['formatador-de-preco', 'Formatador de Preço', '.formatador', 'loja.formatador'];
+for (const nome of nomes) {
+  const p = problemas(nome);
+  console.log(nome + ' → ' + (p.length ? p.join('; ') : 'ok'));
+}
+FIM
+$ node nome.js
+formatador-de-preco → ok
+Formatador de Preço → tem letra maiúscula; tem espaço; tem caractere fora de a-z, 0-9, ponto, hífen e underline
+.formatador → começa com ponto ou underline
+loja.formatador → ok</pre>
+<p>Dois detalhes que a lista não mostra. O primeiro: <code>node_modules</code> e <code>favicon.ico</code> são
+nomes reservados — existem no sistema de arquivos e no registro, e ninguém pode tomá-los. O segundo: o ponto é
+permitido no meio, como em <code>loja.formatador</code>, mas nomes com ponto são aceitos por compatibilidade;
+para pacote novo, hífen é o separador que o registro recomenda.</p>
+<p>Existe ainda o <strong>escopo</strong>: <code>@ana/formatador-de-preco</code>. O prefixo com arroba é o nome
+de um usuário ou de uma organização, e garante que o pacote more num espaço só seu — útil quando o nome bonito
+já foi tomado.</p>
+
+<h2>3. O que vai dentro do pacote</h2>
+<p>O npm não publica a pasta: publica os arquivos que interessam. Com <code>files</code>, a regra é positiva —
+entra o que está na lista, mais <code>package.json</code> e <code>README.md</code>, que o npm sempre inclui. O
+resto fica fora. Dá para conferir a lista lendo o próprio <code>package.json</code>:</p>
+<pre class="term">$ cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0",
+  "files": ["index.js", "README.md"]
+}
+FIM
+$ cat &gt; index.js &lt;&lt;'FIM'
+function reais(valor) {
+  return 'R$ ' + valor.toFixed(2).replace('.', ',');
+}
+module.exports = reais;
+FIM
+$ cat &gt; README.md &lt;&lt;'FIM'
+# formatador-de-preco
+
+Formata números como preço em reais.
+FIM
+$ cat &gt; notas.txt &lt;&lt;'FIM'
+rascunho que não deve ir
+FIM
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const lista = pkg.files || [];
+for (const arquivo of fs.readdirSync('.')) {
+  if (arquivo === 'package.json' || lista.includes(arquivo)) {
+    console.log('no pacote: ' + arquivo);
+  }
+}
+FIM
+$ node conferir.js
+no pacote: README.md
+no pacote: index.js
+no pacote: package.json</pre>
+<p>O README merece cuidado especial: é a única coisa que muita gente vai ler. Um parágrafo dizendo o que o
+pacote faz, um exemplo de uso com <code>require</code> e a informação de licença já resolvem. O
+<code>license</code> também importa: sem ele, quem usa o pacote fica sem saber o que pode fazer com o código.</p>
+
+<h2>4. Versão publicada é para sempre</h2>
+<p>O registro trata versão como número de série: <code>1.0.0</code> existe uma vez, e acabou. Se você publicou
+com um erro de digitação no README, o conserto é <strong>outra versão</strong> — <code>1.0.1</code> —, nunca a
+mesma. Também não dá para "substituir": o máximo que o registro permite é apagar por inteiro, dentro de um prazo
+curto, e mesmo assim o nome da versão não volta.</p>
+<p>A escolha do número segue o semver: conserto que não muda a API é <em>patch</em> (<code>1.0.1</code>);
+funcionalidade nova sem quebrar nada é <em>minor</em> (<code>1.1.0</code>); mudança que quebra quem já usa é
+<em>major</em> (<code>2.0.0</code>). Quem instalou com <code>^1.0.0</code> recebe o 1.0.1 e o 1.1.0 sozinho — e é
+por isso que publicar <em>major</em> sem avisar é um evento, não um detalhe.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:formatador-de-preco@1.0.0">
+<p class="try-task"><strong>Missão:</strong> o programa imprime só o nome do pacote. Faça a saída virar
+<code>formatador-de-preco@1.0.0</code>, com a versão lida do <code>package.json</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0"
+}
+FIM
+cat &gt; versao.js &lt;&lt;'FIM'
+const pkg = require('./package.json');
+console.log(pkg.name);
+FIM
+node versao.js
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; versao.js &lt;&lt;'FIM'
+$ node versao.js
+formatador-de-preco
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0"
+}
+FIM
+cat &gt; versao.js &lt;&lt;'FIM'
+const pkg = require('./package.json');
+console.log(pkg.name + '@' + pkg.version);
+FIM
+node versao.js
+</pre>
+</div>
+
+<h2>5. Entrar na conta</h2>
+<p>Publicar exige identidade: o registro precisa saber quem é o dono do nome. O comando é <code>npm login</code>
+(ou <code>npm adduser</code>, na primeira vez), e ele abre um diálogo:</p>
+<pre class="term">// transcrição do diálogo clássico do npm login — esta caixa não tem registro de verdade
+$ npm login
+npm notice Log in on https://registry.npmjs.org/
+Username: ana
+Password:
+Email: (this IS public) ana@loja.test
+Logged in on https://registry.npmjs.org/.</pre>
+<p>Três coisas nesse diálogo. O <code>Password:</code> não mostra nada enquanto você digita — nem asteriscos; é
+assim mesmo, o terminal não devolve o que foi digitado. O e-mail é público (o próprio npm avisa). E, nas versões
+recentes, o npm costuma trocar esse diálogo por um login pelo navegador: ele imprime um endereço, você abre,
+confirma, e o terminal segue sozinho.</p>
+<p>O que fica guardado é um <strong>token</strong>, num arquivo de configuração do usuário — não a sua senha. É
+por isso que, numa máquina compartilhada, sair da conta faz diferença: <code>npm logout</code> apaga o token.
+Token vazado é senha vazada: dá para publicar em seu nome com ele.</p>
+
+<h2>6. Publicar, e o que o npm conta</h2>
+<p>Primeiro a má notícia, para não haver surpresa: <strong>esta caixa não publica</strong>. O npm simulado daqui
+conhece poucos comandos e responde o que sabe:</p>
+<pre class="term">$ npm publish
+npm error Unknown command: "publish"</pre>
+<p>No npm de verdade o comando é o mesmo. Antes de enviar, vale rodar com <code>--dry-run</code>, que monta o
+pacote e mostra o conteúdo sem subir nada. A saída abaixo é uma transcrição real de um npm 10:</p>
+<pre class="term">// transcrição real de `npm publish --dry-run` num npm 10
+$ npm publish --dry-run
+npm notice
+npm notice 📦  formatador-de-preco@1.0.0
+npm notice Tarball Contents
+npm notice 60B README.md
+npm notice 103B index.js
+npm notice 194B package.json
+npm notice Tarball Details
+npm notice name: formatador-de-preco
+npm notice version: 1.0.0
+npm notice filename: formatador-de-preco-1.0.0.tgz
+npm notice package size: 369 B
+npm notice unpacked size: 357 B
+npm notice shasum: 7ac4c6d82358bdef415d5cc697b599b17b19d13c
+npm notice integrity: sha512-7w7qpVVSYV2v8[...]OJnMCvPdVvflw==
+npm notice total files: 3
+npm notice
+npm warn This command requires you to be logged in to https://registry.npmjs.org/ (dry-run)
+npm notice Publishing to https://registry.npmjs.org/ with tag latest and default access (dry-run)
++ formatador-de-preco@1.0.0</pre>
+<p>Essa saída é um raio X e vale ler linha por linha: <code>Tarball Contents</code> lista exatamente os três
+arquivos que vão; <code>total files: 3</code> confirma; <code>shasum</code> e <code>integrity</code> são as
+impressões digitais do pacote, que o registro guarda para conferir depois; e a última linha,
+<code>+ formatador-de-preco@1.0.0</code>, é o "publicado" que você vai ver sem o <code>--dry-run</code>.</p>
+<p>Sem <code>--dry-run</code>, o npm pede a senha ou o código de dois fatores, envia, e responde com o mesmo
+relatório mais a linha de confirmação. As falhas comuns aparecem como <code>E403</code>: nome já é de outra
+pessoa, ou aquela versão já foi publicada.</p>
+
+<h2>7. Do outro lado: quem instala</h2>
+<p>Assim que o pacote está no registro, <code>npm install formatador-de-preco</code> funciona em qualquer máquina.
+Enquanto não está, o registro responde que não conhece o nome — e é esse o erro que esta caixa consegue mostrar,
+porque o registro simulado daqui só tem dois pacotes:</p>
+<pre class="term">$ npm install formatador-de-preco
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/formatador-de-preco - Not found
+npm error 404
+npm error 404  'formatador-de-preco@*' is not in this registry.</pre>
+<p>Guarde a forma da mensagem. <code>E404</code> ao instalar quer dizer "esse nome não existe neste registro" —
+ou porque ninguém publicou ainda, ou porque o nome está escrito diferente (um hífen a menos, uma letra trocada).
+Não é problema de rede nem de senha: é o registro dizendo que não achou.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:node_modules → é nome reservado">
+<p class="try-task"><strong>Missão:</strong> o conferidor de nomes esqueceu os nomes reservados e está aprovando
+<code>node_modules</code>. Acrescente a verificação e rode de novo até a saída mostrar
+<code>node_modules → é nome reservado</code>.</p>
+<pre class="net">
+cat &gt; nome.js &lt;&lt;'FIM'
+function problemas(nome) {
+  const lista = [];
+  if (nome !== nome.toLowerCase()) lista.push('tem letra maiúscula');
+  if (/\s/.test(nome)) lista.push('tem espaço');
+  if (!/^[a-z0-9._-]+$/.test(nome)) lista.push('tem caractere fora de a-z, 0-9, ponto, hífen e underline');
+  if (/^[._]/.test(nome)) lista.push('começa com ponto ou underline');
+  return lista;
+}
+for (const nome of ['Formatador de Preço', 'node_modules']) {
+  const p = problemas(nome);
+  console.log(nome + ' → ' + (p.length ? p.join('; ') : 'ok'));
+}
+FIM
+node nome.js
+</pre>
+<pre class="out">
+$ cat &gt; nome.js &lt;&lt;'FIM'
+$ node nome.js
+Formatador de Preço → tem letra maiúscula; tem espaço; tem caractere fora de a-z, 0-9, ponto, hífen e underline
+node_modules → ok
+</pre>
+<pre class="solucao">
+cat &gt; nome.js &lt;&lt;'FIM'
+function problemas(nome) {
+  const lista = [];
+  if (nome !== nome.toLowerCase()) lista.push('tem letra maiúscula');
+  if (/\s/.test(nome)) lista.push('tem espaço');
+  if (!/^[a-z0-9._-]+$/.test(nome)) lista.push('tem caractere fora de a-z, 0-9, ponto, hífen e underline');
+  if (/^[._]/.test(nome)) lista.push('começa com ponto ou underline');
+  if (nome === 'node_modules') lista.push('é nome reservado');
+  return lista;
+}
+for (const nome of ['Formatador de Preço', 'node_modules']) {
+  const p = problemas(nome);
+  console.log(nome + ' → ' + (p.length ? p.join('; ') : 'ok'));
+}
+FIM
+node nome.js
+</pre>
+</div>
+
+<h2>Formas diferentes de distribuir código</h2>
+<p>O registro público não é o único caminho. A escolha depende de quem vai usar e de quanto você quer abrir:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro formas de entregar um pacote</caption>
+<thead>
+<tr><th>Forma</th><th>Como o outro instala</th><th>Quando faz sentido</th></tr>
+</thead>
+<tbody>
+<tr><td>registro público</td><td><code>npm install nome</code></td><td>pacote genérico, para qualquer pessoa</td></tr>
+<tr><td>registro privado</td><td><code>npm install @ana/nome</code></td><td>código da empresa, acesso controlado</td></tr>
+<tr><td>tarball</td><td><code>npm install ./nome-1.0.0.tgz</code></td><td>entrega pontual, sem publicar</td></tr>
+<tr><td>repositório git</td><td><code>npm install usuario/repo</code></td><td>testar antes de lançar versão</td></tr>
+</tbody>
+</table>
+</div>
+<p>As três últimas são as que salvam o dia quando o pacote ainda não está pronto: dá para trabalhar com a
+dependência antes de decidir o nome definitivo. A primeira é a única que aparece na busca do registro — e é a
+razão de o nome ser a decisão mais importante da lista.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o nome já tem dono</strong>
+<p>A Ana tentou publicar <code>formatador</code> e levou <code>E403</code>: o nome existe e é de outra conta.
+Não é bug nem falta de permissão — é o registro protegendo o primeiro que chegou. O conserto é escolher outro
+nome ou usar escopo: <code>@ana/formatador</code> fica livre porque o espaço <code>@ana</code> é dela.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: publicou sem subir a versão</strong>
+<p>Consertou o README, rodou <code>npm publish</code> de novo e recebeu <code>E403</code> dizendo que aquela
+versão já foi publicada. O registro não deixa sobrescrever. O conserto é editar <code>version</code> para
+<code>1.0.1</code> e publicar de novo — o número é o que separa a versão velha da nova.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o pacote foi com rascunho dentro</strong>
+<p>Sem <code>files</code>, o npm manda quase tudo que está na pasta: <code>notas.txt</code>, pasta de teste,
+arquivo de configuração local. O pacote fica maior e, pior, expõe o que não devia. O conserto é a lista
+<code>files</code> — e o <code>--dry-run</code> antes de publicar, que mostra o conteúdo exato.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: nome inválido na hora do publish</strong>
+<p><code>Formatador de Preço</code> é bonito para ler e impossível de publicar: maiúscula, espaço e acento. O
+registro recusa antes de qualquer envio. O conserto é o nome que passou no conferidor:
+<code>formatador-de-preco</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o E404 de quem instalou cedo demais</strong>
+<p>A turma tentou <code>npm install formatador-de-preco</code> antes de a Ana publicar. Todos receberam o
+<code>E404</code> do passo 7. Não havia nada errado com o comando: o pacote simplesmente não estava no registro
+ainda. Nome publicado é o que transforma esse erro em instalação.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos que importam para publicar</caption>
+<thead>
+<tr><th>Campo</th><th>Para que serve</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>name</code></td><td>etiqueta mundial</td><td>o npm recusa publicar</td></tr>
+<tr><td><code>version</code></td><td>edição, uma por envio</td><td>o npm recusa publicar</td></tr>
+<tr><td><code>main</code></td><td>arquivo de entrada do <code>require</code></td><td>o Node procura <code>index.js</code></td></tr>
+<tr><td><code>files</code></td><td>o que entra no tarball</td><td>quase tudo entra</td></tr>
+<tr><td><code>license</code></td><td>o que podem fazer com o código</td><td>fica sem licença declarada</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>E404</code> ao instalar</td><td>nome não publicado ou escrito errado</td><td>conferir o nome; publicar</td></tr>
+<tr><td><code>E403</code>: nome já existe</td><td>outra pessoa é dona do nome</td><td>outro nome ou escopo <code>@ana/</code></td></tr>
+<tr><td><code>E403</code>: versão já publicada</td><td>faltou subir <code>version</code></td><td>publicar 1.0.1</td></tr>
+<tr><td>nome recusado</td><td>maiúscula, espaço, acento ou ponto no começo</td><td>minúsculo, sem acento, com hífen</td></tr>
+<tr><td>arquivo estranho dentro do pacote</td><td>faltou <code>files</code></td><td>listar o que entra e usar <code>--dry-run</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Comandos do caminho</caption>
+<thead>
+<tr><th>Comando</th><th>Faz o quê</th><th>Roda nesta caixa?</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm login</code></td><td>guarda o token da conta</td><td>não</td></tr>
+<tr><td><code>npm publish --dry-run</code></td><td>monta e mostra o pacote, sem enviar</td><td>não</td></tr>
+<tr><td><code>npm publish</code></td><td>envia o pacote ao registro</td><td>não</td></tr>
+<tr><td><code>npm install nome</code></td><td>traz o pacote para o projeto</td><td>sim, se o nome existir</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual campo diz qual arquivo o <code>require</code> carrega?
+<code>"<input data-answer="main">": "index.js"</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual versão vem depois de <code>1.0.0</code> para um conserto de README?
+<code>"version": "<input data-answer="1.0.1">"</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual desses nomes o npm aceita publicar?</p>
+<label><input type="radio" name="q1"> <code>Formatador de Preço</code></label>
+<label><input type="radio" name="q1"> <code>formatador-de-preco</code></label>
+<label><input type="radio" name="q1"> <code>.formatador</code></label>
+<label><input type="radio" name="q1"> <code>formatador_preço</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Você publicou 1.0.0 e achou um erro de digitação no README. O que fazer?</p>
+<label><input type="radio" name="q2"> Rodar <code>npm publish</code> de novo, que sobrescreve</label>
+<label><input type="radio" name="q2"> Apagar o README do pacote</label>
+<label><input type="radio" name="q2"> Corrigir o README, subir para 1.0.1 e publicar</label>
+<label><input type="radio" name="q2"> Nada: README não vai no pacote</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. O que <code>E404</code> ao instalar costuma significar?</p>
+<label><input type="radio" name="q3"> Senha errada no <code>npm login</code></label>
+<label><input type="radio" name="q3"> Versão incompatível com o Node</label>
+<label><input type="radio" name="q3"> Falta de permissão na pasta do projeto</label>
+<label><input type="radio" name="q3"> O nome não existe no registro (ou está escrito diferente)</label>
+</div>
+
+<h2>Missão final: o pacote disfarçado</h2>
+<p>A Ana quer publicar <code>formatador-de-preco</code>, mas o <code>package.json</code> dela está com a lista
+<code>files</code> incompleta: o README ficou de fora e um rascunho entrou. Sua tarefa: acertar a lista e rodar
+o conferidor até aparecerem <code>README.md</code>, <code>index.js</code> e <code>package.json</code>, sem
+nenhum <code>no pacote: notas.txt</code>.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:no pacote: README.md;;nao:no pacote: notas.txt">
+<p class="try-task"><strong>Missão:</strong> corrija o campo <code>files</code> para <code>["index.js",
+"README.md"]</code> e rode o conferidor. A saída precisa listar o README e o index, e o rascunho não pode
+aparecer na lista.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0",
+  "files": ["index.js", "notas.txt"]
+}
+FIM
+cat &gt; index.js &lt;&lt;'FIM'
+function reais(valor) {
+  return 'R$ ' + valor.toFixed(2).replace('.', ',');
+}
+module.exports = reais;
+FIM
+cat &gt; README.md &lt;&lt;'FIM'
+# formatador-de-preco
+
+Formata números como preço em reais.
+FIM
+cat &gt; notas.txt &lt;&lt;'FIM'
+rascunho que não deve ir
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const lista = pkg.files || [];
+for (const arquivo of fs.readdirSync('.')) {
+  if (arquivo === 'package.json' || lista.includes(arquivo)) {
+    console.log('no pacote: ' + arquivo);
+  }
+}
+FIM
+node conferir.js
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; index.js &lt;&lt;'FIM'
+$ cat &gt; README.md &lt;&lt;'FIM'
+$ cat &gt; notas.txt &lt;&lt;'FIM'
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+$ node conferir.js
+no pacote: index.js
+no pacote: notas.txt
+no pacote: package.json
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "formatador-de-preco",
+  "version": "1.0.0",
+  "files": ["index.js", "README.md"]
+}
+FIM
+cat &gt; index.js &lt;&lt;'FIM'
+function reais(valor) {
+  return 'R$ ' + valor.toFixed(2).replace('.', ',');
+}
+module.exports = reais;
+FIM
+cat &gt; README.md &lt;&lt;'FIM'
+# formatador-de-preco
+
+Formata números como preço em reais.
+FIM
+cat &gt; notas.txt &lt;&lt;'FIM'
+rascunho que não deve ir
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const lista = pkg.files || [];
+for (const arquivo of fs.readdirSync('.')) {
+  if (arquivo === 'package.json' || lista.includes(arquivo)) {
+    console.log('no pacote: ' + arquivo);
+  }
+}
+FIM
+node conferir.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Publicar é subir um tarball com nome, versão e arquivos escolhidos para um registro.</li>
+  <li>O nome precisa ser minúsculo, sem espaço e sem acento; escopo <code>@ana/</code> resolve nome tomado.</li>
+  <li><code>files</code> decide o conteúdo; <code>package.json</code> e README entram sempre.</li>
+  <li>Versão publicada não se reaproveita: conserto vira <code>1.0.1</code>.</li>
+  <li><code>npm login</code> guarda um token, não a senha; <code>npm logout</code> apaga.</li>
+  <li><code>npm publish --dry-run</code> mostra o pacote antes de enviar; <code>npm publish</code> envia.</li>
+  <li><code>E404</code> ao instalar = nome que o registro não conhece; <code>E403</code> = nome ou versão já tomados.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

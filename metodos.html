@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Métodos | Guia Node.js</title>
+<meta name="description" content="Métodos HTTP no Node.js: req.method, GET, POST, PUT, DELETE e HEAD, o 405 com Allow, o 201 que cria e o 204 que apaga — com a saída real de cada pedido.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Métodos</span></h1>
+<p class="intro">A Ana pediu ao sobrinho um programa para o fornecedor cadastrar produtos direto no sistema
+da loja. O programa subiu numa terça. Na quinta, a Caneca aparecia <strong>três vezes</strong> na lista —
+o fornecedor apertou “enviar” três vezes porque a primeira resposta demorou. No mesmo dia ela testou o
+botão de apagar com uma camiseta de mentira: a tela respondeu “pronto” e a camiseta continuou lá. O
+servidor não estava quebrado: ele respondia a mesma frase para qualquer pedido, porque ninguém tinha
+olhado para o <em>verbo</em>. É esse verbo, o método do HTTP, que diz se o cliente quer ver, criar, trocar
+ou apagar. Nesta aula a Ana aprende a ler o método, a recusar o que não faz sentido e a devolver o status
+certo para cada um deles.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o método é a primeira coisa que um servidor precisa olhar, antes do caminho.</li>
+  <li>Como ler <code>req.method</code> e por que ele chega sempre em maiúsculas.</li>
+  <li>O <code>405</code> com o cabeçalho <code>Allow</code>: recusar um verbo sem deixar o cliente perdido.</li>
+  <li><code>201</code> para o que nasceu, <code>200</code> para o que mudou, <code>204</code> para o que sumiu.</li>
+  <li>O <code>HEAD</code>: o pedido que só quer a etiqueta, sem o pacote.</li>
+  <li>O que é um método seguro e o que é idempotente — e por que a Ana se importa com isso.</li>
+  <li>Como decidir pelo método com <code>if</code>/<code>else</code> e com um mapa.</li>
+</ul>
+</div>
+
+<h2>A ideia: o balcão dos cinco bilhetes</h2>
+<p>O balcão da loja da Ana recebe bilhetes, não pessoas. Cada cliente escreve no papel o que quer e a
+palavra da frente é sempre um <strong>verbo</strong>: “ver”, “traga mais disto”, “troque este preço”,
+“risque este item”, “só confira se tem”. O endereço no bilhete (“prateleira 3, camisetas”) não diz nada
+sozinho: é o verbo que decide o que o balcão faz com aquela prateleira. Quem escreve “ver” espera
+continuar com a mesma prateleira intacta; quem escreve “risque” espera que ela mude.</p>
+<p>No HTTP é igual, com nomes em inglês: <code>GET</code> é o “ver”, <code>POST</code> é o “traga mais
+disto”, <code>PUT</code> é o “troque este preço”, <code>DELETE</code> é o “risque este item” e
+<code>HEAD</code> é o “só confira a etiqueta, não quero o pacote”. O mesmo endereço
+<code>/produtos</code> atende os cinco, e o que muda é a ação. Um servidor que ignora o verbo é um balcão
+que só sabe fazer uma coisa: entregar a lista.</p>
+<p>Tem uma parte que a analogia esconde e que dá trabalho no começo: o verbo não é uma sugestão, é parte
+do contrato. O cliente espera um status que combine com o verbo que mandou — <code>201</code> quando algo
+nasceu, <code>204</code> quando algo sumiu, <code>405</code> quando o balcão não faz aquilo naquele
+endereço. Devolver <code>200</code> para tudo é como responder “pronto” a quem pediu para riscar e não
+riscar nada: tecnicamente uma resposta, na prática um problema.</p>
+
+<h2>1. O problema: o servidor responde igual a todo verbo</h2>
+<p>Este é o servidor que a Ana tinha. Ele não olha para <code>req.method</code> em lugar nenhum: um
+<code>res.end</code> só, para qualquer pedido que chegue. O programa de teste faz três pedidos diferentes
+no mesmo endereço:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST', 'DELETE']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node tresVerbos.js
+GET → 200 | Caneca, Camiseta, Chaveiro
+POST → 200 | Caneca, Camiseta, Chaveiro
+DELETE → 200 | Caneca, Camiseta, Chaveiro</pre>
+<p>Três verbos, três respostas idênticas: <code>200</code> e a mesma lista. O <code>DELETE</code> pediu
+para apagar e recebeu a lista como se nada tivesse acontecido; o <code>POST</code> pediu para criar e
+recebeu a lista de novo. Pior: o status <code>200</code> diz “deu certo”, então o cliente que apertou
+“apagar” acredita que apagou.</p>
+<p>A causa está na função que o <code>createServer</code> chama: ela recebe <em>todo</em> pedido, seja
+qual for o verbo, e o seu corpo é só o que ela faz. Sem uma decisão pelo método, a resposta é a mesma —
+e é o cliente que fica sem saber o que aconteceu de verdade.</p>
+
+<h2>2. <code>req.method</code>: o verbo chegou junto</h2>
+<p>O método vem no objeto <code>req</code>, ao lado do caminho. O programa abaixo devolve os dois no
+corpo, para a Ana ver o que chega:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(req.method + ' ' + req.url);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST', 'PATCH', 'DELETE']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node ecoDoMetodo.js
+GET → 200 | GET /produtos
+POST → 200 | POST /produtos
+PATCH → 200 | PATCH /produtos
+DELETE → 200 | DELETE /produtos</pre>
+<p>Agora o servidor <em>sabe</em> o que foi pedido — mesmo que ainda faça a mesma coisa com todos. Esse é
+o primeiro passo: enxergar o dado. O segundo é decidir.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.method</code></dt>
+  <dd>O verbo do pedido, sempre em <strong>maiúsculas</strong> quando vem de um cliente HTTP de verdade:
+  <code>'GET'</code>, <code>'POST'</code>, <code>'DELETE'</code>. Comparar com <code>'get'</code> nunca
+  funciona, e o programa não avisa — ele só cai no ramo errado.</dd>
+  <dt data-n="2"><code>req.url</code></dt>
+  <dd>O caminho, com a query string colada quando existe. <code>/produtos</code> aqui é o endereço da
+  prateleira; o método é o verbo do bilhete. A dupla (método, caminho) é o que identifica uma rota.</dd>
+  <dt data-n="3"><code>fetch(url, { method: m })</code></dt>
+  <dd>O cliente do teste. Sem o segundo argumento, o <code>fetch</code> manda <code>GET</code>; com ele, o
+  verbo é o que você escrever. É assim que se testa um servidor sem abrir navegador.</dd>
+</dl>
+<p>Repare que <code>PATCH</code> também passou. O HTTP tem mais verbos do que os cinco da aula, e o Node
+entrega todos em <code>req.method</code> sem reclamar; quem decide quais existem no seu servidor é o seu
+código.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:GET → 200 | GET /produtos;;texto:POST → 200 | POST /produtos">
+<p class="try-task"><strong>Missão:</strong> o servidor responde a mesma lista para qualquer verbo.
+Faça o corpo da resposta ser o verbo e o caminho do pedido, como no exemplo:
+<code>GET /produtos</code> para o <code>GET</code> e <code>POST /produtos</code> para o
+<code>POST</code>. Não mexa no laço de teste.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+</pre>
+<pre class="out">
+GET → 200 | Caneca, Camiseta, Chaveiro
+POST → 200 | Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(req.method + ' ' + req.url);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>3. O verbo que o balcão não faz: <code>405</code> com <code>Allow</code></h2>
+<p>Nem todo endereço aceita todo verbo. <code>/produtos</code> na loja da Ana é uma lista: dá para ver,
+não dá para criar por ali (quem cria é o <code>/admin/produtos</code>, com senha). Quando o verbo não é
+aceito, a resposta certa é <code>405 Method Not Allowed</code> — e, junto dela, o cabeçalho
+<code>Allow</code> dizendo o que <em>é</em> aceito:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.url === '/produtos' &amp;&amp; req.method !== 'GET' &amp;&amp; req.method !== 'HEAD') {
+    res.statusCode = 405;
+    res.setHeader('allow', 'GET, HEAD');
+    res.end('método não permitido: ' + req.method);
+    return;
+  }
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '| allow:', r.headers.get('allow'), '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node soLeitura.js
+GET → 200 | allow: null | Caneca, Camiseta, Chaveiro
+POST → 405 | allow: GET, HEAD | método não permitido: POST</pre>
+<p>O <code>GET</code> continua atendido, e o <code>POST</code> recebe <code>405</code> com o
+<code>Allow</code> preenchido. Um cliente educado lê esse cabeçalho e tenta outro verbo; um cliente
+curioso, ou uma ferramenta de teste, sabe exatamente o que o servidor aceita.</p>
+<p>Duas confusões comuns, para separar agora: <code>404</code> é “não existe esse endereço”;
+<code>405</code> é “existe, mas não com esse verbo”. Se o cliente pedir
+<code>POST /produtos/999</code> e o produto 999 não existir, o problema é outro (<code>404</code>), porque
+o endereço não existe — o verbo estava certo.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.method !== 'GET' &amp;&amp; req.method !== 'HEAD'</code></dt>
+  <dd>A condição em negativa lê melhor quando a rota aceita quase tudo. Aceitar <code>HEAD</code> junto
+  com <code>GET</code> é obrigatório por contrato: todo recurso que responde <code>GET</code> tem de
+  saber responder <code>HEAD</code>.</dd>
+  <dt data-n="2"><code>res.setHeader('allow', 'GET, HEAD')</code></dt>
+  <dd>A lista do que é permitido naquele endereço, separada por vírgula. É a diferença entre um
+  <code>405</code> útil e um <code>405</code> que só diz “não”.</dd>
+  <dt data-n="3"><code>return</code> depois do <code>res.end</code></dt>
+  <dd>Encerra a função na hora. Sem ele, o código continua e o <code>res.end</code> de baixo tenta
+  responder de novo — o assunto da seção <em>Quando dá errado</em>.</dd>
+</dl>
+
+<h2>4. Criar, trocar e apagar: <code>201</code>, <code>200</code> e <code>204</code></h2>
+<p>Na rota de administração, cada verbo muda a lista de um jeito e devolve o status que combina com o que
+aconteceu:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ id: 1, nome: 'Caneca', preco: 29.9 }];
+let proximo = 2;
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  if (req.method === 'GET') {
+    res.end(JSON.stringify(produtos));
+    return;
+  }
+  if (req.method === 'POST') {
+    const novo = { id: proximo++, nome: 'Camiseta', preco: 59.9 };
+    produtos.push(novo);
+    res.statusCode = 201;
+    res.end(JSON.stringify(novo));
+    return;
+  }
+  if (req.method === 'PUT') {
+    produtos[0].preco = 34.9;
+    res.end(JSON.stringify(produtos[0]));
+    return;
+  }
+  if (req.method === 'DELETE') {
+    produtos.pop();
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+  res.statusCode = 405;
+  res.end('método não permitido: ' + req.method);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const url = 'http://loja.test:3000/produtos';
+  console.log('GET   →', (await fetch(url)).status, '|', produtos.length, 'produto(s)');
+  console.log('POST  →', (await fetch(url, { method: 'POST' })).status, '|', produtos.length, 'produto(s)');
+  console.log('PUT   →', (await fetch(url, { method: 'PUT' })).status, '| preço da caneca:', produtos[0].preco);
+  console.log('DELETE→', (await fetch(url, { method: 'DELETE' })).status, '|', produtos.length, 'produto(s)');
+  servidor.close();
+});
+
+$ node admin.js
+GET   → 200 | 1 produto(s)
+POST  → 201 | 2 produto(s)
+PUT   → 200 | preço da caneca: 34.9
+DELETE→ 204 | 1 produto(s)</pre>
+<p>Cada linha conta uma história: o <code>POST</code> devolveu <code>201</code> porque <em>nasceu</em>
+um produto; o <code>PUT</code> devolveu <code>200</code> com o produto alterado; o <code>DELETE</code>
+devolveu <code>204</code>, que significa “deu certo e não tenho nada para te contar”. O
+<code>produtos.length</code> impresso depois de cada pedido prova que a lista mudou de verdade — o status
+não é enfeite, é o resumo do que aconteceu no servidor.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>201 Created</code></dt>
+  <dd>Algo novo foi criado. Vale mandar no corpo o recurso criado, com o <code>id</code> que o servidor
+  escolheu, para o cliente não precisar adivinhar. O <code>Location</code> com o endereço do novo recurso
+  é o par natural do <code>201</code>.</dd>
+  <dt data-n="2"><code>200 OK</code></dt>
+  <dd>A troca deu certo e o corpo traz o resultado. É o status do <code>GET</code> e do
+  <code>PUT</code> quando o cliente quer ver o que ficou.</dd>
+  <dt data-n="3"><code>204 No Content</code></dt>
+  <dd>Deu certo e não há corpo. O <code>res.end()</code> vazio não é preguiça: um <code>204</code> com
+  corpo confunde cliente e proxy. Use no <code>DELETE</code> e no <code>PUT</code> de quem só quer saber
+  “deu certo?”.</dd>
+</dl>
+
+<h2>5. <code>HEAD</code>: a etiqueta sem o pacote</h2>
+<p>O navegador e os serviços de monitoramento usam <code>HEAD</code> para conferir se um endereço
+responde e quanto ele pesa, <em>sem</em> baixar o conteúdo. O pedido é igual ao <code>GET</code> em tudo,
+menos no que volta: só os cabeçalhos. O servidor precisa tratar o verbo:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const lista = 'Caneca, Camiseta, Chaveiro';
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(lista);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const url = 'http://loja.test:3000/produtos';
+  for (const m of ['GET', 'HEAD']) {
+    const r = await fetch(url, { method: m });
+    const corpo = await r.text();
+    console.log(m, '→', r.status, '| recebi', corpo.length, 'caractere(s)');
+  }
+  servidor.close();
+});
+
+$ node etiqueta.js
+GET → 200 | recebi 26 caractere(s)
+HEAD → 200 | recebi 0 caractere(s)</pre>
+<p>Mesmo status, corpo vazio. O <code>HEAD</code> existe para economizar: um robô que checa mil endereços
+por hora não precisa baixar mil listas. Por isso o verbo aparece no <code>Allow</code> da seção 3 — se o
+<code>GET</code> de um endereço funciona, o <code>HEAD</code> dele também tem de funcionar.</p>
+<p>Três jeitos de errar com <code>HEAD</code>: responder <code>404</code> porque o seu <code>if</code>
+compara só com <code>'GET'</code>; devolver o corpo inteiro e fazer o cliente descartar; e esquecer que o
+<code>fetch</code> com <code>HEAD</code> devolve um corpo vazio — quem lê
+<code>await r.json()</code> num <code>HEAD</code> recebe erro de JSON, não o produto.</p>
+
+<h2>Formas diferentes de decidir pelo método</h2>
+<p>O servidor pode escolher o que fazer com três organizações. A resposta na rede é a mesma; a diferença
+aparece quando a loja cresce.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três jeitos de olhar o método</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td>escada de <code>if</code></td><td><code>if (req.method === 'POST') { … }</code></td><td>até umas cinco rotas, ou rota única de administração</td></tr>
+<tr><td>mapa por método</td><td><code>acoes[req.method](req, res)</code></td><td>quando cada verbo tem uma função própria e o arquivo já passou de 200 linhas</td></tr>
+<tr><td>tabela de rotas</td><td><code>rotas['POST /produtos']</code></td><td>quando o mesmo caminho aceita verbos diferentes com códigos próprios (é o que um framework faz por baixo)</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escada é a mais legível no começo, e a única que deixa claro na leitura <em>quais</em> verbos o
+endereço aceita. O mapa brilha quando cada verbo já é uma função nomeada:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ id: 1, nome: 'Caneca' }];
+let proximo = 2;
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  const acoes = {
+    GET: (req, res) =&gt; res.end(JSON.stringify(produtos)),
+    POST: (req, res) =&gt; {
+      produtos.push({ id: proximo++, nome: 'Camiseta' });
+      res.statusCode = 201;
+      res.end();
+    },
+    DELETE: (req, res) =&gt; {
+      produtos.pop();
+      res.statusCode = 204;
+      res.end();
+    }
+  };
+
+  const acao = acoes[req.method];
+  if (!acao) {
+    res.statusCode = 405;
+    res.end('método não permitido: ' + req.method);
+    return;
+  }
+  acao(req, res);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST', 'DELETE', 'PATCH']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status);
+  }
+  servidor.close();
+});
+
+$ node comMapa.js
+GET → 200
+POST → 201
+DELETE → 204
+PATCH → 405</pre>
+<p>O detalhe que faz o mapa funcionar é o <code>if (!acao)</code>: sem ele, um verbo desconhecido tenta
+chamar <code>undefined</code> e o processo cai. É a mesma ideia do <code>else</code> das rotas, agora
+aplicada ao verbo.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o verbo comparado em minúsculas</strong>
+<p>Este é o erro mais comum da aula, porque o programa não reclama: só cai no ramo errado.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.method === 'get') {
+    res.end('Caneca, Camiseta, Chaveiro');
+    return;
+  }
+  res.statusCode = 405;
+  res.end('método não permitido: ' + req.method);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('GET →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node minusculo.js
+GET → 405 | método não permitido: GET</pre>
+<p>O cliente mandou <code>GET</code>, o servidor respondeu “método não permitido: GET”. A comparação
+falhou porque <code>'GET' !== 'get'</code>: texto em JavaScript diferencia maiúsculas. O conserto é
+comparar com a constante em maiúsculas — ou normalizar com <code>req.method.toUpperCase()</code> quando o
+valor vier de outro lugar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>405</code> que não diz o que é permitido</strong>
+<p>O status sozinho obriga o cliente a adivinhar. Sem o <code>Allow</code>, o cliente descobre que o
+verbo está errado e mais nada:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.statusCode = 405;
+  res.end('método não permitido: ' + req.method);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', { method: 'POST' });
+  console.log('POST →', r.status, '| allow:', r.headers.get('allow'), '|', await r.text());
+  servidor.close();
+});
+
+$ node semAllow.js
+POST → 405 | allow: null | método não permitido: POST</pre>
+<p><code>allow: null</code> é o <code>r.headers.get('allow')</code> dizendo que o cabeçalho não veio. A
+RFC do HTTP pede <code>Allow</code> numa resposta <code>405</code>: é ele que informa quais verbos o
+endereço aceita. O conserto é uma linha —
+<code>res.setHeader('allow', 'GET, HEAD')</code> antes do <code>end</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o status mudado depois da resposta</strong>
+<p>A ordem importa: status e cabeçalhos só valem até o <code>res.end</code>.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.end('Caneca, Camiseta, Chaveiro');
+  res.statusCode = 404;
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos/999');
+  console.log(r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node tardeDemais.js
+200 | Caneca, Camiseta, Chaveiro</pre>
+<p>O <code>statusCode = 404</code> rodou depois de a resposta já ter saído, então não mudou nada. No Node
+de verdade isso também não dá erro: a atribuição é aceita e ignorada. O conserto é decidir o status
+<strong>antes</strong> de escrever o corpo — se precisar dos dois de uma vez, use
+<code>res.writeHead(404)</code> e depois <code>res.end(…)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: apagar duas vezes e esperar <code>204</code> nas duas</strong>
+<p>A cliente clicou duas vezes no botão de apagar. A primeira resposta foi <code>204</code>; a segunda,
+<code>404</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ id: 1, nome: 'Caneca' }, { id: 2, nome: 'Camiseta' }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const id = Number(req.url.split('/').pop());
+  const i = produtos.findIndex((p) =&gt; p.id === id);
+  if (i === -1) {
+    res.statusCode = 404;
+    res.end('produto ' + id + ' não existe');
+    return;
+  }
+  produtos.splice(i, 1);
+  res.statusCode = 204;
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let vez = 1; vez &lt;= 2; vez++) {
+    const r = await fetch('http://loja.test:3000/produtos/2', { method: 'DELETE' });
+    console.log('DELETE ' + vez + ' →', r.status, '|', JSON.stringify(await r.text()), '| sobraram', produtos.length);
+  }
+  servidor.close();
+});
+
+$ node apagarDuasVezes.js
+DELETE 1 → 204 | "" | sobraram 1
+DELETE 2 → 404 | "produto 2 não existe" | sobraram 1</pre>
+<p>Não é defeito: é o que “idempotente” quer dizer no HTTP. O <em>estado</em> do servidor depois de duas
+requisições é igual ao de uma — a camiseta sumiu uma vez só. O que muda é a resposta da segunda: o
+recurso já não estava lá, então <code>404</code> é a verdade. Muitas APIs preferem responder
+<code>204</code> nas duas, para o cliente não tratar como erro o clique duplo; escolha uma regra e
+documente.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os verbos que aparecem nesta aula</caption>
+<thead>
+<tr><th>Método</th><th>O que pede</th><th>Corpo na resposta?</th><th>Seguro</th><th>Idempotente</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET</code></td><td>ver o recurso</td><td>sim</td><td>sim</td><td>sim</td></tr>
+<tr><td><code>HEAD</code></td><td>só os cabeçalhos do <code>GET</code></td><td>não</td><td>sim</td><td>sim</td></tr>
+<tr><td><code>POST</code></td><td>criar um recurso novo</td><td>quase sempre</td><td>não</td><td>não</td></tr>
+<tr><td><code>PUT</code></td><td>substituir o recurso inteiro</td><td>às vezes</td><td>não</td><td>sim</td></tr>
+<tr><td><code>DELETE</code></td><td>apagar o recurso</td><td>não (<code>204</code>)</td><td>não</td><td>sim</td></tr>
+</tbody>
+</table>
+</div>
+<p><em>Seguro</em> é o verbo que não muda nada no servidor; <em>idempotente</em> é o que, repetido, deixa
+o servidor no mesmo estado da primeira vez. São propriedades do contrato, não do seu código: um
+<code>GET</code> que apaga produto no banco continua sendo um <code>GET</code> — e está errado.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Status por verbo, no dia a dia da loja</caption>
+<thead>
+<tr><th>Status</th><th>Quando</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>deu certo e há corpo</td><td><code>GET /produtos</code> com a lista</td></tr>
+<tr><td><code>201</code></td><td>algo novo nasceu</td><td><code>POST /admin/produtos</code> com o <code>id</code></td></tr>
+<tr><td><code>204</code></td><td>deu certo, sem corpo</td><td><code>DELETE /admin/produtos/2</code></td></tr>
+<tr><td><code>400</code></td><td>o pedido veio malformado</td><td><code>POST</code> com JSON quebrado</td></tr>
+<tr><td><code>404</code></td><td>o endereço não existe</td><td><code>GET /produtos/99</code></td></tr>
+<tr><td><code>405</code></td><td>o endereço existe, o verbo não</td><td><code>DELETE /produtos</code> de leitura</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>todo verbo devolve <code>200</code> com a mesma coisa</td><td>o handler não lê <code>req.method</code></td><td>decidir pelo método antes do <code>res.end</code></td></tr>
+<tr><td><code>405</code> até no <code>GET</code></td><td>comparou com <code>'get'</code> ou com outra caixa</td><td>usar <code>'GET'</code> ou normalizar com <code>toUpperCase()</code></td></tr>
+<tr><td><code>405</code> sem <code>Allow</code></td><td>faltou <code>res.setHeader('allow', …)</code></td><td>listar os verbos aceitos</td></tr>
+<tr><td>status muda e o cliente não vê</td><td><code>statusCode</code> definido depois do <code>res.end</code></td><td>definir antes, ou usar <code>writeHead</code></td></tr>
+<tr><td><code>404</code> no <code>DELETE</code> repetido</td><td>o recurso já foi apagado na primeira vez</td><td>decidir a regra: <code>404</code> verdadeiro ou <code>204</code> idempotente</td></tr>
+<tr><td><code>HEAD</code> devolve corpo</td><td>o handler não trata <code>HEAD</code></td><td>responder <code>res.end()</code> vazio nesse verbo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a condição que só aceita criação de produto:
+<code>if (req.<input data-answer="method"> === 'POST') { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que diz quais verbos o endereço aceita:
+<code>res.setHeader('<input data-answer="allow">', 'GET, HEAD');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>req.method</code> traz num <code>GET</code> feito pelo navegador?</p>
+<label><input type="radio" name="q1"> <code>'get'</code>, em minúsculas</label>
+<label><input type="radio" name="q1"> <code>'GET'</code>, em maiúsculas</label>
+<label><input type="radio" name="q1"> O caminho pedido</label>
+<label><input type="radio" name="q1"> <code>200</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O <code>DELETE</code> apagou o produto. Qual resposta combina?</p>
+<label><input type="radio" name="q2"> <code>200</code> com a lista inteira</label>
+<label><input type="radio" name="q2"> <code>404</code>, porque o produto não existe mais</label>
+<label><input type="radio" name="q2"> <code>204</code>, sem corpo</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque apagar é perigoso</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O cliente pediu <code>POST /produtos</code> numa rota que só aceita <code>GET</code>. O que responder?</p>
+<label><input type="radio" name="q3"> <code>405</code> com <code>Allow: GET, HEAD</code></label>
+<label><input type="radio" name="q3"> <code>404</code>, como se a rota não existisse</label>
+<label><input type="radio" name="q3"> <code>200</code> com a lista, para não quebrar o cliente</label>
+<label><input type="radio" name="q3"> <code>201</code>, aceitando o <code>POST</code> de qualquer jeito</label>
+</div>
+
+<h2>Missão final: a lista que só se lê</h2>
+<p>A rota <code>/produtos</code> da Ana é pública: qualquer pessoa pode ver, ninguém pode criar. Sua
+tarefa é fazer o servidor aceitar só <code>GET</code> e <code>HEAD</code> e devolver <code>405</code> com
+<code>Allow</code> para os outros verbos. A caixa mostra o <code>GET</code> e o <code>POST</code>; repare
+no <code>allow:</code> da segunda linha.</p>
+<div class="trynode" data-modo="js" data-goal="texto:POST → 405;;texto:allow: GET, HEAD">
+<p class="try-task"><strong>Missão:</strong> bloqueie o <code>POST</code> com <code>405</code> e o
+cabeçalho <code>allow</code> valendo <code>GET, HEAD</code>. O <code>GET</code> continua devolvendo a
+lista com <code>200</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '| allow:', r.headers.get('allow'), '|', await r.text());
+  }
+  servidor.close();
+});
+</pre>
+<pre class="out">
+GET → 200 | allow: null | Caneca, Camiseta, Chaveiro
+POST → 200 | allow: null | Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.method !== 'GET' &amp;&amp; req.method !== 'HEAD') {
+    res.statusCode = 405;
+    res.setHeader('allow', 'GET, HEAD');
+    res.end('método não permitido: ' + req.method);
+    return;
+  }
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const m of ['GET', 'POST']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: m });
+    console.log(m, '→', r.status, '| allow:', r.headers.get('allow'), '|', await r.text());
+  }
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O caminho diz <em>onde</em>, o método diz <em>o quê</em>: sem <code>req.method</code>, todo verbo recebe a mesma resposta.</li>
+  <li><code>req.method</code> chega em maiúsculas (<code>'GET'</code>, <code>'POST'</code>); comparar com <code>'get'</code> falha em silêncio.</li>
+  <li>O status combina com o verbo: <code>200</code> para ver, <code>201</code> para criar, <code>204</code> para apagar sem corpo.</li>
+  <li><code>405</code> é “existe, mas não com esse verbo”, e vem sempre com <code>Allow</code> listando o que é aceito.</li>
+  <li><code>HEAD</code> devolve os cabeçalhos do <code>GET</code> e nenhum corpo: quem responde <code>GET</code> precisa responder <code>HEAD</code>.</li>
+  <li>Status e cabeçalhos só valem até o <code>res.end</code>; depois disso, mudar <code>statusCode</code> não altera a resposta.</li>
+  <li><em>Seguro</em> não muda nada no servidor; <em>idempotente</em> deixa o mesmo estado quando repetido — <code>DELETE</code> repetido é idempotente, mesmo com <code>404</code> na segunda vez.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

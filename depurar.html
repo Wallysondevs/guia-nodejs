@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Depurar | Guia Node.js</title>
+<meta name="description" content="Depurar no Node.js: console.log estratégico, como ler a pilha do erro, erro com code e cause, debugger e --inspect — com a saída real e a transcrição do depurador.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Depurar: achar o <span class="hl">defeito</span></h1>
+<p class="intro">O relatório da Ana começou a imprimir <code>Na prateleira: R$ NaN</code>. A conta
+passava por três funções, o arquivo tinha duzentas linhas e ela não fazia ideia de onde o número tinha
+virado “não é número”. A primeira reação foi ler o código de cima a baixo, três vezes — e o defeito não
+estava em nenhuma das linhas que ela olhou. Depurar é outra coisa: é <strong>seguir o dado</strong> de
+onde ele entra até onde ele sai errado, abrindo janelas pequenas no caminho. Nesta aula você vai aprender
+a abrir essas janelas com <code>console.log</code>, a ler a pilha de um erro e a usar o
+<code>debugger</code> quando o olho não basta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que ler o código de cima a baixo quase nunca acha o defeito.</li>
+  <li><code>console.log</code> com etiqueta: imprimir o que entra e o que sai de cada etapa.</li>
+  <li>Como ler a pilha de um erro: a primeira linha com o seu arquivo é onde estourou.</li>
+  <li><code>throw</code> com contexto: mensagem útil, <code>code</code> e <code>cause</code>.</li>
+  <li>O que o <code>debugger</code> faz — e por que ele não para nada sozinho.</li>
+  <li><code>node --inspect</code> e <code>--inspect-brk</code>: o depurador do DevTools.</li>
+  <li>Como escolher entre log, pilha e depurador sem perder a tarde.</li>
+</ul>
+</div>
+
+<h2>A ideia: achar o vazamento abrindo janelas</h2>
+<p>Quando um cano vaza dentro da parede, o encanador não derruba a parede inteira. Ele abre uma janela
+perto do relógio de água, olha se está seco, e vai avançando em direção à torneira. O vazamento está
+sempre entre a última janela seca e a primeira janela molhada — e cada janela reduz o trecho pela
+metade.</p>
+<p>Depurar é isso. Cada <code>console.log</code> é uma janela: você imprime o valor que entra numa
+função e o que sai dela, e a diferença entre os dois diz se o defeito está ali dentro ou mais adiante.
+Com três ou quatro janelas bem colocadas, o trecho de duzentas linhas vira uma função de dez — e aí o
+defeito aparece, porque ele nunca está no arquivo inteiro, está numa linha.</p>
+<p>O erro, quando acontece, é a janela que já vem aberta: a pilha diz o caminho exato de funções que
+levou até ali. E o depurador é a janela com gelo dentro: ele congela o programa no ponto que você
+escolher e deixa você olhar todas as variáveis daquele instante. As três ferramentas servem à mesma
+pergunta — <em>onde o dado deixou de ser o que devia</em> — e a diferença é o preço: log é barato e
+cega, pilha é grátis e só aparece quando algo quebra, depurador é caro e enxerga tudo.</p>
+
+<h2>1. O problema: <code>NaN</code> no fim de três funções</h2>
+<p>Este é o relatório. O dado entra na primeira função e sai errado na última, sem nenhum aviso no
+caminho:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 'R$ 59,90', estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+function precoTotal(produto) {
+  return produto.preco * produto.estoque;
+}
+
+function totalEmEstoque(lista) {
+  return lista.reduce((s, p) =&gt; s + precoTotal(p), 0);
+}
+
+function relatorio(lista) {
+  return 'Na prateleira: R$ ' + totalEmEstoque(lista).toFixed(2);
+}
+
+console.log(relatorio(produtos));
+
+$ node relatorio.js
+Na prateleira: R$ NaN</pre>
+<p><code>NaN</code> é “not a number”: alguma conta recebeu um texto onde esperava número, e a partir dali
+tudo o que toca o valor vira <code>NaN</code> também. O programa não quebra, não avisa, e o número
+errado chega ao cliente. Note que o defeito tem um lugar certo — o preço da camiseta está como
+<code>'R$ 59,90'</code>, texto — mas o programa não diz isso em lugar nenhum.</p>
+<p>É o caso clássico em que ler o código não resolve: as três funções estão escritas corretamente. O
+problema é o <em>dado</em>, e para ver o dado é preciso imprimi-lo.</p>
+
+<h2>2. Janelas com etiqueta: o que entra e o que sai</h2>
+<p>A tentação é encher o arquivo de <code>console.log</code>. O resultado é uma parede de texto sem
+saber de onde veio cada linha. A diferença entre log útil e log inútil é a <strong>etiqueta</strong> — o
+nome da função entre colchetes, na frente de tudo:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 'R$ 59,90', estoque: 5 }
+];
+
+function precoTotal(produto) {
+  console.log('[precoTotal]', produto.nome, typeof produto.preco, produto.preco);
+  return produto.preco * produto.estoque;
+}
+
+const total = produtos.reduce((s, p) =&gt; s + precoTotal(p), 0);
+console.log('[total]', total);
+
+$ node relatorio.js
+[precoTotal] Caneca number 29.9
+[precoTotal] Camiseta string R$ 59,90
+[total] NaN</pre>
+<p>A segunda linha entrega o defeito de bandeja: o preço da camiseta é <code>string</code>, e o valor é
+<code>'R$ 59,90'</code> — texto com símbolo de moeda e vírgula decimal, do jeito que veio da planilha. O
+<code>typeof</code> ao lado do valor é o detalhe que faz a diferença: só de olhar
+<code>R$ 59,90</code> o olho humano lê “cinquenta e nove e noventa”; o <code>typeof</code> diz o que o
+programa vê.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>'[precoTotal]'</code></dt>
+  <dd>A etiqueta: o nome da função (ou da etapa) entre colchetes. Com ela, um <code>grep</code> no
+  arquivo de log separa o que veio de cada parte do programa. Sem ela, você tem quarenta linhas iguais
+  e nenhuma pista.</dd>
+  <dt data-n="2"><code>produto.nome</code> e <code>produto.preco</code></dt>
+  <dd>O dado em si. Imprima o <em>identificador</em> junto com o valor — “Camiseta” diz qual item
+  quebrou; um <code>NaN</code> sozinho não diz nada.</dd>
+  <dt data-n="3"><code>typeof produto.preco</code></dt>
+  <dd>O tipo. É a janela mais barata que existe para o defeito de dado: número impresso como
+  <code>number</code>, texto como <code>string</code>, ausente como <code>undefined</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:Camiseta: string">
+<p class="try-task"><strong>Missão:</strong> o total sai <code>29.9R$ 59,90</code> porque um dos preços
+virou texto. Imprima, para cada produto, o nome e o tipo do preço no formato
+<code>Camiseta: string</code> — e descubra qual item está com o dado errado.</p>
+<pre class="net">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 'R$ 59,90' }
+];
+
+const total = produtos.reduce((s, p) =&gt; s + p.preco, 0);
+console.log('total:', total);
+</pre>
+<pre class="out">
+total: 29.9R$ 59,90
+</pre>
+<pre class="solucao">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 'R$ 59,90' }
+];
+
+for (const p of produtos) {
+  console.log(p.nome + ': ' + typeof p.preco);
+}
+</pre>
+</div>
+
+<h2>3. A pilha do erro: de cima para baixo</h2>
+<p>Quando o programa quebra de verdade — e não só devolve <code>NaN</code> — o Node imprime a mensagem e
+a <strong>pilha</strong>: a lista de funções que estavam em execução, da mais interna para a mais
+externa.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+function precoDe(nome) {
+  const produto = produtos.find((p) =&gt; p.nome === nome);
+  return produto.preco;
+}
+
+function etiqueta(nome) {
+  return nome + ': R$ ' + precoDe(nome).toFixed(2);
+}
+
+console.log(etiqueta('Caneca'));
+console.log(etiqueta('Camiseta'));
+
+$ node etiqueta.js
+Caneca: R$ 29.90
+TypeError: Cannot read properties of undefined (reading 'preco')
+    at precoDe (/home/ana/loja/app.js:10:18)
+    at etiqueta (/home/ana/loja/app.js:14:27)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia a mensagem em pedaços. <code>TypeError</code> é a família do erro: operação com o tipo errado.
+<code>Cannot read properties of undefined (reading 'preco')</code> quer dizer “tentei ler
+<code>.preco</code> de algo que é <code>undefined</code>”. E a pilha responde <em>onde</em>: a primeira
+linha com o seu arquivo — <code>at precoDe (app.js:10:18)</code> — é o ponto exato; a linha seguinte é
+quem chamou aquela função. A etiqueta <code>Caneca: R$ 29.90</code> acima mostra que a primeira chamada
+funcionou e a segunda não: o produto “Camiseta” não está na lista, o <code>find</code> devolveu
+<code>undefined</code> e o <code>.preco</code> estourou.</p>
+<p>Quando o erro é pego por um <code>try/catch</code> e você só quer saber a linha, dá para pedir à pilha
+só o primeiro registro do seu arquivo — sem despejar a pilha inteira, que costuma ser ilegível:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+
+function precoDe(nome) {
+  const produto = produtos.find((p) =&gt; p.nome === nome);
+  return produto.preco;
+}
+
+try {
+  precoDe('Camiseta');
+} catch (erro) {
+  const linha = erro.stack.split('\n').find((l) =&gt; l.includes('app.js'));
+  console.log('estourou em:', linha.trim());
+}
+
+$ node onde.js
+estourou em: at precoDe (/home/ana/loja/app.js:7:18)</pre>
+<p>O <code>erro.stack</code> é uma string com uma linha por registro, e o <code>find</code> pega a
+primeira que cita o arquivo do programa. É a mesma informação da pilha impressa pelo Node, só que
+filtrada — e é a forma certa de registrar o erro num log: uma linha com o arquivo e a posição, em vez de
+quinze linhas de caminho interno.</p>
+
+<h2>4. <code>throw</code> com contexto: mensagem, <code>code</code> e <code>cause</code></h2>
+<p>Um erro de uma palavra só, como <code>'preco invalido'</code>, gasta o trabalho de quem vai ler. O
+erro pode carregar três coisas úteis: uma mensagem que diz <em>o que</em> e <em>com quem</em>, um
+<code>code</code> estável para o programa filtrar e uma <code>cause</code> com o motivo original:</p>
+<pre class="term">function precoDe(produto) {
+  if (typeof produto.preco !== 'number') {
+    const erro = new Error('preco invalido em ' + produto.nome);
+    erro.code = 'PRECO_INVALIDO';
+    erro.cause = new Error('recebi ' + typeof produto.preco);
+    throw erro;
+  }
+  return produto.preco;
+}
+
+try {
+  precoDe({ nome: 'Camiseta', preco: 'R$ 59,90' });
+} catch (erro) {
+  console.log('mensagem:', erro.message);
+  console.log('codigo:', erro.code);
+  console.log('causa:', erro.cause.message);
+}
+
+$ node contexto.js
+mensagem: preco invalido em Camiseta
+codigo: PRECO_INVALIDO
+causa: recebi string</pre>
+<p>O <code>message</code> é para a pessoa: diz o que aconteceu e em qual produto. O <code>code</code> é
+para o programa: quem chama pode comparar com <code>'PRECO_INVALIDO'</code> e decidir o que fazer, sem
+depender do texto da mensagem — que muda quando alguém melhora a redação. O <code>cause</code> guarda o
+erro de baixo, do mesmo jeito que a mensagem de um erro de sistema guarda o código
+<code>ENOENT</code>.</p>
+<p>O Node também imprime o <code>cause</code> junto quando o erro não é pego, numa seção
+<code>[cause]</code> embaixo da pilha. É a forma de manter o rastro inteiro de um erro que atravessou
+três camadas do programa sem perder de onde veio.</p>
+
+<h2>5. <code>debugger</code>: o ponto de parada</h2>
+<p>Existe uma palavra no JavaScript que não faz parte da lógica do programa: o
+<code>debugger</code>. Sozinho, ele não muda nada — e é importante saber disso antes de confiar nele:</p>
+<pre class="term">function precoTotal(produto) {
+  debugger;
+  return produto.preco * produto.estoque;
+}
+
+console.log(precoTotal({ preco: 29.9, estoque: 12 }));
+
+$ node parada.js
+358.79999999999995</pre>
+<p>O programa rodou até o fim, como se a linha não existisse. O <code>debugger</code> só <strong>para o
+programa</strong> quando existe um depurador conectado — sem inspetor, ele é inerte. Isso é uma proteção
+e um perigo: é proteção porque esquecer um <code>debugger</code> no código não derruba a produção; é
+perigo porque ele dá a falsa sensação de estar depurando quando não está.</p>
+<p>Para ele fazer o que promete, o programa precisa ser iniciado com <code>--inspect</code>, e alguém
+precisa estar olhando. <strong>A caixa desta aula não tem depurador</strong>: ela executa o arquivo como
+o <code>node app.js</code> normal, sem inspetor. Por isso o bloco abaixo é a <em>transcrição</em> de um
+terminal de verdade:</p>
+<pre class="term">$ node --inspect app.js
+Debugger listening on ws://127.0.0.1:9229/…
+For help, see: https://nodejs.org/en/docs/inspector
+Loja da Ana
+    « o endereço termina com um código diferente a cada execução; na caixa esta linha não aparece</pre>
+<p>A primeira linha é o Node avisando que abriu uma porta de depuração em <code>127.0.0.1:9229</code>;
+a segunda aponta a documentação. O programa roda normalmente — o <code>--inspect</code> não para nada,
+só deixa a porta aberta. Quem se conecta é o Chrome: na barra de endereços, <code>chrome://inspect</code>
+lista o processo e abre o DevTools apontando para ele.</p>
+
+<h2>6. <code>--inspect-brk</code> e o DevTools: os quatro botões</h2>
+<p>Para parar na <em>primeira</em> linha e não perder o começo do programa, a flag é
+<code>--inspect-brk</code>:</p>
+<pre class="term">$ node --inspect-brk app.js
+Debugger listening on ws://127.0.0.1:9229/…
+For help, see: https://nodejs.org/en/docs/inspector
+    « e nada mais: o programa está parado na primeira linha, esperando o depurador</pre>
+<p>No DevTools, o arquivo aparece com a linha atual marcada em azul. A partir dali você anda com quatro
+botões, e cada um responde a uma pergunta diferente:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os controles do depurador</caption>
+<thead>
+<tr><th>Botão</th><th>O que faz</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>continuar (F8)</td><td>roda até o próximo <code>debugger</code> ou até o fim</td><td>já viu o que queria naquele ponto</td></tr>
+<tr><td>passar por cima (F10)</td><td>executa a linha atual e para na seguinte</td><td>a linha chama função que você confia</td></tr>
+<tr><td>entrar (F11)</td><td>entra na função chamada pela linha atual</td><td>o defeito pode estar dentro daquela função</td></tr>
+<tr><td>sair (Shift+F11)</td><td>roda até o fim da função atual</td><td>entrou sem querer e quer voltar</td></tr>
+</tbody>
+</table>
+</div>
+<p>Com o programa parado, o painel lateral mostra todas as variáveis do escopo com o valor daquele
+instante — é a janela do encanador, com todos os canos à vista ao mesmo tempo. E o campo de
+<em>watch</em> aceita expressões: <code>produto.preco</code>, <code>typeof produto.preco</code>,
+<code>lista.length</code>. Você vê o valor mudar a cada passo, sem imprimir nada e sem parar o programa
+para editar o arquivo.</p>
+<p>O preço do depurador é o tempo: abrir o Chrome, achar o processo, clicar até o ponto. Para um
+<code>NaN</code> no fim de três funções, um <code>console.log</code> com etiqueta resolve em trinta
+segundos. Para um laço que roda mil vezes e quebra na octingentésima, o depurador com uma condição de
+parada resolve em trinta segundos e o log não resolve nunca. Escolher a ferramenta é parte do trabalho.</p>
+
+<h2>Formas diferentes de investigar o mesmo defeito</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três janelas do encanador</caption>
+<thead>
+<tr><th>Ferramenta</th><th>Custo</th><th>Mostra</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log</code> com etiqueta</td><td>uma linha no código, que você apaga depois</td><td>o valor naquele ponto</td><td>suspeita de dado errado numa etapa</td></tr>
+<tr><td>pilha do erro</td><td>grátis: vem no erro</td><td>o caminho de funções até a falha</td><td>o programa quebrou e você quer o ponto exato</td></tr>
+<tr><td><code>debugger</code> + DevTools</td><td>abrir o Chrome e clicar</td><td>todas as variáveis, com passo a passo</td><td>o estado importa, ou o defeito só aparece na repetição N</td></tr>
+<tr><td>erro com <code>cause</code></td><td>três linhas a mais no <code>throw</code></td><td>o rastro de um erro que atravessou camadas</td><td>o erro é de negócio e vai ser registrado</td></tr>
+</tbody>
+</table>
+</div>
+<p>Uma regra que economiza tempo: comece pela janela mais barata que pode responder à pergunta. “O dado
+está certo aqui?” é <code>console.log</code>. “Onde quebrou?” é a pilha. “Por que só na oitava
+repetição?” é o depurador, com condição de parada.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o log sem etiqueta</strong>
+<p>O programa avisou três vezes que havia erro no preço, sem dizer qual produto nem qual valor:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 'R$ 59,90' },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+for (const p of produtos) {
+  console.log('erro no preco');
+}
+
+$ node errado.js
+erro no preco
+erro no preco
+erro no preco</pre>
+<p>Três linhas idênticas: o log provou que o laço rodou três vezes e não disse nada sobre o defeito.
+<strong>Como consertar:</strong> incluir o identificador e o valor —
+<code>console.log('[preco]', p.nome, typeof p.preco, p.preco)</code>. Um log que não distingue os casos é
+só ruído com carimbo de tempo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> que engole a mensagem</strong>
+<p>Alguém protegeu a chamada com <code>try/catch</code> e trocou o erro por uma frase genérica. O
+programa seguiu como se nada tivesse acontecido:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca' }, { nome: 'Camiseta' }];
+
+function precoDe(nome) {
+  const produto = produtos.find((p) =&gt; p.nome === nome);
+  return produto.preco;
+}
+
+try {
+  precoDe('Chaveiro');
+} catch (erro) {
+  console.log('deu erro');
+}
+
+$ node errado.js
+deu erro</pre>
+<p>A mensagem real — <code>Cannot read properties of undefined (reading 'preco')</code> — e a linha do
+defeito foram jogadas fora. <strong>Como consertar:</strong> registrar o erro inteiro
+(<code>console.error(erro)</code>) ou pelo menos <code>erro.message</code> e a linha da pilha, e marcar a
+falha com <code>process.exitCode = 1</code>. Um <code>catch</code> que não conta o que aconteceu é pior
+que nenhum.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>debugger</code> que não para</strong>
+<p>A Ana pôs o <code>debugger</code>, rodou <code>node app.js</code> e o programa passou direto. Ela
+concluiu que a linha estava no lugar errado:</p>
+<pre class="term">function precoTotal(produto) {
+  debugger;
+  return produto.preco * produto.estoque;
+}
+
+console.log(precoTotal({ preco: 29.9, estoque: 12 }));
+
+$ node parada.js
+358.79999999999995</pre>
+<p>O <code>debugger</code> não estava errado: faltava o inspetor. Sem <code>--inspect</code> e sem
+alguém conectado, a palavra é ignorada pelo motor. <strong>Como consertar:</strong> rodar
+<code>node --inspect-brk app.js</code> e conectar o DevTools; sem isso, use
+<code>console.log</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Lendo a pilha de um erro</caption>
+<thead>
+<tr><th>Linha</th><th>O que é</th><th>O que fazer com ela</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TypeError: …</code></td><td>a família do erro e a mensagem</td><td>diz o <em>tipo</em> de problema</td></tr>
+<tr><td><code>at precoDe (app.js:10:18)</code></td><td>a função, o arquivo, a linha e a coluna</td><td>é o ponto exato da falha</td></tr>
+<tr><td>a linha seguinte</td><td>quem chamou a função de cima</td><td>mostra o caminho até o seu código</td></tr>
+<tr><td><code>Module._compile</code></td><td>a última etapa do carregamento do arquivo</td><td>pode ignorar: é o “fim” da pilha</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada propriedade do erro carrega</caption>
+<thead>
+<tr><th>Propriedade</th><th>Para quem</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>erro.message</code></td><td>a pessoa que lê o log</td><td><code>'preco invalido em Camiseta'</code></td></tr>
+<tr><td><code>erro.name</code></td><td>quem separa os tipos</td><td><code>'TypeError'</code>, <code>'AssertionError'</code></td></tr>
+<tr><td><code>erro.code</code></td><td>o programa, que compara</td><td><code>'PRECO_INVALIDO'</code>, <code>'ENOENT'</code></td></tr>
+<tr><td><code>erro.cause</code></td><td>quem quer o motivo original</td><td>outro <code>Error</code></td></tr>
+<tr><td><code>erro.stack</code></td><td>quem quer a linha</td><td>texto com uma linha por registro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>NaN</code> no resultado</td><td>texto entrou numa conta</td><td>imprimir <code>typeof</code> do valor suspeito</td></tr>
+<tr><td><code>Cannot read properties of undefined</code></td><td>o <code>find</code> não achou, ou a chave não existe</td><td>conferir o dado antes de acessar a propriedade</td></tr>
+<tr><td>o <code>debugger</code> não para</td><td>faltou <code>--inspect</code> / DevTools conectado</td><td><code>node --inspect-brk app.js</code></td></tr>
+<tr><td>o log tem 400 linhas iguais</td><td>sem etiqueta e sem identificador</td><td>incluir nome da etapa e do item</td></tr>
+<tr><td>o erro aparece como “deu erro”</td><td><code>catch</code> trocando a mensagem</td><td><code>console.error(erro)</code> e <code>exitCode = 1</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete o log que mostra o tipo do valor suspeito:
+<code>console.log('[total]', <input data-answer="typeof"> total, total);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a busca pela primeira linha da pilha que cita o seu arquivo:
+<code>erro.stack.split('\n').<input data-answer="find">((l) =&gt; l.includes('app.js'))</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que a primeira linha da pilha, depois da mensagem, indica?</p>
+<label><input type="radio" name="q1"> A versão do Node que rodou o programa</label>
+<label><input type="radio" name="q1"> A função e a posição onde o erro estourou</label>
+<label><input type="radio" name="q1"> O arquivo de log que recebeu o erro</label>
+<label><input type="radio" name="q1"> O tempo que o programa levou</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. Para que serve o <code>erro.code</code>?</p>
+<label><input type="radio" name="q2"> Para o Node escolher a cor da mensagem</label>
+<label><input type="radio" name="q2"> Para substituir a mensagem na tela</label>
+<label><input type="radio" name="q2"> Para o programa comparar e decidir o que fazer, sem depender do texto</label>
+<label><input type="radio" name="q2"> Para guardar a pilha do erro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Quando o <code>debugger</code> para o programa?</p>
+<label><input type="radio" name="q3"> Quando existe um depurador conectado (por exemplo, <code>--inspect</code>)</label>
+<label><input type="radio" name="q3"> Sempre que o programa chega na linha</label>
+<label><input type="radio" name="q3"> Só em módulo ES</label>
+<label><input type="radio" name="q3"> Só quando o arquivo tem mais de cem linhas</label>
+</div>
+
+<h2>Missão final: o erro que conta a história</h2>
+<p>O erro de preço inválido hoje diz só “preco invalido”, e a Ana não sabe qual produto nem o que veio
+no lugar. A caixa abaixo imprime essa mensagem curta; sua tarefa é montar o erro com
+<code>code</code> e <code>cause</code> e imprimir a causa.</p>
+<div class="trynode" data-modo="js" data-goal="texto:causa: recebi string">
+<p class="try-task"><strong>Missão:</strong> no <code>throw</code>, crie o erro com a mensagem
+<code>preco invalido em Camiseta</code>, um <code>code</code> e uma <code>cause</code> dizendo o tipo
+recebido. No <code>catch</code>, imprima <code>causa: recebi string</code>.</p>
+<pre class="net">
+function precoDe(produto) {
+  if (typeof produto.preco !== 'number') {
+    throw new Error('preco invalido');
+  }
+  return produto.preco;
+}
+
+try {
+  precoDe({ nome: 'Camiseta', preco: 'R$ 59,90' });
+} catch (erro) {
+  console.log(erro.message);
+}
+</pre>
+<pre class="out">
+preco invalido
+</pre>
+<pre class="solucao">
+function precoDe(produto) {
+  if (typeof produto.preco !== 'number') {
+    const erro = new Error('preco invalido em ' + produto.nome);
+    erro.code = 'PRECO_INVALIDO';
+    erro.cause = new Error('recebi ' + typeof produto.preco);
+    throw erro;
+  }
+  return produto.preco;
+}
+
+try {
+  precoDe({ nome: 'Camiseta', preco: 'R$ 59,90' });
+} catch (erro) {
+  console.log('causa:', erro.cause.message);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Depurar é seguir o dado, não reler o arquivo: abra janelas pequenas até o defeito ficar entre duas.</li>
+  <li><code>console.log</code> com etiqueta, identificador e <code>typeof</code> acha o dado errado em uma execução.</li>
+  <li>A pilha do erro vem de graça: a primeira linha com o seu arquivo é onde estourou, a seguinte é quem chamou.</li>
+  <li><code>erro.stack.split('\n').find(…)</code> extrai só a linha do seu arquivo, que é o que vale num log.</li>
+  <li>Um bom <code>throw</code> carrega mensagem com contexto, <code>code</code> estável e <code>cause</code> com o motivo original.</li>
+  <li><code>debugger</code> só para com depurador conectado; <code>node --inspect</code> abre a porta e o DevTools se conecta.</li>
+  <li><code>--inspect-brk</code> para na primeira linha; os quatro botões são continuar, passar por cima, entrar e sair.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

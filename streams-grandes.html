@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streams grandes | Guia Node.js</title>
+<meta name="description" content="Ler arquivos grandes no Node.js com streams: createReadStream, pedaços de 64 KB, linhas cortadas entre pedaços, pipe e por que readFile de 200 MB derruba o processo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Streams grandes</span></h1>
+<p class="intro">Todo dia 1º a Ana exporta os pedidos do mês para mandar à contabilidade. O arquivo de hoje
+tem 506 KB e o <code>readFileSync</code> que ela escreveu há dois anos nunca deu problema: abre em um piscar
+de olhos, vira string, vira planilha. Em janeiro o pedido era outro — o fechamento do ano, 200 MB, doze
+meses de venda — e o processo morreu com <code>JavaScript heap out of memory</code> antes de gravar a
+primeira linha do relatório. Nesta aula você aprende o que o Node faz quando lê um arquivo em pedaços, por
+que isso muda tudo em arquivos grandes e onde o stream <em>não</em> ajuda.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que <code>readFileSync</code> realmente faz com o arquivo inteiro na memória.</li>
+  <li>Como o <code>createReadStream</code> entrega o mesmo arquivo em pedaços de 64 KB.</li>
+  <li>Por que uma linha pode chegar cortada em dois pedaços e como juntar a sobra.</li>
+  <li>Ligar leitura e escrita com <code>pipe</code> e o que é contrapressão.</li>
+  <li>Por que 200 MB de arquivo não cabem num processo com 512 MB de heap.</li>
+  <li>O que o stream não resolve: guardar tudo, ordenar e arquivos pequenos.</li>
+  <li>Os erros: acumular com <code>+=</code>, interpretar cada pedaço como linha e medir tamanho em caracteres.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira do depósito</h2>
+<p>Uma loja grande não traz o caminhão inteiro para dentro do salão. Ela põe uma esteira: as caixas entram
+uma a uma, são conferidas, e saem. O salão nunca precisa de espaço para o caminhão todo — só para a caixa que
+está passando agora. Se a esteira for mais rápida que o conferente, as caixas se acumulam na entrada e a
+esteira para sozinha, até o conferente acompanhar.</p>
+<p>No Node, a esteira se chama <strong>stream</strong>. Em vez de pedir “me dê o arquivo”, você pede “me avise
+quando tiver um pedaço”. O sistema operacional lê do disco alguns kilobytes por vez e entrega ao seu código;
+enquanto o pedaço é processado, o resto do arquivo continua no disco. O stream tem ainda o freio automático:
+quando o destino está ocupado, a leitura espera — isso é <strong>contrapressão</strong> (<em>backpressure</em>).</p>
+<p>O <code>readFile</code> faz o contrário: encomenda o caminhão inteiro e o descarrega no salão. Funciona
+enquanto o caminhão couber. O trabalho desta aula é trocar um pelo outro com as mãos, olhando os números
+reais de cada passo.</p>
+
+<h2>1. O arquivo de hoje cabe na memória</h2>
+<p>Primeiro, o tamanho do problema. O relatório do mês é um CSV com uma linha de cabeçalho e vinte mil
+pedidos, gerado pelo próprio programa para você poder repetir a experiência:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+const texto = fs.readFileSync('pedidos.csv', 'utf8');
+console.log('bytes: ' + fs.statSync('pedidos.csv').size);
+console.log('linhas: ' + texto.trim().split('\n').length);
+
+$ node exportar.js
+bytes: 517809
+linhas: 20001</pre>
+<p>Meio megabyte, vinte mil e uma linhas. <code>readFileSync</code> devolve uma string com o arquivo inteiro e
+o programa segue como se nada tivesse acontecido — porque, nesse tamanho, nada aconteceu. A conta perigosa é
+a curva: o dobro de linhas é o dobro de memória, e a memória é linear no tamanho do arquivo.</p>
+<p>O mesmo código em versão assíncrona, <code>fs.readFile</code>, não muda nada nessa conta: a diferença é
+esperar sem travar o processo, não ocupar menos. Quem lê em pedaços é outro módulo.</p>
+
+<h2>2. O mesmo arquivo em pedaços</h2>
+<p><code>fs.createReadStream</code> devolve um objeto que emite eventos. O primeiro deles é
+<code>'data'</code>, e cada emissão traz um pedaço do arquivo — um <code>Buffer</code>, não uma string:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+const tamanhos = [];
+const stream = fs.createReadStream('pedidos.csv');
+stream.on('data', (p) =&gt; tamanhos.push(p.length));
+stream.on('end', () =&gt; {
+  console.log('pedacos: ' + tamanhos.length);
+  console.log('tamanhos: ' + tamanhos.join(', '));
+});
+
+$ node pedacos.js
+pedacos: 8
+tamanhos: 65536, 65536, 65536, 65536, 65536, 65536, 65536, 59057</pre>
+<p>Sete pedaços cheios de 65 536 bytes (64 KB) e um último com o que sobrou, 59 057. Nenhum pedaço tem o
+tamanho do arquivo: é a esteira funcionando. O tamanho do pedaço é uma decisão do Node, não do seu código —
+na caixa do guia ele é sempre 64 KB, e o último pedaço é sempre menor.</p>
+<p>No Node de verdade o tamanho é ajustável com a opção <code>highWaterMark</code>. Isso <strong>não roda na
+caixa do guia</strong> — as opções de <code>createReadStream</code> são ignoradas aqui — mas o comando é este:</p>
+<pre data-title="no seu terminal — transcrição">$ node -e "const s = require('node:fs').createReadStream('pedidos.csv', { highWaterMark: 16 * 1024 }); s.on('data', p =&gt; console.log(p.length))"
+16384
+16384
+...</pre>
+<p>Dezesseis kilobytes por pedaço em vez de 64: mais viagens ao disco, menos memória por vez. O padrão de
+64 KB é um bom meio de caminho para a maioria dos casos — não mexa sem medir.</p>
+
+<h2>3. Linhas que atravessam pedaços</h2>
+<p>Aqui mora a surpresa que estraga a primeira versão de todo mundo. O stream não sabe o que é uma linha: ele
+corta o arquivo a cada 64 KB, onde calhar. Uma linha de pedido pode começar no fim de um pedaço e terminar no
+começo do seguinte:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let cortados = 0, pedacos = 0;
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  pedacos++;
+  if (!String(p).endsWith('\n')) cortados++;
+});
+s.on('end', () =&gt; {
+  console.log('pedacos: ' + pedacos);
+  console.log('pedacos que terminam no meio de uma linha: ' + cortados);
+});
+
+$ node cortados.js
+pedacos: 8
+pedacos que terminam no meio de uma linha: 7</pre>
+<p>Sete dos oito pedaços terminam no meio de uma linha. Se o seu código faz <code>split('\n')</code> e conta
+o que achou, a última parte de cada pedaço vira um registro quebrado — e o começo dele foi contado no pedaço
+anterior. O conserto é guardar a sobra e colar no pedaço seguinte:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let n = 0, sobre = '';
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  const partes = (sobre + String(p)).split('\n');
+  sobre = partes.pop();
+  for (const l of partes) if (l) n++;
+});
+s.on('end', () =&gt; {
+  if (sobre) n++;
+  console.log('linhas: ' + n);
+});
+
+$ node contar.js
+linhas: 20001</pre>
+<p>Vinte mil e uma linhas, o número certo. O padrão tem quatro peças e vale decorar, porque ele se repete em
+toda leitura de arquivo em pedaços:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>sobre + String(p)</code></dt>
+  <dd>O pedaço novo entra <em>depois</em> da sobra do pedaço anterior. Sem essa colagem, a linha partida em
+  dois nunca é lida por inteiro.</dd>
+  <dt data-n="2"><code>.split('\n')</code></dt>
+  <dd>Corta o texto em linhas. A última posição do array é suspeita por definição: pode ser uma linha
+  completa ou o começo de uma linha que continua no próximo pedaço — você ainda não sabe.</dd>
+  <dt data-n="3"><code>sobre = partes.pop()</code></dt>
+  <dd>Tira a última posição do array e guarda para a próxima rodada. Processar só depois do <code>pop</code>
+  é o que garante que cada linha é tratada uma única vez, inteira.</dd>
+  <dt data-n="4"><code>if (sobre) n++</code> no <code>end</code></dt>
+  <dd>No fim do arquivo não há próximo pedaço para colar, então a sobra — se não estiver vazia — é a última
+  linha. Esquecer esse passo perde exatamente uma linha, sempre.</dd>
+</dl>
+<p>Repare no <code>if (l)</code> dentro do laço: quando um pedaço termina exatamente numa quebra de linha, a
+última parte vira string vazia. Contar vazio como registro infla o total — é o mesmo descuido que aparece
+nos cenários mais adiante.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:linhas: 20001">
+<p class="try-task"><strong>Missão:</strong> o contador abaixo trata cada pedaço como se fosse o arquivo
+inteiro e imprime <code>linhas: 20008</code>. Conserte a contagem para <code>linhas: 20001</code> guardando a
+sobra de cada pedaço.</p>
+<pre class="net">
+const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let n = 0;
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  for (const l of String(p).split('\n')) if (l) n++;
+});
+s.on('end', () =&gt; console.log('linhas: ' + n));
+</pre>
+<pre class="out">
+linhas: 20008
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let n = 0, sobre = '';
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  const partes = (sobre + String(p)).split('\n');
+  sobre = partes.pop();
+  for (const l of partes) if (l) n++;
+});
+s.on('end', () =&gt; {
+  if (sobre) n++;
+  console.log('linhas: ' + n);
+});
+</pre>
+</div>
+
+<h2>4. Escrevendo aos poucos: <code>pipe</code></h2>
+<p>Ler em pedaços só resolve metade do problema se a saída também acumula. <code>pipe</code> liga a saída de
+um stream à entrada de outro: cada pedaço lido é escrito imediatamente, e nada fica guardado:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let escritas = 0, bytes = 0;
+const destino = {
+  write(p) { escritas++; bytes += p.length; },
+  end() { console.log('escritas: ' + escritas); console.log('bytes: ' + bytes); }
+};
+fs.createReadStream('pedidos.csv').pipe(destino);
+
+$ node copiar.js
+escritas: 8
+bytes: 517809</pre>
+<p>Oito escritas, os mesmos 517 809 bytes, e em nenhum momento o arquivo inteiro esteve na memória do
+programa. O objeto <code>destino</code> é o mínimo que <code>pipe</code> precisa: um <code>write</code> para
+receber e um <code>end</code> para fechar. Qualquer coisa com esses dois métodos serve — inclusive um arquivo
+de verdade, uma resposta HTTP ou um compactador.</p>
+<p>É nesse caminho que entra a contrapressão: se o <code>write</code> do destino demora, o <code>pipe</code>
+para de pedir pedaços até ele terminar. Você não escreve esse freio; ele vem de graça no <code>pipe</code>.
+No Node de verdade, <code>stream.pipeline</code> faz o mesmo trabalho e ainda propaga erro dos dois lados —
+a caixa do guia não tem <code>pipeline</code> com <code>Writable</code>, então aqui a demonstração fica no
+<code>pipe</code>, que é o mesmo mecanismo.</p>
+
+<h2>5. Por que 200 MB não pode ser <code>readFile</code></h2>
+<p>Faça a conta do fechamento do ano antes de rodar o programa:</p>
+<pre class="term">const hoje = 517809;
+const mesQueVem = 200 * 1024 * 1024;
+console.log('hoje: ' + (hoje / 1024).toFixed(0) + ' KB');
+console.log('mes que vem: ' + (mesQueVem / 1024 / 1024).toFixed(0) + ' MB');
+console.log('vezes maior: ' + Math.round(mesQueVem / hoje));
+console.log('buffer + string: ' + ((mesQueVem * 3) / 1024 / 1024).toFixed(0) + ' MB');
+
+$ node conta.js
+hoje: 506 KB
+mes que vem: 200 MB
+vezes maior: 405
+buffer + string: 600 MB</pre>
+<p>Quatrocentas e cinco vezes o arquivo de hoje. E o custo não é 200 MB: o <code>readFile</code> guarda os
+bytes crus e ainda cria a string com <code>utf8</code>, que em JavaScript ocupa cerca de dois bytes por
+caractere. Por isso a última linha da conta usa três vezes o tamanho do arquivo — é a estimativa honesta do
+que fica vivo ao mesmo tempo. Seiscentos megabytes num processo cujo espaço para objetos JavaScript é bem
+menor que isso.</p>
+<p>O teto do heap se ajusta na linha de comando, e <strong>isso não roda na caixa do guia</strong>:</p>
+<pre data-title="no seu terminal — transcrição">$ node --max-old-space-size=512 exportar.js
+$ node --max-old-space-size=2048 exportar.js</pre>
+<p>Com teto de 512 MB, o processo da Ana morre no meio do arquivo e imprime
+<code>FATAL ERROR: Reached heap limit — JavaScript heap out of memory</code>. Com 2 GB ele passa — até o
+arquivo virar 2 GB no ano seguinte. O stream não tem esse problema porque o pico de memória não depende do
+tamanho do arquivo: são sempre 64 KB por vez, mais o que o seu código decidir guardar. É essa a frase para
+levar: <em>com stream, o custo é do pedaço; com readFile, o custo é do arquivo</em>.</p>
+
+<h2>6. O que o stream não resolve</h2>
+<p>Stream resolve o tamanho da leitura, não o que você faz com os dados. Este programa lê em pedaços
+certinhos e mesmo assim enche a memória:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+const guardados = [];
+let sobre = '';
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  const partes = (sobre + String(p)).split('\n');
+  sobre = partes.pop();
+  for (const l of partes) {
+    if (!l || l === 'id;produto;qtd;preco') continue;
+    const [id, produto, qtd, preco] = l.split(';');
+    guardados.push({ id: Number(id), produto, qtd: Number(qtd), preco: Number(preco) });
+  }
+});
+s.on('end', () =&gt; {
+  const bytes = guardados.reduce((soma, x) =&gt; soma + Buffer.byteLength(JSON.stringify(x)), 0);
+  console.log('guardados: ' + guardados.length);
+  console.log('memoria: ' + (bytes / 1024 / 1024).toFixed(1) + ' MB');
+});
+
+$ node guardar.js
+guardados: 20000
+memoria: 1.1 MB</pre>
+<p>Um megabyte e um décimo para os vinte mil pedidos do mês — o dobro do CSV, porque cada registro virou
+objeto com quatro campos. Num arquivo de 200 MB seriam uns 110 MB guardados, e o stream não tem culpa nenhuma
+disso. Se o relatório só precisa somar valores, não guarde os registros: some e descarte a linha. Se precisa
+ordenar, aí não tem jeito — ordenar exige todos os registros, e a solução deixa de ser stream e passa a ser
+banco de dados ou ordenação externa por arquivos temporários.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quando cada um é a resposta</caption>
+<thead>
+<tr><th>Situação</th><th><code>readFile</code></th><th><code>createReadStream</code></th></tr>
+</thead>
+<tbody>
+<tr><td>arquivo de configuração de 2 KB</td><td>sim, simples</td><td>exagero</td></tr>
+<tr><td>CSV de 500 KB para somar</td><td>funciona</td><td>também, e já escala</td></tr>
+<tr><td>exportação de 200 MB</td><td>estoura o heap</td><td>sim</td></tr>
+<tr><td>precisa ordenar tudo antes de responder</td><td>só se couber</td><td>não resolve sozinho</td></tr>
+<tr><td>precisa do primeiro byte rápido</td><td>espera o arquivo inteiro</td><td>responde no primeiro pedaço</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Eventos de um stream de leitura</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que chega, na ordem em que chega</caption>
+<thead>
+<tr><th>Evento</th><th>Quando dispara</th><th>O que traz</th></tr>
+</thead>
+<tbody>
+<tr><td><code>'data'</code></td><td>a cada pedaço lido</td><td>um <code>Buffer</code> de até 64 KB</td></tr>
+<tr><td><code>'end'</code></td><td>depois do último pedaço</td><td>nada — é a hora de fechar a conta</td></tr>
+<tr><td><code>'error'</code></td><td>quando a leitura falha</td><td>um <code>Error</code> com <code>code</code></td></tr>
+<tr><td><code>'close'</code></td><td>quando o arquivo é liberado</td><td>nada</td></tr>
+</tbody>
+</table>
+</div>
+<p>Sem um ouvinte de <code>'error'</code>, uma falha de leitura derruba o processo — no Node de verdade ela
+vira uma exceção não tratada. O laboratório é mais direto: abrir um arquivo que não existe falha na hora, com
+<code>Error: ENOENT: no such file or directory</code>, então o erro nunca passa despercebido ali. No seu
+servidor, registre o ouvinte.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: acumular com <code>+=</code> e chamar de stream</strong>
+<p>A leitura é em pedaços, mas cada pedaço é colado numa string. No fim, o programa tem o arquivo inteiro na
+memória — e ainda pagou o custo de oito concatenações:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let tudo = '';
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; { tudo += p; });
+s.on('end', () =&gt; {
+  console.log('caracteres acumulados: ' + tudo.length);
+  console.log('linhas: ' + tudo.trim().split('\n').length);
+});
+
+$ node acumular.js
+caracteres acumulados: 517809
+linhas: 20001</pre>
+<p>Funciona hoje porque o arquivo é pequeno; com 200 MB, <code>tudo</code> vira uma string gigante e o
+processo morre do mesmo jeito que com <code>readFile</code>. Stream de verdade processa cada pedaço e o
+descarta: guarde contadores e somas, não o texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: cada pedaço é um arquivo</strong>
+<p>Interpretar o pedaço como se fosse o arquivo inteiro cria registros quebrados e muda o resultado da
+contabilidade:</p>
+<pre class="term">const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+const pedidos = [];
+let primeiro = true;
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  for (const l of String(p).split('\n')) {
+    if (!l) continue;
+    if (primeiro) { primeiro = false; continue; }
+    const [id, produto, qtd, preco] = l.split(';');
+    pedidos.push({ id: Number(id), produto, qtd: Number(qtd), preco: Number(preco), quebrado: l.split(';').length !== 4 });
+  }
+});
+s.on('end', () =&gt; {
+  const quebrados = pedidos.filter((x) =&gt; x.quebrado).length;
+  const total = pedidos.reduce((soma, x) =&gt; soma + (Number.isNaN(x.preco) ? 0 : x.preco), 0);
+  console.log('pedidos: ' + pedidos.length);
+  console.log('quebrados: ' + quebrados);
+  console.log('total: R$ ' + total.toFixed(2));
+});
+
+$ node quebrado.js
+pedidos: 20007
+quebrados: 10
+total: R$ 597910.30</pre>
+<p>Sete registros a mais e dez quebrados, e o total fecha R$ 89,70 abaixo do certo — uma diferença pequena o
+bastante para ninguém notar e grande o bastante para dar trabalho na auditoria. Com o <code>sobre</code>, os
+mesmos dados dão <code>pedidos: 20000</code>, <code>quebrados: 0</code> e
+<code>total: R$ 598000.00</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: tamanho medido em caracteres</strong>
+<p><code>string.length</code> conta caracteres; <code>Buffer.byteLength</code> conta bytes. Com acentos, os
+dois números não são o mesmo:</p>
+<pre class="term">const fs = require('node:fs');
+fs.writeFileSync('acentos.csv', 'Açaí;Pão de queijo;café\nAçaí;Pão de queijo;café\nAçaí;Pão de queijo;café\n');
+const texto = fs.readFileSync('acentos.csv', 'utf8');
+console.log('caracteres: ' + texto.length);
+console.log('bytes: ' + Buffer.byteLength(texto));
+
+$ node acentos.js
+caracteres: 72
+bytes: 84</pre>
+<p>Doze bytes de diferença, 14% a menos. Um limite de “arquivo até 10 MB” medido em <code>.length</code>
+aceita arquivos maiores que o combinado; um log de “bytes lidos” que soma <code>p.length</code> de um
+<code>Buffer</code> está certo, mas o mesmo <code>.length</code> sobre a string convertida mente. Em pedaço
+de <code>Buffer</code>, <code>length</code> é byte; em string, é caractere.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: sem ouvinte de <code>error</code></strong>
+<p>Um stream sem <code>s.on('error', ...)</code> transforma qualquer falha de disco numa queda do processo,
+no meio de outros pedidos sendo atendidos. O sintoma no painel é um reinício sem stack útil, porque a
+exceção estourou fora do seu <code>try/catch</code>. Trate o evento e, quando houver destino, prefira
+<code>pipeline</code>, que fecha os dois lados e entrega o erro num único lugar.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>contagem de linhas maior que o esperado</td><td><code>split</code> por pedaço, sem <code>sobre</code></td><td>colar a sobra antes de dividir</td></tr>
+<tr><td>uma linha sempre perdida no fim</td><td>a sobra não foi processada no <code>'end'</code></td><td><code>if (sobre) n++</code></td></tr>
+<tr><td>heap crescendo mesmo com stream</td><td>os pedaços estão sendo acumulados</td><td>somar e descartar, não <code>+=</code></td></tr>
+<tr><td>processo morre em arquivo grande</td><td><code>readFile</code> ainda no caminho</td><td><code>createReadStream</code> + <code>pipe</code></td></tr>
+<tr><td>tamanho do arquivo menor que o real</td><td><code>string.length</code> em vez de <code>Buffer.byteLength</code></td><td>medir bytes</td></tr>
+<tr><td>processo cai sem stack útil</td><td>stream sem ouvinte de <code>'error'</code></td><td>tratar o evento ou usar <code>pipeline</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para guardar a sobra de cada pedaço antes de processar as linhas:
+<code>sobre = partes.<input data-answer="pop()|pop">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual opção do <code>createReadStream</code> define o tamanho do pedaço?
+<code>{ <input data-answer="highWaterMark">: 16384 }</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que uma linha pode chegar partida em dois pedaços?</p>
+<label><input type="radio" name="q1"> Porque o Node lê o arquivo em ordem alfabética</label>
+<label><input type="radio" name="q1"> Porque o corte é por tamanho em bytes, não por linha</label>
+<label><input type="radio" name="q1"> Porque o disco entrega os bytes fora de ordem</label>
+<label><input type="radio" name="q1"> Porque o <code>utf8</code> quebra as linhas longas</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que a contrapressão faz num <code>pipe</code>?</p>
+<label><input type="radio" name="q2"> Aumenta o tamanho dos pedaços quando o destino é rápido</label>
+<label><input type="radio" name="q2"> Junta todos os pedaços antes de escrever</label>
+<label><input type="radio" name="q2"> Segura a leitura enquanto o destino não termina de escrever</label>
+<label><input type="radio" name="q2"> Descarta pedaços quando o destino está cheio</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um stream que acumula os registros num array resolve o problema de memória?</p>
+<label><input type="radio" name="q3"> Não: o pico de memória passa a ser o dos registros guardados</label>
+<label><input type="radio" name="q3"> Sim: o stream sempre usa 64 KB</label>
+<label><input type="radio" name="q3"> Sim, desde que o array seja <code>const</code></label>
+<label><input type="radio" name="q3"> Só se o arquivo tiver menos de 1 GB</label>
+</div>
+
+<h2>Missão final: somar sem carregar o arquivo</h2>
+<p>O programa abaixo lê o CSV inteiro com <code>readFileSync</code> para somar os preços. Faça a mesma soma
+com <code>createReadStream</code>, sem nunca ter o arquivo todo em memória, e imprima também o maior pedaço
+lido.</p>
+<div class="trynode" data-modo="js" data-goal="texto:maior pedaco: 65536">
+<p class="try-task"><strong>Missão:</strong> troque o <code>readFileSync</code> por leitura em pedaços e faça
+a saída terminar com <code>maior pedaco: 65536</code>, mantendo <code>total: R$ 598000.00</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+const texto = fs.readFileSync('pedidos.csv', 'utf8');
+const dados = texto.trim().split('\n').slice(1);
+const total = dados.reduce((soma, l) =&gt; soma + Number(l.split(';')[3]), 0);
+console.log('total: R$ ' + total.toFixed(2));
+console.log('maior pedaco: ' + Buffer.byteLength(texto));
+</pre>
+<pre class="out">
+total: R$ 598000.00
+maior pedaco: 517809
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const linhas = ['id;produto;qtd;preco'];
+for (let i = 1; i &lt;= 20000; i++) linhas.push(i + ';Caneca ' + i + ';' + (i % 7 + 1) + ';29.90');
+fs.writeFileSync('pedidos.csv', linhas.join('\n') + '\n');
+
+let total = 0, maior = 0, sobre = '', primeiro = true;
+const s = fs.createReadStream('pedidos.csv');
+s.on('data', (p) =&gt; {
+  if (p.length &gt; maior) maior = p.length;
+  const partes = (sobre + String(p)).split('\n');
+  sobre = partes.pop();
+  for (const l of partes) {
+    if (!l) continue;
+    if (primeiro) { primeiro = false; continue; }
+    total += Number(l.split(';')[3]);
+  }
+});
+s.on('end', () =&gt; {
+  console.log('total: R$ ' + total.toFixed(2));
+  console.log('maior pedaco: ' + maior);
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>readFile</code> guarda o arquivo inteiro: o pico de memória é o tamanho do arquivo (vezes dois ou três, com a string).</li>
+  <li><code>createReadStream</code> entrega pedaços de 64 KB e emite <code>'data'</code>, <code>'end'</code>, <code>'error'</code> e <code>'close'</code>.</li>
+  <li>O corte é por bytes, não por linha: sete dos oito pedaços do CSV de 500 KB terminaram no meio de uma linha.</li>
+  <li>O padrão é <code>sobre + pedaço</code>, <code>split('\n')</code>, <code>sobre = pop()</code> e tratar a sobra no <code>'end'</code>.</li>
+  <li><code>pipe</code> liga leitura e escrita com contrapressão de graça; <code>pipeline</code> faz o mesmo e propaga erro.</li>
+  <li>Stream não reduz o que você guarda: ler em pedaços e acumular registros dá <code>1,1 MB</code> para vinte mil pedidos.</li>
+  <li>Meça bytes com <code>Buffer.byteLength</code>; <code>string.length</code> conta caracteres e subestima acentos.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Callbacks | Guia Node.js</title>
+<meta name="description" content="Callbacks no Node.js: por que a função devolve undefined, a ordem da saída, o padrão erro primeiro, o aninhamento em escada e o try/catch que não pega o erro assíncrono.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Callbacks</span></h1>
+<p class="intro">A Ana queria uma função que respondesse o preço do produto, e escreveu a mais natural de
+todas: <code>buscarProduto(1)</code> devolve o produto, pronto para usar. O que ela recebeu foi
+<code>undefined</code> — e, na linha seguinte, um <code>TypeError</code> dizendo que não dá para ler
+<code>preco</code> de nada. O produto existia; o problema era o horário: a resposta ainda não tinha chegado
+quando a função devolveu. Nesta aula a Ana aprende a não esperar pelo resultado: ela deixa um
+<strong>recado</strong> — uma função para chamar quando o dado chegar. Esse recado é o callback, e ele tem
+regras que o Node inteiro segue.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que a função devolve <code>undefined</code> antes de o dado chegar.</li>
+  <li>Como passar uma função para outra e por que a ordem da saída surpreende.</li>
+  <li>O padrão <strong>erro primeiro</strong>: <code>(erro, dado)</code> e o <code>return</code> cedo.</li>
+  <li>O mesmo formato no <code>fs.readFile</code>, que você já usou sem olhar a assinatura.</li>
+  <li>Por que os callbacks aninham e como a escada cresce.</li>
+  <li>Os erros clássicos: callback chamado duas vezes, callback que nunca é chamado e o <code>try/catch</code> que não pega nada.</li>
+  <li>Como transformar um callback em promessa com <code>util.promisify</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o recado no balcão</h2>
+<p>Na loja da Ana, o fornecedor não entrega na hora. Ela encomenda as canecas e ele diz: “chega na
+quinta”. Ela não fica parada no balcão esperando; segue atendendo, e na quinta alguém liga. Para isso
+funcionar, ela deixa escrito o que fazer quando a encomenda chegar — e o recado tem sempre a mesma forma:
+<em>se der errado, faça isto; se der certo, faça aquilo</em>. O primeiro item do recado é a má notícia,
+porque é a que não pode ser esquecida.</p>
+<p>Um callback é esse recado. Você entrega uma função para outra função e volta para o que estava fazendo.
+Quando o dado chega — do disco, da rede, do banco —, quem recebeu o recado chama a sua função com o
+resultado. O programa não para: ele segue para a linha seguinte, e é justamente por isso que a variável
+ainda está vazia quando você olha para ela.</p>
+<p>Daí vêm as três regras desta aula. Primeira: <strong>o resultado só existe dentro do callback</strong>;
+quem tenta usar fora dele tem <code>undefined</code>. Segunda: <strong>o erro vem primeiro</strong>, para
+ninguém esquecer de olhar. Terceira: <strong>o recado pode ser chamado uma vez só</strong> — quem chama duas
+vezes, ou nunca, quebra o combinado.</p>
+
+<h2>1. O problema: a função devolve antes de o dado chegar</h2>
+<p>Este é o código que a Ana escreveu, com o erro que ele produz de verdade:</p>
+<pre class="term">function buscarProduto(id) {
+  let achado;
+  setTimeout(() =&gt; {
+    achado = { id: id, nome: 'Caneca', preco: 29.9 };
+  }, 10);
+  return achado;
+}
+
+const produto = buscarProduto(1);
+console.log('o produto é: ' + produto);
+console.log('o preço é: ' + produto.preco);
+
+$ node sincrono.js
+o produto é: undefined
+TypeError: Cannot read properties of undefined (reading 'preco')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:13:37)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « as linhas internas do Node foram cortadas</pre>
+<p>O <code>return achado</code> roda na mesma hora em que a função é chamada, e nesse instante
+<code>achado</code> ainda vale <code>undefined</code> — o <code>setTimeout</code> só vai rodar depois. Dez
+milissegundos depois, a atribuição acontece, mas ninguém está mais olhando: a função já devolveu, o
+<code>console.log</code> já imprimiu. O valor chegou tarde para quem pediu.</p>
+<p>A conclusão não é “esperar mais”: não existe <code>sleep</code> que resolva, porque o JavaScript tem uma
+linha de execução só. Se ela parar para esperar, ninguém mais atende ninguém. O jeito é inverter o controle
+— em vez de a função devolver o dado, ela recebe o que fazer com ele.</p>
+
+<h2>2. A função recebe outra função</h2>
+<p>O segundo parâmetro é uma função, e é ela que vai rodar quando o dado chegar. O nome não importa
+(<code>cb</code>, <code>callback</code>, <code>quandoChegar</code>), mas a posição sim: é sempre o
+<strong>último</strong> parâmetro:</p>
+<pre class="term">function buscarProduto(id, quandoChegar) {
+  setTimeout(() =&gt; {
+    quandoChegar({ id: id, nome: 'Caneca', preco: 29.9 });
+  }, 10);
+}
+
+console.log('1 antes de pedir');
+buscarProduto(1, (produto) =&gt; {
+  console.log('3 chegou: ' + produto.nome + ' por R$ ' + produto.preco.toFixed(2));
+});
+console.log('2 depois de pedir');
+
+$ node callback.js
+1 antes de pedir
+2 depois de pedir
+3 chegou: Caneca por R$ 29.90</pre>
+<p>A ordem da saída é a lição inteira. O <code>1</code> e o <code>2</code> rodam na hora; o <code>3</code>
+só depois, quando o <code>setTimeout</code> dispara e chama o recado. O programa nunca parou — a linha que
+veio depois de <code>buscarProduto</code> executou antes do callback, e isso é o normal, não um defeito.</p>
+<p>Repare também no que o callback recebe: um objeto com <code>nome</code> e <code>preco</code>, pronto
+para usar. Dentro do callback, o dado existe; fora, não. É dentro que a conta é feita.
+<code>toFixed(2)</code> continua sendo formatação, não arredondamento de dinheiro.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>function buscarProduto(id, quandoChegar)</code></dt>
+  <dd>O callback é o último parâmetro, sempre. Quem chama passa o <code>id</code> e a função; quem é chamado
+  guarda a função e a chama depois.</dd>
+  <dt data-n="2"><code>quandoChegar({ id: id, nome: … })</code></dt>
+  <dd>A chamada do callback. Tudo o que vier aqui vira argumento da função do lado de fora — é o único canal
+  de volta que existe.</dd>
+  <dt data-n="3"><code>setTimeout(…, 10)</code></dt>
+  <dd>A espera de 10 ms faz o papel do disco ou da rede. Sem ela, o callback rodaria no mesmo instante e a
+  aula não teria o que mostrar; é também a forma mais simples de simular um serviço lento.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:na chegada: Caneca">
+<p class="try-task"><strong>Missão:</strong> a função abaixo recebe o recado, mas o programa tenta pegar o
+resultado pelo <code>return</code> e imprime <code>undefined</code>. Faça a linha sair como
+<code>na chegada: Caneca</code>, usando o callback.</p>
+<pre class="net">
+function buscarProduto(id, quandoChegar) {
+  setTimeout(() =&gt; quandoChegar('Caneca'), 10);
+}
+
+const nome = buscarProduto(1, (produto) =&gt; produto);
+console.log('na chegada: ' + nome);
+</pre>
+<pre class="out">
+na chegada: undefined
+</pre>
+<pre class="solucao">
+function buscarProduto(id, quandoChegar) {
+  setTimeout(() =&gt; quandoChegar('Caneca'), 10);
+}
+
+buscarProduto(1, (produto) =&gt; {
+  console.log('na chegada: ' + produto);
+});
+</pre>
+</div>
+
+<h2>3. Erro primeiro: <code>(erro, dado)</code></h2>
+<p>Toda função do Node que usa callback chama o callback com <strong>dois</strong> argumentos: o primeiro é
+o erro (ou <code>null</code>, se deu tudo certo) e o segundo é o resultado. A ordem parece invertida — o
+resultado é o que interessa — e é de propósito: assim não há como usar o resultado sem antes olhar o
+primeiro parâmetro.</p>
+<pre class="term">const estoque = { 1: { nome: 'Caneca', preco: 29.9 }, 2: { nome: 'Camiseta', preco: 59.9 } };
+
+function buscarProduto(id, cb) {
+  setTimeout(() =&gt; {
+    const produto = estoque[id];
+    if (!produto) {
+      const erro = new Error('produto ' + id + ' não existe');
+      erro.code = 'NAO_ACHADO';
+      cb(erro);
+      return;
+    }
+    cb(null, produto);
+  }, 10);
+}
+
+buscarProduto(2, (erro, produto) =&gt; {
+  if (erro) {
+    console.log('deu erro: ' + erro.code);
+    return;
+  }
+  console.log('achei: ' + produto.nome);
+});
+
+buscarProduto(9, (erro, produto) =&gt; {
+  if (erro) {
+    console.log('deu erro: ' + erro.code + ' (' + erro.message + ')');
+    return;
+  }
+  console.log('achei: ' + produto.nome);
+});
+
+$ node erroPrimeiro.js
+achei: Camiseta
+deu erro: NAO_ACHADO (produto 9 não existe)</pre>
+<p>Três coisas acontecem aqui ao mesmo tempo, e todas importam.</p>
+<p>A primeira: <code>cb(erro)</code> e <code>cb(null, produto)</code> — quando dá certo, o primeiro
+argumento é <code>null</code>, não <code>undefined</code> nem uma string vazia. É a convenção, e o
+<code>if (erro)</code> funciona com ela porque <code>null</code> é falso.</p>
+<p>A segunda: o <code>return</code> depois do <code>cb(erro)</code>. Ele encerra a função ali e impede que o
+código de sucesso rode por engano — o assunto do primeiro cenário de “Quando dá errado”.</p>
+<p>A terceira: o erro é um <code>Error</code> com <code>code</code>, não uma frase. Quem chama decide o que
+fazer olhando o código (<code>NAO_ACHADO</code>), não o texto em português. Isso é
+<a href="erros-customizados.html">Erros customizados</a>, e é o que permite tratar cada falha de um jeito
+sem comparar strings.</p>
+
+<h2>4. O mesmo formato no <code>fs</code></h2>
+<p>O <code>fs.readFile</code> que você já viu em <a href="ler-arquivo.html">Ler um arquivo</a> usa exatamente
+essa assinatura: caminho, encoding, callback — e o callback recebe erro primeiro:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.readFile('dados/produtos.json', 'utf8', (erro, texto) =&gt; {
+  if (erro) {
+    console.log('não consegui ler: ' + erro.code);
+    return;
+  }
+  const produtos = JSON.parse(texto);
+  console.log('li ' + produtos.length + ' produtos');
+});
+
+$ node lerCallback.js
+li 3 produtos</pre>
+<p>Compare com a sua própria função: qualquer nome de parâmetro, mesma ordem, mesmo <code>if (erro)</code>,
+mesmo <code>return</code>. Aprender uma função com callback é aprender as que existem no Node — a forma é
+sempre igual, e é por isso que o guia insiste nela.</p>
+<p>E o <code>JSON.parse</code> dentro do callback é obrigatório, não estilo: o texto só existe ali dentro.
+Quem tenta <code>JSON.parse</code> do lado de fora recebe <code>undefined</code> e um
+<code>SyntaxError</code> — é o problema do passo 1 outra vez.</p>
+
+<h2>5. A escada: quando um callback precisa do outro</h2>
+<p>O defeito do callback aparece na segunda dependência. Para montar a linha “Caneca: R$ 29,90, 12 em
+estoque”, a Ana precisa do nome, do preço e do estoque — e cada um chega por um recado separado. O resultado
+é uma escada, e cada degrau é uma chamada dentro da anterior:</p>
+<pre class="term">function nome(id, cb) { setTimeout(() =&gt; cb(null, 'Caneca'), 5); }
+function preco(id, cb) { setTimeout(() =&gt; cb(null, 29.9), 5); }
+function estoque(id, cb) { setTimeout(() =&gt; cb(null, 12), 5); }
+
+nome(1, (e1, n) =&gt; {
+  if (e1) return console.log('erro no nome');
+  preco(1, (e2, p) =&gt; {
+    if (e2) return console.log('erro no preço');
+    estoque(1, (e3, q) =&gt; {
+      if (e3) return console.log('erro no estoque');
+      console.log(n + ': R$ ' + p.toFixed(2) + ', ' + q + ' em estoque');
+    });
+  });
+});
+
+$ node escada.js
+Caneca: R$ 29.90, 12 em estoque</pre>
+<p>Funciona, e o recuo de cada nível é o mapa do problema: três níveis, três <code>if (e1)</code>, e o
+verdadeiro trabalho enterrado no meio. Com cinco dependências, o código ganha cinco níveis e vira o que se
+chama de pirâmide; com tratamento de erro em cada nível, a leitura fica impossível. O problema não é
+estético: é que cada <code>if</code> novo pode esquecer o <code>return</code>, e o defeito fica enterrado
+em um nível que ninguém está olhando.</p>
+<p>A saída é o assunto das próximas duas aulas: <a href="promises.html">Promises</a> achata a escada em
+encadeamento, e <a href="async-await.html">async/await</a> escreve a mesma coisa como se fosse código
+síncrono. O callback não desaparece — ele fica embaixo, escondido pelas duas.</p>
+<p>Se você já tem uma função de callback e quer a versão em promessa, o Node traz o tradutor:
+<code>util.promisify</code>. Ele devolve uma função que devolve promessa, e o erro primeiro vira
+rejeição:</p>
+<pre class="term">const fs = require('node:fs');
+const util = require('node:util');
+const timers = require('node:timers/promises');
+
+const ler = util.promisify(fs.readFile);
+
+async function main() {
+  const texto = await ler('dados/produtos.json', 'utf8');
+  console.log('promisify: ' + JSON.parse(texto).length + ' produtos');
+  await timers.setTimeout(40);
+  console.log('e o callback do setTimeout virou esta espera');
+}
+main();
+
+$ node promisify.js
+promisify: 3 produtos
+e o callback do setTimeout virou esta espera</pre>
+<p><code>util.promisify</code> funciona porque confia na convenção: a função de callback recebe
+<code>(erro, dado)</code> e chama <code>cb(erro)</code> em caso de falha. É a recompensa por seguir o padrão
+— quem inventa o próprio formato fica sem o tradutor.</p>
+
+<h2>Formas diferentes de esperar o resultado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três formas com a mesma função</caption>
+<thead>
+<tr><th>Forma</th><th>Como se chama</th><th>Como o erro chega</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>síncrona</td><td><code>fs.readFileSync(p, 'utf8')</code></td><td>lança na hora</td><td>script curto, arquivo pequeno</td></tr>
+<tr><td>callback</td><td><code>fs.readFile(p, 'utf8', cb)</code></td><td>primeiro argumento do <code>cb</code></td><td>API antiga ou quando a função já é um callback</td></tr>
+<tr><td>promessa</td><td><code>await fs.promises.readFile(p)</code></td><td>rejeição, pega no <code>catch</code></td><td>todo código novo</td></tr>
+</tbody>
+</table>
+</div>
+<p>A forma não muda o que acontece no disco: muda quem espera e por onde o erro volta. O callback é a base;
+as outras duas foram inventadas para deixar o código de quem chama mais legível. Entender o callback é o que
+permite depurar as outras duas, porque o erro de uma promessa rejeitada é o mesmo
+<code>cb(erro)</code> por baixo.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o callback chamado duas vezes</strong>
+<p>Faltou o <code>return</code> depois do erro, e a função continuou até a linha seguinte — chamando o
+callback de novo, agora com sucesso. O recado foi entregue duas vezes:</p>
+<pre class="term">function pagar(valor, cb) {
+  if (valor &lt;= 0) {
+    cb(new Error('valor inválido'));
+  }
+  cb(null, 'pago ' + valor);
+}
+
+pagar(0, (erro, recibo) =&gt; {
+  if (erro) return console.log('erro: ' + erro.message);
+  console.log('recibo: ' + recibo);
+});
+pagar(50, (erro, recibo) =&gt; {
+  if (erro) return console.log('erro: ' + erro.message);
+  console.log('recibo: ' + recibo);
+});
+
+$ node duplo.js
+erro: valor inválido
+recibo: pago 0
+recibo: pago 50</pre>
+<p>O cliente recebeu a recusa e, logo depois, o recibo de uma compra de zero reais. Num servidor, o mesmo
+defeito aparece como <code>ERR_HTTP_HEADERS_SENT</code>: a resposta foi enviada duas vezes, e o Node avisa
+que os cabeçalhos já saíram. O conserto é uma palavra: <code>return cb(erro)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>try/catch</code> que não pega nada</strong>
+<p>O erro foi entregue ao callback depois, e o <code>try</code> já tinha terminado muito antes:</p>
+<pre class="term">function buscar(id, cb) {
+  setTimeout(() =&gt; cb(new Error('não achei o ' + id)), 10);
+}
+
+try {
+  buscar(9, (erro) =&gt; console.log('o callback recebeu: ' + erro.message));
+} catch (e) {
+  console.log('o catch pegou: ' + e.message);
+}
+console.log('o programa segue vivo');
+
+$ node tryCall.js
+o programa segue vivo
+o callback recebeu: não achei o 9</pre>
+<p>O <code>catch</code> nunca rodou: quando o <code>setTimeout</code> disparou, a pilha do
+<code>try</code> não existia mais. <code>try/catch</code> só pega erro lançado durante a chamada; erro
+entregue a um callback não é lançado — é argumento. É por isso que o padrão é <code>(erro, dado)</code>:
+o <code>catch</code> não serve, quem trata é o <code>if</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o callback que nunca é chamado</strong>
+<p>A função só chamava o recado quando encontrava o produto. Quando não encontrava, o programa terminava
+em silêncio:</p>
+<pre class="term">function buscarProduto(id, cb) {
+  setTimeout(() =&gt; {
+    const produto = { id: 1, nome: 'Caneca' };
+    if (id === 1) cb(null, produto);
+  }, 10);
+}
+
+console.log('pedido enviado');
+buscarProduto(7, (erro, produto) =&gt; {
+  console.log('chegou: ' + produto);
+});
+console.log('o programa terminou');
+
+$ node mudo.js
+pedido enviado
+o programa terminou</pre>
+<p>Nada de erro, nada de resposta: o <code>buscarProduto(7, …)</code> nunca chamou o callback, e quem estava
+esperando ficou esperando para sempre. Em servidor, isso é uma requisição que nunca responde e um cliente
+que trava. A regra: <strong>todo caminho de saída chama o callback uma vez</strong> — inclusive os caminhos
+de erro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>if (erro)</code> que não faz nada</strong>
+<p>Tratar o erro sem sair dele é pior que não tratar. O <code>if</code> existia, mas só tinha um comentário
+dentro:</p>
+<pre class="term">function buscarProduto(id, cb) {
+  setTimeout(() =&gt; {
+    if (id !== 1) {
+      cb(new Error('não achei o ' + id));
+      return;
+    }
+    cb(null, { nome: 'Caneca', preco: 29.9 });
+  }, 10);
+}
+
+buscarProduto(9, (erro, produto) =&gt; {
+  if (erro) {
+    // o tratamento ficou para depois
+  }
+  console.log('preço: ' + produto.preco);
+});
+
+$ node erroVazio.js
+TypeError: Cannot read properties of undefined (reading 'preco')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:17:35)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:7)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O erro verdadeiro (<code>não achei o 9</code>) foi engolido, e o programa seguiu com
+<code>produto</code> igual a <code>undefined</code>. O erro que aparece na tela é outro, longe da causa, e não
+diz nada sobre a busca. Todo <code>if (erro)</code> precisa de uma saída: <code>return</code>,
+<code>throw</code> ou uma resposta de erro — nunca só um comentário.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As assinaturas desta aula</caption>
+<thead>
+<tr><th>Assinatura</th><th>Quem chama</th><th>Argumentos do callback</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fn(id, cb)</code></td><td>sua função</td><td><code>(erro, dado)</code></td></tr>
+<tr><td><code>fs.readFile(p, 'utf8', cb)</code></td><td>o Node</td><td><code>(erro, texto)</code></td></tr>
+<tr><td><code>setTimeout(fn, ms)</code></td><td>o Node</td><td>nenhum (é o seu código)</td></tr>
+<tr><td><code>util.promisify(fnDeCallback)</code></td><td>você</td><td>devolve promessa</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o callback recebe em cada caso</caption>
+<thead>
+<tr><th>Situação</th><th>Primeiro argumento</th><th>Segundo argumento</th></tr>
+</thead>
+<tbody>
+<tr><td>deu certo</td><td><code>null</code></td><td>o dado</td></tr>
+<tr><td>deu erro</td><td>um <code>Error</code> com <code>code</code></td><td><code>undefined</code></td></tr>
+<tr><td>erro esquecido</td><td><code>null</code> e dado errado</td><td>dado incompleto</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> onde devia ter dado</td><td>usou o valor fora do callback</td><td>mover o uso para dentro do callback</td></tr>
+<tr><td>o mesmo callback roda duas vezes</td><td>faltou <code>return</code> depois do <code>cb(erro)</code></td><td><code>return cb(erro)</code></td></tr>
+<tr><td><code>try/catch</code> não pega o erro</td><td>o erro chega pelo argumento, não por <code>throw</code></td><td><code>if (erro)</code> dentro do callback</td></tr>
+<tr><td>o programa termina sem resposta</td><td>algum caminho não chama o callback</td><td>chamar em todos os caminhos</td></tr>
+<tr><td><code>TypeError</code> longe da causa</td><td><code>if (erro)</code> sem saída</td><td><code>return</code> ou <code>throw</code></td></tr>
+<tr><td><code>ERR_HTTP_HEADERS_SENT</code></td><td><code>res.end</code> chamado duas vezes</td><td>garantir uma resposta por pedido</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a assinatura do callback no padrão do Node:
+<code>buscarProduto(1, (<input data-answer="erro">, produto) =&gt; { … })</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função do <code>util</code> transforma uma função de callback em promessa?
+<code>const ler = util.<input data-answer="promisify">(fs.readFile);</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Por que <code>buscarProduto(1)</code> devolveu <code>undefined</code>?</p>
+<label><input type="radio" name="q1"> Porque o produto não existe no estoque</label>
+<label><input type="radio" name="q1"> Porque o <code>setTimeout</code> não funciona no Node</label>
+<label><input type="radio" name="q1"> Porque o valor é atribuído depois de a função devolver</label>
+<label><input type="radio" name="q1"> Porque faltou o <code>await</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">2. Num callback no padrão do Node, o que vem no primeiro argumento quando deu tudo certo?</p>
+<label><input type="radio" name="q2"> <code>null</code></label>
+<label><input type="radio" name="q2"> O resultado</label>
+<label><input type="radio" name="q2"> <code>true</code></label>
+<label><input type="radio" name="q2"> Uma string vazia</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O <code>try/catch</code> em volta de uma função com callback não pega o erro porque:</p>
+<label><input type="radio" name="q3"> o callback roda em outro processo</label>
+<label><input type="radio" name="q3"> o erro é argumento do callback, não um <code>throw</code></label>
+<label><input type="radio" name="q3"> o <code>try/catch</code> do Node é diferente do do navegador</label>
+<label><input type="radio" name="q3"> o callback nunca recebe erro</label>
+</div>
+
+<h2>Missão final: um recado entregue duas vezes</h2>
+<p>A função abaixo entrega o erro e continua até o sucesso, porque o <code>return</code> ficou de fora. Faça
+a saída ter só a linha do erro — <code>erro: produto 9 não existe</code> — e nenhum
+<code>achei:</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:erro: produto 9 não existe;;nao:achei:">
+<p class="try-task"><strong>Missão:</strong> corrija a função para que o callback seja chamado uma vez só,
+no caminho do erro.</p>
+<pre class="net">
+function buscarProduto(id, cb) {
+  setTimeout(() =&gt; {
+    if (id &gt; 2) cb(new Error('produto ' + id + ' não existe'));
+    cb(null, 'Camiseta');
+  }, 10);
+}
+
+buscarProduto(9, (erro, nome) =&gt; {
+  if (erro) {
+    console.log('erro: ' + erro.message);
+    return;
+  }
+  console.log('achei: ' + nome);
+});
+</pre>
+<pre class="out">
+erro: produto 9 não existe
+achei: Camiseta
+</pre>
+<pre class="solucao">
+function buscarProduto(id, cb) {
+  setTimeout(() =&gt; {
+    if (id &gt; 2) {
+      cb(new Error('produto ' + id + ' não existe'));
+      return;
+    }
+    cb(null, 'Camiseta');
+  }, 10);
+}
+
+buscarProduto(9, (erro, nome) =&gt; {
+  if (erro) {
+    console.log('erro: ' + erro.message);
+    return;
+  }
+  console.log('achei: ' + nome);
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma função que espera por dado assíncrono não pode devolver o resultado: quando ela retorna, o dado ainda não chegou.</li>
+  <li>O callback é uma função passada como último argumento, chamada quando o resultado existe — e é o único caminho de volta.</li>
+  <li>Por isso a linha depois da chamada roda antes do callback: o programa não espera.</li>
+  <li>No padrão do Node o callback recebe <code>(erro, dado)</code>: <code>null</code> no primeiro argumento quando deu certo, um <code>Error</code> com <code>code</code> quando não.</li>
+  <li>Todo <code>if (erro)</code> termina com <code>return</code>, senão o caminho de sucesso roda depois do erro e o callback é chamado duas vezes.</li>
+  <li><code>try/catch</code> não pega erro entregue a callback: ele não é lançado, é argumento.</li>
+  <li>Callbacks aninhados viram escada; <code>util.promisify</code> e as promessas achatam a escada sem mudar o que acontece por baixo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

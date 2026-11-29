@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>path — caminhos | Guia Node.js</title>
+<meta name="description" content="Referência do módulo path no Node.js: join, resolve, basename, dirname, extname, parse e relative, com o resultado real do motor e o link da aula de cada função.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Módulo <span class="hl">path</span>: montar e desmontar caminhos</h1>
+<p class="intro">O <code>path</code> é o módulo que a Ana usa quando o caminho do arquivo deixa de ser uma
+string qualquer e vira conta: juntar pasta com nome, tirar a extensão, descobrir onde o programa está. As
+tabelas abaixo estão agrupadas por tarefa, e cada linha se lê da esquerda para a direita:
+<strong>Função</strong> é o nome, <strong>Faz</strong> resume a utilidade, <strong>Exemplo</strong> é a chamada
+com os caminhos dela, <strong>Resultado</strong> é o que o motor devolveu ao rodar aquele exemplo em
+<code>/home/ana/loja</code>, e <strong>Aula</strong> abre o passo a passo. Repare que quase todo resultado é uma
+string: o <code>path</code> não toca no disco, só calcula texto — quem lê o arquivo é o <code>fs</code>.</p>
+
+<h2>1. Juntar pedaços</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Montar um caminho</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.join(…)</code></td><td>junta as partes com o separador do sistema</td><td><code>path.join('/home/ana/loja', 'dados', 'produtos.json')</code></td><td><code>'/home/ana/loja/dados/produtos.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.join(__dirname, …)</code></td><td>monta a partir da pasta do script</td><td><code>path.join(__dirname, 'dados', 'produtos.json')</code></td><td><code>'/home/ana/loja/dados/produtos.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.join(…)</code></td><td>resolve <code>..</code> e barras duplicadas</td><td><code>path.join('dados', '..', 'dados', 'produtos.json')</code></td><td><code>'dados/produtos.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.resolve(…)</code></td><td>devolve sempre absoluto, a partir do <code>cwd</code></td><td><code>path.resolve('dados')</code></td><td><code>'/home/ana/loja/dados'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.resolve(…)</code></td><td>o primeiro absoluto manda</td><td><code>path.resolve('/tmp', 'dados')</code></td><td><code>'/tmp/dados'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.relative(de, para)</code></td><td>o caminho que vai de um ao outro</td><td><code>path.relative('/home/ana/loja', '/home/ana/loja/dados/produtos.json')</code></td><td><code>'dados/produtos.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>join</code> e <code>resolve</code> parecem iguais no dia a dia e não são: <code>join</code> só
+cola e normaliza o que você passou, sem consultar o disco; <code>resolve</code> transforma em absoluto usando
+o <code>process.cwd()</code> quando a primeira parte não é absoluta. Para ler arquivo do próprio projeto, o
+guia sempre escreve <code>path.join(__dirname, …)</code>: aí o resultado não depende de onde o comando foi
+digitado.</p>
+<pre class="term">const path = require('node:path');
+
+const arquivo = path.join(__dirname, 'dados', 'produtos.json');
+console.log(arquivo);
+console.log(path.basename(arquivo));
+console.log(path.dirname(arquivo));
+console.log(path.extname(arquivo));
+console.log(path.parse(arquivo).name);
+
+$ node caminho.js
+/home/ana/loja/dados/produtos.json
+produtos.json
+/home/ana/loja/dados
+.json
+produtos</pre>
+<p>Este é o programa que a Ana cola em quase todo script novo: uma vez montado o caminho com
+<code>__dirname</code>, todas as outras funções trabalham em cima dele. <code>basename</code> devolveu o
+arquivo, <code>dirname</code> devolveu a pasta, <code>extname</code> devolveu a extensão com o ponto, e
+<code>parse(…).name</code> devolveu o nome sem a extensão.</p>
+
+<h2>2. Separar em partes</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Anatomia de um caminho</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.basename(p)</code></td><td>o último nome do caminho</td><td><code>path.basename('/home/ana/loja/dados/produtos.json')</code></td><td><code>'produtos.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.basename(p, ext)</code></td><td>o nome sem a extensão indicada</td><td><code>path.basename('/home/ana/loja/dados/produtos.json', '.json')</code></td><td><code>'produtos'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.dirname(p)</code></td><td>a pasta que contém o caminho</td><td><code>path.dirname('/home/ana/loja/dados/produtos.json')</code></td><td><code>'/home/ana/loja/dados'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.extname(p)</code></td><td>a extensão, com o ponto</td><td><code>path.extname('produtos.json')</code></td><td><code>'.json'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.extname(p)</code></td><td>só a última extensão</td><td><code>path.extname('backup.tar.gz')</code></td><td><code>'.gz'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.parse(p)</code></td><td>todas as partes de uma vez</td><td><code>path.parse('/home/ana/loja/app.js')</code></td><td><code>{ root: '/', dir: '/home/ana/loja', base: 'app.js', ext: '.js', name: 'app' }</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>parse</code> é o resumo das quatro anteriores num objeto com <code>root</code>, <code>dir</code>,
+<code>base</code>, <code>ext</code> e <code>name</code>. Quando o programa precisa de duas ou três partes, dois
+<code>basename</code>/<code>extname</code> saem mais legíveis; quando precisa de quatro, <code>parse</code>
+resolve numa linha.</p>
+
+<h2>3. Constantes e casos de borda</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que muda em cada sistema e em cada formato</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.sep</code></td><td>o separador de pasta do sistema</td><td><code>path.sep</code></td><td><code>'/'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.delimiter</code></td><td>o separador de listas (como o <code>PATH</code>)</td><td><code>path.delimiter</code></td><td><code>':'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.basename(p)</code></td><td>ignora a barra no fim</td><td><code>path.basename('/home/ana/loja/dados/')</code></td><td><code>'dados'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.dirname(p)</code></td><td>caminho sem pasta devolve o ponto</td><td><code>path.dirname('produtos.json')</code></td><td><code>'.'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.relative(a, b)</code></td><td>mesmo caminho nos dois lados</td><td><code>path.relative('/home/ana', '/home/ana')</code></td><td><code>''</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.relative(a, b)</code></td><td>voltar de uma pasta para a de cima</td><td><code>path.relative('/home/ana/loja/dados', '/home/ana/loja')</code></td><td><code>'..'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Essas linhas de borda economizam meia hora de depuração. <code>path.dirname('produtos.json')</code> devolver
+<code>'.'</code> quer dizer "a pasta atual" — e é exatamente o que o <code>fs</code> entende como
+<code>/home/ana/loja</code>. Já <code>path.relative</code> entre iguais devolver string vazia é o que se
+espera: não há distância nenhuma entre um caminho e ele mesmo.</p>
+<pre class="term">const path = require('node:path');
+
+console.log(path.resolve('dados'));
+console.log(path.relative('/home/ana/loja', '/home/ana/loja/dados/produtos.json'));
+console.log(path.sep);
+console.log(path.delimiter);
+
+$ node resolvidos.js
+/home/ana/loja/dados
+dados/produtos.json
+/
+:</pre>
+<p>O <code>resolve</code> usou o <code>cwd</code> do processo — <code>/home/ana/loja</code> — para transformar
+<code>'dados'</code> em absoluto. É por isso que ele é útil em ferramenta de linha de comando (que recebe
+caminho relativo de quem chamou) e perigoso em script chamado por cron, onde o <code>cwd</code> é outro: aí,
+<code>__dirname</code> com <code>join</code> é a escolha segura.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:produtos .json">
+<p class="try-task"><strong>Missão:</strong> o programa imprime o arquivo inteiro. Use <code>path</code> para
+separar o nome da extensão e imprimir <code>produtos .json</code> — nome, um espaço, extensão.</p>
+<pre class="net">
+const path = require('node:path');
+
+const arquivo = '/home/ana/loja/dados/produtos.json';
+console.log(path.basename(arquivo));
+</pre>
+<pre class="out">
+produtos.json
+</pre>
+<pre class="solucao">
+const path = require('node:path');
+
+const arquivo = '/home/ana/loja/dados/produtos.json';
+console.log(path.basename(arquivo, '.json') + ' ' + path.extname(arquivo));
+</pre>
+</div>
+
+<h2>4. Junto com o <code>fs</code></h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O caminho que o <code>fs</code> vai abrir</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.join(dirname, …)</code></td><td>o caminho que não depende do <code>cwd</code></td><td><code>fs.readFileSync(path.join(__dirname, 'dados', 'produtos.json'), 'utf8')</code></td><td>texto de <code>248</code> caracteres</td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>path.join(pasta, nome)</code></td><td>um caminho por item listado</td><td><code>path.join('dados', 'produtos.json')</code></td><td><code>'dados/produtos.json'</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>path.extname(p)</code></td><td>decidir o tipo pelo final do nome</td><td><code>path.extname('foto.png')</code></td><td><code>'.png'</code></td><td><a href="arquivos-estaticos.html">Arquivos estáticos</a></td></tr>
+<tr><td><code>path.basename(p)</code></td><td>evitar que o caminho suba de pasta</td><td><code>path.basename('/home/ana/loja/../../etc/passwd')</code></td><td><code>'passwd'</code></td><td><a href="arquivos-estaticos.html">Arquivos estáticos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A última linha é defesa, não estilo: num servidor que serve arquivo por nome pedido na URL, aplicar
+<code>basename</code> antes de juntar com a pasta pública impede que <code>../..</code> escape dela. O caminho
+final é sempre <code>path.join(pastaPublica, path.basename(pedido))</code>.</p>
+
+<h2>Quando dá errado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>'dados/produtos.json'</code> vira <code>'/dados/produtos.json'</code></td><td>juntou com <code>__dirname</code> faltando</td><td><code>path.join(__dirname, 'dados', …)</code></td></tr>
+<tr><td>funciona no terminal e falha no cron</td><td><code>path.resolve</code> depende do <code>cwd</code></td><td>trocar por <code>path.join(__dirname, …)</code></td></tr>
+<tr><td><code>'dados//produtos.json'</code> num lugar e não em outro</td><td>concatenou com <code>+</code> em vez de <code>join</code></td><td>usar <code>path.join</code>, que normaliza as barras</td></tr>
+<tr><td><code>path.basename</code> devolve <code>''</code></td><td>o caminho chegou vazio</td><td>conferir a variável antes de usar</td></tr>
+<tr><td><code>path.extname</code> devolve <code>''</code></td><td>o arquivo não tem extensão</td><td>tratar o caso antes de decidir o tipo</td></tr>
+<tr><td><code>path.dirname</code> devolve <code>'.'</code></td><td>o caminho é só o nome do arquivo</td><td>montar o caminho completo com <code>join</code></td></tr>
+<tr><td><code>ENOENT … open 'dados/produtos.json'</code></td><td>caminho certo, mas <code>cwd</code> diferente</td><td>ver <code>process.cwd()</code> ou usar <code>__dirname</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>path</code> só calcula texto: não lê, não grava e não olha o disco.</li>
+  <li><code>path.join</code> cola as partes com o separador do sistema e resolve <code>..</code> e barras duplicadas.</li>
+  <li><code>path.resolve</code> sempre devolve absoluto, usando o <code>process.cwd()</code> quando precisa.</li>
+  <li><code>basename</code>, <code>dirname</code>, <code>extname</code> e <code>parse</code> desmontam o caminho em partes.</li>
+  <li><code>path.sep</code> e <code>path.delimiter</code> evitam cravar <code>'/'</code> e <code>':'</code> no código.</li>
+  <li><code>path.join(__dirname, …)</code> é o padrão para arquivo do próprio projeto; <code>resolve</code> é para caminho que veio de fora.</li>
+  <li>Aplicar <code>basename</code> no nome pedido pela URL é o que impede o <code>../..</code> de escapar da pasta pública.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,563 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrow e this | Guia Node.js</title>
+<meta name="description" content="Arrow function e this no Node.js: quem é o this em cada chamada, por que a arrow herda o this de fora, o globalThis e o this perdido em forEach e setTimeout — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Arrow e <span class="hl">this</span></h1>
+<p class="intro">A Ana juntou o caderno de preços num objeto só: <code>loja</code>, com o nome da loja, a
+lista da prateleira e um método <code>apresentar()</code> que devolvia a saudação. No papel, tudo certo; no
+terminal, a primeira linha saiu como ela queria e a segunda saiu <code>Bem-vindo à undefined</code> — com o
+nome da loja escrito três linhas acima, no mesmo objeto. Ela então fez o que todo mundo faz: trocou
+<code>function</code> por <code>=&gt;</code> para encurtar o código. O <code>undefined</code> continuou, e
+agora ela tinha dois problemas com a mesma cara. Nesta aula você vai ver o que o <code>this</code> é de
+verdade (a resposta depende de <em>como</em> a função foi chamada, não de onde ela foi escrita), por que a
+arrow function é a exceção que confunde todo mundo e qual é o nome do global no Node:
+<code>globalThis</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>this</code> vale em cada tipo de chamada — e por que ele não mora na função.</li>
+  <li>O que muda quando o ponto de <code>loja.apresentar()</code> desaparece.</li>
+  <li>Por que a arrow function não tem <code>this</code> próprio e o que ela herda no lugar.</li>
+  <li>Como consertar o <code>this</code> perdido dentro de <code>forEach</code> e de <code>setTimeout</code>.</li>
+  <li>O que é <code>globalThis</code> e por que ele é o global do Node, e não o <code>window</code>.</li>
+  <li>O que a arrow não tem: construtor, <code>arguments</code> e <code>prototype</code>.</li>
+  <li>Quando usar método, <code>function</code>, arrow, <code>bind</code> ou <code>call</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o crachá de quem está com a palavra</h2>
+<p>Numa reunião de condomínio, alguém levanta e diz: "eu sou o síndico". A palavra <strong>eu</strong> não
+está presa à pessoa que escreveu a ata — ela aponta para quem está falando naquele momento. Se amanhã outra
+pessoa ler a mesma frase em voz alta, o "eu" passa a apontar para ela. A frase é a mesma; o dono do "eu" é
+que muda.</p>
+<p>O <code>this</code> é o "eu" do JavaScript. Ele não guarda um valor: ele aponta para o objeto que estava
+antes do ponto na hora da chamada. <code>loja.apresentar()</code> quer dizer "chame <code>apresentar</code>
+com o <code>this</code> valendo <code>loja</code>". Tire o <code>loja.</code> e a mesma função passa a ser
+chamada sem dono — e aí o "eu" aponta para o global, que é o objeto onde o Node pendura <code>setTimeout</code>,
+<code>process</code> e companhia. O nome desse global é <code>globalThis</code>.</p>
+<p>A arrow function é o caso do recado escrito na lousa da sala: o "eu" que aparece nele é o de quem
+escreveu, e não muda quando outra pessoa lê. Uma arrow <strong>não aceita</strong> um <code>this</code> novo:
+ela usa o <code>this</code> do lugar onde foi escrita. Isso é ótimo dentro de um método (o callback herda o
+dono do método) e desastroso quando ela é a própria função do objeto.</p>
+
+<h2>1. O problema: o método precisa saber de quem é o dado</h2>
+<p>O primeiro programa da Ana não tem nada de exótico: um objeto, um dado dentro dele e um método que precisa
+desse dado. O único detalhe é que o método não recebe a loja como argumento — ele a alcança pelo
+<code>this</code>.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta', 'Chaveiro'],
+  apresentar() {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+console.log(loja.apresentar());
+
+$ node loja.js
+Bem-vindo à Loja da Ana</pre>
+<p>Funcionou porque a chamada foi <code>loja.apresentar()</code>: tem um objeto, um ponto e um parêntese.
+Essa forma tem nome — chamada de método — e é ela que entrega o <code>this</code>. Se o programa tivesse
+chamado <code>apresentar()</code> sozinho, o <code>this</code> teria outro dono e a frase sairia quebrada.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>loja.</code></dt>
+  <dd>O receptor. É o objeto que fica <strong>antes do ponto</strong> — e é ele que o JavaScript coloca no
+  <code>this</code> da função chamada. Sem esse pedaço, não há <code>this</code> apontando para a loja, por
+  mais que o método esteja guardado dentro dela.</dd>
+  <dt data-n="2"><code>apresentar()</code></dt>
+  <dd>O método. A forma abreviada (sem a palavra <code>function</code>) é a mesma coisa que
+  <code>apresentar: function () {…}</code>. Método abreviado <strong>tem</strong> <code>this</code> próprio,
+  ao contrário da arrow (seção 3).</dd>
+  <dt data-n="3"><code>this.nome</code></dt>
+  <dd>A leitura do dado através do "eu". Aqui é onde o programa quebra quando o <code>this</code> está
+  errado: <code>this</code> existe sempre, mas pode ser o global, <code>undefined</code> ou qualquer objeto —
+  e <code>this.nome</code> só funciona se o dono tiver um <code>nome</code>.</dd>
+</dl>
+
+<h2>2. O <code>this</code> não mora na função: mora na chamada</h2>
+<p>O segundo programa da Ana copia o método para uma variável. É a mesma função, caractere por caractere — e
+a frase sai diferente.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  apresentar: function () {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+const solta = loja.apresentar;
+console.log(solta());
+console.log(loja.apresentar === solta);
+
+$ node solta.js
+Bem-vindo à undefined
+true</pre>
+<p>O <code>true</code> é a prova de que não houve cópia: é <strong>a mesma</strong> função. O que mudou foi a
+chamada. <code>solta()</code> é uma chamada sem dono, então o <code>this</code> não é a loja, e
+<code>this.nome</code> não existe. Como o programa não está em modo estrito, o <code>this</code> cai no
+global — um objeto enorme, cheio de funções do Node, mas sem <code>nome</code> nenhum. O resultado é
+<code>undefined</code> costurado no meio da frase.</p>
+<p>Esse é o defeito mais caro do <code>this</code>: ele quase nunca dá erro. Uma saudação com
+<code>undefined</code> passa no teste rápido e aparece na tela do cliente. Por isso a frase da seção anterior
+importa tanto: o valor do <code>this</code> é decidido <strong>na chamada</strong>, e quem chama decide sem
+consultar a função.</p>
+
+<h2>3. A arrow function não tem <code>this</code> próprio</h2>
+<p>A tentativa seguinte da Ana foi "encurtar" o método com arrow. O código ficou menor e a saída ficou a
+mesma — mas por um motivo completamente diferente.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  apresentar: () =&gt; {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+console.log(loja.apresentar());
+console.log(loja.nome);
+
+$ node arrow.js
+Bem-vindo à undefined
+Loja da Ana</pre>
+<p>O nome está lá — a segunda linha prova. O que não existe é um <code>this</code> novo para a arrow. Ela
+não aceita o receptor da chamada: pega o <code>this</code> do lugar onde foi <strong>escrita</strong>. Escrita
+solta no topo do módulo, esse lugar não é a loja, e <code>this.nome</code> vira <code>undefined</code>. Passar
+<code>loja.apresentar()</code>, <code>.call(loja)</code> ou <code>.bind(loja)</code> não muda nada: a arrow
+ignora os três.</p>
+<p>A regra que resolve 90% dos casos: <strong>arrow para callback, método para método</strong>. Se a função
+precisa de <code>this</code>, ela não pode ser arrow. Se ela vai ser passada para dentro de outra função e
+não quer <code>this</code> nenhum, arrow é a escolha certa.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Bem-vindo à Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> o <code>apresentar</code> da Ana virou arrow e a saudação saiu
+com <code>undefined</code> no lugar do nome. Conserte para imprimir <code>Bem-vindo à Loja da Ana</code> —
+sem escrever o nome da loja à mão dentro da função.</p>
+<pre class="net">
+const loja = {
+  nome: 'Loja da Ana',
+  apresentar: () =&gt; {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+console.log(loja.apresentar());
+</pre>
+<pre class="out">
+Bem-vindo à undefined
+</pre>
+<pre class="solucao">
+const loja = {
+  nome: 'Loja da Ana',
+  apresentar() {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+console.log(loja.apresentar());
+</pre>
+</div>
+
+<h2>4. O caso que morde todo dia: callback dentro do método</h2>
+<p>Aqui o <code>this</code> deixa de ser curiosidade e vira prejuízo. A Ana quis listar a prateleira com o
+nome da loja na frente de cada item, e usou <code>forEach</code> com uma <code>function</code> comum.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta'],
+  listar: function () {
+    this.itens.forEach(function (item) {
+      console.log(this.nome + ': ' + item);
+    });
+  }
+};
+
+loja.listar();
+
+$ node listar.js
+undefined: Caneca
+undefined: Camiseta</pre>
+<p>O método foi chamado com dono (<code>loja.listar()</code>), então o primeiro <code>this</code> é a loja e
+<code>this.itens</code> funciona — tanto que os dois itens apareceram. Quem perdeu o dono foi a função de
+dentro: o <code>forEach</code> chama o callback <em>sem</em> receptor, e a <code>function</code> comum, sem
+dono, recebe o global no <code>this</code>. O <code>this.nome</code> do callback não é o da loja.</p>
+<p>A correção é trocar a única palavra: <code>function</code> por <code>=&gt;</code>. A arrow não cria um
+<code>this</code> novo, então o callback herda o <code>this</code> do método — que é a loja.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta'],
+  listar: function () {
+    this.itens.forEach((item) =&gt; {
+      console.log(this.nome + ': ' + item);
+    });
+  }
+};
+
+loja.listar();
+
+$ node listarArrow.js
+Loja da Ana: Caneca
+Loja da Ana: Camiseta</pre>
+<p>Vale a mesma regra para <code>map</code>, <code>filter</code>, <code>reduce</code>, <code>find</code> e
+qualquer função que receba callback. É por isso que o código moderno é cheio de arrow: dentro de um método,
+ela é o jeito de <em>não</em> perder o <code>this</code>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Loja da Ana: Caneca">
+<p class="try-task"><strong>Missão:</strong> o <code>forEach</code> está imprimindo <code>undefined</code> no
+lugar do nome da loja. Conserte o callback para sair <code>Loja da Ana: Caneca</code>.</p>
+<pre class="net">
+const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta'],
+  listar: function () {
+    this.itens.forEach(function (item) {
+      console.log(this.nome + ': ' + item);
+    });
+  }
+};
+
+loja.listar();
+</pre>
+<pre class="out">
+undefined: Caneca
+undefined: Camiseta
+</pre>
+<pre class="solucao">
+const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta'],
+  listar: function () {
+    this.itens.forEach((item) =&gt; {
+      console.log(this.nome + ': ' + item);
+    });
+  }
+};
+
+loja.listar();
+</pre>
+</div>
+
+<h2>5. <code>globalThis</code>: o global do Node tem nome</h2>
+<p>Toda vez que o <code>this</code> se perde, ele cai no mesmo lugar. Vale conhecer esse lugar pelo nome, em
+vez de chamá-lo de "nada". No navegador ele se chama <code>window</code>; no Node, <code>globalThis</code>
+(o apelido antigo, <code>global</code>, continua valendo).</p>
+<pre class="term">console.log(typeof globalThis);
+console.log(global === globalThis);
+console.log(typeof window);
+
+function semDono() {
+  return this === globalThis;
+}
+console.log(semDono());
+
+$ node global.js
+object
+true
+undefined
+true</pre>
+<p>As quatro linhas contam a história: <code>globalThis</code> é um objeto; <code>global</code> é o mesmo
+objeto com outro nome; <code>window</code> <strong>não existe</strong> no Node — é o global do navegador, e
+por isso <code>typeof</code> devolve a string <code>'undefined'</code>, sem quebrar o programa. E a última
+linha é a regra da seção 2 vista do outro lado: função chamada sem dono, em modo solto, recebe
+<code>globalThis</code> no <code>this</code>.</p>
+<p>Duas consequências práticas. A primeira: em código novo, escreva <code>globalThis</code> quando quiser o
+global, e nunca <code>this</code> solto — <code>this</code> no topo de um módulo vale coisas diferentes em
+CommonJS e em módulo ES, e o mesmo arquivo passa a se comportar de outro jeito. A segunda: o que você pendura
+no <code>globalThis</code> fica visível no programa inteiro, como uma variável global comum; use com parcimônia,
+porque duas partes do sistema podem escrever no mesmo nome.</p>
+
+<h2>6. <code>setTimeout</code>: o <code>this</code> que chega depois</h2>
+<p>O aviso de pedido pronto era assíncrono: o método agendava a mensagem e voltava na hora. A Ana escreveu o
+callback com <code>function</code> e o nome da loja desapareceu — de novo.</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  avisar: function () {
+    setTimeout(function () {
+      console.log('pronto: ' + this.nome);
+    }, 10);
+  }
+};
+
+loja.avisar();
+console.log('pedido enviado');
+
+$ node aviso.js
+pedido enviado
+pronto: undefined</pre>
+<p>Repare na ordem: <code>pedido enviado</code> saiu primeiro, como na aula de arquivos. O callback roda
+depois, chamado pelo temporizador, e não pela loja — então o <code>this</code> dele não é a loja. A arrow
+resolve pelo mesmo motivo da seção anterior:</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  avisar: function () {
+    setTimeout(() =&gt; {
+      console.log('pronto: ' + this.nome);
+    }, 10);
+  }
+};
+
+loja.avisar();
+
+$ node avisoArrow.js
+pronto: Loja da Ana</pre>
+<p>Se por algum motivo o callback precisar mesmo ser uma <code>function</code> comum, o conserto é
+<code>bind</code>: <code>setTimeout(function () {…}.bind(loja), 10)</code>. Funciona, mas é mais fácil de
+esquecer do que a arrow — e é por isso que o guia prefere a arrow.</p>
+
+<h2>7. O que a arrow não tem: construtor</h2>
+<p>A última tentativa da Ana foi usar arrow como "construtora" de produto, achando que economizava linhas. O
+programa parou antes de imprimir qualquer coisa:</p>
+<pre class="term">const Produto = (nome, preco) =&gt; ({ nome, preco });
+const caneca = new Produto('Caneca', 29.9);
+console.log(caneca.nome);
+
+$ node produto.js
+TypeError: Produto is not a constructor
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:16)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é literal: <code>Produto</code> não é um construtor. O <code>new</code> precisa de uma função
+que tenha <code>[[Construct]]</code> e um <code>prototype</code> — a arrow não tem nenhum dos dois. Ela
+também não tem <code>arguments</code>: dentro dela, <code>arguments</code> é o da função de fora. Para criar
+objetos, use método/function, <code>class</code> ou — o que o guia prefere para dado simples — devolva o
+objeto literal direto, sem <code>new</code>.</p>
+
+<h2>Formas diferentes de amarrar o <code>this</code></h2>
+<p>Existem cinco jeitos de dizer quem é o "eu", e a escolha depende de <em>quem</em> precisa saber disso.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar para cada caso</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O <code>this</code> é</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>método</td><td><code>loja.apresentar()</code></td><td><code>loja</code></td><td>a função mexe nos dados do próprio objeto</td></tr>
+<tr><td>arrow</td><td><code>(x) =&gt; x * 2</code></td><td>o de fora, sempre</td><td>callback dentro de método, código sem <code>this</code></td></tr>
+<tr><td><code>bind</code></td><td><code>fn.bind(loja)</code></td><td><code>loja</code>, para sempre</td><td>entregar o método pronto para outra função (timer, evento)</td></tr>
+<tr><td><code>call</code>/<code>apply</code></td><td><code>fn.call(loja)</code></td><td><code>loja</code>, só nesta chamada</td><td>reaproveitar um método em outro objeto</td></tr>
+<tr><td><code>const self = this</code></td><td><code>const self = this;</code></td><td>o de fora, guardado</td><td>código antigo, antes das arrows</td></tr>
+</tbody>
+</table>
+</div>
+<p>A linha da arrow é a que mais confunde: ela não muda o <code>this</code>, ela ignora o assunto. Já
+<code>bind</code> devolve uma função <strong>nova</strong>, com o dono travado — e essa função nova não pode
+ser destravada por <code>call</code> nem por um ponto.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>Cannot read properties of undefined (reading 'nome')</code></strong>
+<p>O mesmo programa da seção 2, com uma linha no topo: <code>'use strict'</code>. Em modo estrito, função
+chamada sem dono recebe <code>undefined</code> no lugar do global — e o erro aparece na hora, em vez do
+<code>undefined</code> silencioso.</p>
+<pre class="term">'use strict';
+const loja = {
+  nome: 'Loja da Ana',
+  apresentar() {
+    return 'Bem-vindo à ' + this.nome;
+  }
+};
+
+const solta = loja.apresentar;
+console.log(solta());
+
+$ node estrito.js
+TypeError: Cannot read properties of undefined (reading 'nome')
+    at apresentar (/home/ana/loja/app.js:7:34)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:12:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia em pedaços: <code>TypeError</code> é "operação impossível para este tipo"; <code>Cannot read
+properties of undefined</code> é "você pediu uma propriedade de algo que não existe"; <code>reading 'nome'</code>
+é qual propriedade. O conserto é chamar com dono (<code>loja.apresentar()</code>) ou prender o dono com
+<code>bind</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a função de dentro perde o <code>this</code> do método</strong>
+<p>Um método com uma <code>function</code> comum dentro dele também cai no global. Aqui a loja tem
+<code>itens</code>, mas o <code>this</code> de dentro não é a loja:</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  itens: ['Caneca', 'Camiseta'],
+  listar() {
+    const mostrar = function () {
+      return this.itens.length;
+    };
+    return mostrar();
+  }
+};
+console.log(loja.listar());
+
+$ node dentro.js
+TypeError: Cannot read properties of undefined (reading 'length')
+    at mostrar (/home/ana/loja/app.js:8:25)
+    at Object.listar (/home/ana/loja/app.js:10:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem fala de <code>length</code>, e não de <code>itens</code>, porque <code>this.itens</code> já era
+<code>undefined</code> e o <code>.length</code> foi o segundo passo. O conserto é
+<code>const mostrar = () =&gt; this.itens.length;</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Produto is not a constructor</code></strong>
+<p>A arrow chamada com <code>new</code> sempre para. A mensagem traz o nome da variável, o que ajuda quando o
+projeto tem cinquenta funções. O conserto é declarar com <code>function</code>, com método abreviado em um
+objeto ou com <code>class</code> — e, se o objetivo era só montar um objeto, chamar sem <code>new</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o método passado como callback</strong>
+<p>A Ana entregou <code>loja.avisar</code> direto para o <code>setTimeout</code>, sem arrow e sem
+<code>bind</code>. O temporizador chama o callback sem dono, e o nome some:</p>
+<pre class="term">const loja = {
+  nome: 'Loja da Ana',
+  avisar() {
+    console.log('pronto: ' + this.nome);
+  }
+};
+
+setTimeout(loja.avisar, 10);
+
+$ node callback.js
+pronto: undefined</pre>
+<p>O conserto tem duas formas: <code>setTimeout(() =&gt; loja.avisar(), 10)</code> ou
+<code>setTimeout(loja.avisar.bind(loja), 10)</code>. A primeira é mais legível quando há argumentos a passar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a arrow "consertada" que continua quebrada</strong>
+<p>Trocar <code>function</code> por arrow no lugar errado não conserta nada: se a arrow <em>é</em> o método,
+ela não recebe o dono da chamada. O sintoma é o mesmo <code>undefined</code> de antes, com o código "mais
+moderno". Antes de encurtar, pergunte: esta função precisa saber de quem é o dado? Se sim, ela é método e não
+arrow.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O valor do <code>this</code> em cada chamada</caption>
+<thead>
+<tr><th>Chamada</th><th><code>this</code> vale</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>obj.metodo()</code></td><td><code>obj</code></td><td><code>loja.apresentar()</code></td></tr>
+<tr><td><code>metodo()</code> (sem dono, solto)</td><td><code>globalThis</code>; em modo estrito, <code>undefined</code></td><td><code>const f = loja.apresentar; f()</code></td></tr>
+<tr><td>arrow, em qualquer chamada</td><td>o <code>this</code> de onde ela foi escrita</td><td><code>() =&gt; this.nome</code></td></tr>
+<tr><td><code>fn.bind(obj)</code></td><td><code>obj</code>, travado</td><td><code>loja.apresentar.bind(loja)</code></td></tr>
+<tr><td><code>fn.call(obj)</code></td><td><code>obj</code>, só nesta chamada</td><td><code>apresentar.call(loja)</code></td></tr>
+<tr><td><code>new Fn()</code></td><td>o objeto novo (arrow não aceita)</td><td><code>new Produto(…)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Bem-vindo à undefined</code></td><td>método chamado sem dono, ou arrow no lugar do método</td><td>chamar <code>obj.metodo()</code> ou trocar para <code>function</code>/método</td></tr>
+<tr><td><code>Cannot read properties of undefined (reading 'x')</code></td><td><code>this</code> é <code>undefined</code> (modo estrito)</td><td>garantir o dono na chamada, usar <code>bind</code></td></tr>
+<tr><td><code>undefined</code> dentro de callback</td><td><code>function</code> comum dentro de método</td><td>trocar por arrow</td></tr>
+<tr><td><code>… is not a constructor</code></td><td><code>new</code> em arrow function</td><td>usar <code>function</code>, método ou <code>class</code></td></tr>
+<tr><td><code>this</code> aponta para um objeto estranho</td><td>chamada feita por outra biblioteca (timer, evento)</td><td><code>bind</code> ou arrow que chama o método</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que decide o valor do <code>this</code> dentro de um método comum?</p>
+<label><input type="radio" name="q1"> O lugar do arquivo onde a função foi escrita</label>
+<label><input type="radio" name="q1"> O objeto que está antes do ponto na hora da chamada</label>
+<label><input type="radio" name="q1"> O nome da função</label>
+<label><input type="radio" name="q1"> O tipo dos argumentos recebidos</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Uma arrow function escrita dentro do módulo usa qual <code>this</code>?</p>
+<label><input type="radio" name="q2"> O objeto em que ela foi guardada</label>
+<label><input type="radio" name="q2"> Um <code>this</code> novo, criado a cada chamada</label>
+<label><input type="radio" name="q2"> O <code>this</code> do lugar onde ela foi escrita</label>
+<label><input type="radio" name="q2"> <code>null</code>, sempre</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é o global do Node?</p>
+<label><input type="radio" name="q3"> <code>globalThis</code></label>
+<label><input type="radio" name="q3"> <code>window</code></label>
+<label><input type="radio" name="q3"> <code>document</code></label>
+<label><input type="radio" name="q3"> <code>process</code></label>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para o método <code>listar</code> entregar a loja ao callback:
+<code>this.itens.forEach(<input data-answer="(item) =&gt;|item =&gt;"> { console.log(this.nome + ': ' + item); });</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual objeto é o global do Node, além do apelido <code>global</code>?
+<code><input data-answer="globalThis"></code></div>
+</div>
+
+<h2>Missão final: o aviso que perde o nome</h2>
+<p>A Ana quer que o aviso de pedido pronto saia com o nome da loja, dez milissegundos depois — sem trocar o
+<code>setTimeout</code> por um <code>console.log</code> direto. O programa abaixo agenda o callback com
+<code>function</code> e o nome já se perdeu antes de o temporizador disparar.</p>
+<div class="trynode" data-modo="js" data-goal="texto:pronto: Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> conserte o callback para o aviso sair como
+<code>pronto: Loja da Ana</code>, mantendo o <code>setTimeout</code>.</p>
+<pre class="net">
+const loja = {
+  nome: 'Loja da Ana',
+  avisar() {
+    setTimeout(function () {
+      console.log('pronto: ' + this.nome);
+    }, 10);
+  }
+};
+
+loja.avisar();
+</pre>
+<pre class="out">
+pronto: undefined
+</pre>
+<pre class="solucao">
+const loja = {
+  nome: 'Loja da Ana',
+  avisar() {
+    setTimeout(() =&gt; {
+      console.log('pronto: ' + this.nome);
+    }, 10);
+  }
+};
+
+loja.avisar();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>this</code> não guarda um valor: ele é decidido na chamada, pelo objeto que está antes do ponto.</li>
+  <li>Chamar o método sem o ponto (<code>const f = obj.metodo; f()</code>) troca o dono e costuma virar <code>undefined</code> silencioso.</li>
+  <li>A arrow function não tem <code>this</code> próprio: herda o <code>this</code> do lugar onde foi escrita e ignora <code>call</code>, <code>apply</code> e <code>bind</code>.</li>
+  <li>Em callback de <code>forEach</code>, <code>map</code> e <code>setTimeout</code> dentro de um método, arrow é o conserto e <code>function</code> é o defeito.</li>
+  <li>O global do Node é <code>globalThis</code> (com o apelido <code>global</code>); <code>window</code> só existe no navegador.</li>
+  <li>Arrow não serve como construtor: <code>new</code> em arrow dá <code>TypeError: … is not a constructor</code>.</li>
+  <li>Regra prática: arrow para callback, método para método, <code>bind</code> quando o método precisa viajar sozinho.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

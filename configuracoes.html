@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Configuração | Guia Node.js</title>
+<meta name="description" content="Configuração no Node.js: ler process.env com padrão, validar na partida e sair com código 1, config.json com ambiente por cima, segredo só no ambiente.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Configuração</span></h1>
+<p class="intro">O servidor da Ana tinha a porta 3000 escrita no código, em três arquivos. Quando a hospedagem
+mudou a porta para 8080, o deploy das três da manhã falhou e ela passou quarenta minutos procurando um erro
+que era uma constante. Na mesma semana, o limite de upload estava escrito como <code>5</code> em um lugar e
+<code>50</code> em outro, e o painel recusava arquivos que a API aceitava. Nesta aula a configuração sai do
+código: cada valor vem do ambiente, com padrão declarado, tipo convertido e validação na partida — antes de o
+servidor abrir a porta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <code>process.env</code> e por que todo valor que vem dele é texto.</li>
+  <li>Dar padrão com <code>??</code> sem cair nas armadilhas do <code>||</code>.</li>
+  <li>Converter e validar faixa na partida, juntando todos os erros de uma vez.</li>
+  <li>Sair com código 1 quando a configuração está errada — e por que antes de abrir a porta.</li>
+  <li>Combinar arquivo de configuração com variáveis de ambiente por cima.</li>
+  <li>Manter segredo só no ambiente, nunca no repositório nem no log.</li>
+  <li>Os erros: <code>||</code> engolindo valor inválido, <code>DEBUG=false</code> ligado e número em pt-BR.</li>
+</ul>
+</div>
+
+<h2>A ideia: o quadro de ajustes da loja</h2>
+<p>Toda loja tem um quadro atrás do balcão com os ajustes do dia: horário de abertura, limite do cartão,
+telefone do fornecedor. Ninguém manda imprimir o horário na parede — o quadro muda, a parede não. O código é a
+parede: tudo o que está escrito nele vale para todas as lojas, para sempre. O que muda por loja, por máquina ou
+por dia vai no quadro, e o quadro da informática se chama <strong>ambiente</strong>.</p>
+<p>Há uma diferença importante entre os dois: o que está na parede foi revisado, o que está no quadro foi
+escrito à mão por alguém com pressa. Por isso configuração precisa de duas proteções. A primeira é um
+<strong>padrão</strong>: se ninguém escreveu nada, vale um valor sensato. A segunda é <strong>validação</strong>:
+se alguém escreveu bobagem, o programa avisa na hora de abrir — não três horas depois, no meio de um pedido.</p>
+
+<h2>1. O ambiente: o que já vem definido</h2>
+<p><code>process.env</code> é um objeto com as variáveis do processo. Os valores são todos texto, mesmo quando
+parecem números, e o que não existe chega como <code>undefined</code>:</p>
+<pre class="term">const porta = process.env.PORTA;
+const ambiente = process.env.NODE_ENV;
+console.log('ambiente: ' + ambiente);
+console.log('porta crua: ' + porta);
+console.log('porta com padrao: ' + (Number(porta) || 3000));
+
+$ node ambiente.js
+ambiente: development
+porta crua: undefined
+porta com padrao: 3000</pre>
+<p><code>NODE_ENV</code> existe porque é o ambiente do guia; <code>PORTA</code> não existe, e é assim que a
+maioria dos servidores começa. <strong>A caixa do guia não deixa definir variáveis</strong> — o ambiente dela é
+fixo (<code>HOME</code>, <code>NODE_ENV</code>, <code>PATH</code> e <code>USER</code>) —, então os programas
+desta aula leem o que existe e simulam o resto passando um objeto de ambiente como parâmetro. Isso não é
+artifício de laboratório: receber o ambiente por parâmetro é a única forma de testar configuração de verdade.</p>
+<p>No seu terminal, definir a variável é uma linha antes do comando, e <strong>isso não roda aqui</strong>:</p>
+<pre data-title="no seu terminal — transcrição">$ PORT=8080 node app.js
+servidor na porta 8080
+$ NODE_ENV=production PORT=8080 node app.js
+ambiente: production
+servidor na porta 8080</pre>
+<p>O <code>PORT=8080</code> vale só para aquele comando: não fica no seu shell, não vai para o próximo processo.
+Essa é a razão de a configuração por ambiente ser segura — o valor chega ao processo e morre com ele.</p>
+
+<h2>2. Padrão declarado: <code>??</code> em vez de <code>||</code></h2>
+<p>A primeira proteção é o padrão. <code>Number(porta) || 3000</code> funciona por acidente: ele usa
+“falsy” como critério, e <code>0</code>, <code>NaN</code> e string vazia são todos falsy. O operador certo é
+<code>??</code>, que só troca quando o valor é <code>null</code> ou <code>undefined</code>:</p>
+<pre class="term">const valores = [undefined, '', '0', '8080', 'abc'];
+
+for (const bruto of valores) {
+  const comOu = Number(bruto) || 3000;
+  const comCoalescencia = Number(bruto ?? 3000);
+  console.log('[' + bruto + '] || -> ' + comOu + ' | ?? -> ' + comCoalescencia);
+}
+
+$ node padroes.js
+[undefined] || -> 3000 | ?? -> 3000
+[] || -> 3000 | ?? -> 0
+[0] || -> 3000 | ?? -> 0
+[8080] || -> 8080 | ?? -> 8080
+[abc] || -> 3000 | ?? -> NaN</pre>
+<p>A tabela mostra o problema nas duas pontas. Com <code>||</code>, um <code>'abc'</code> digitado errado vira
+silenciosamente 3000 — o servidor sobe na porta errada e ninguém é avisado. Com <code>??</code>, o
+<code>'abc'</code> vira <code>NaN</code>, que é um valor visivelmente quebrado e pode ser recusado pela
+validação. E o <code>''</code> e o <code>'0'</code>, que com <code>||</code> viram 3000, com <code>??</code>
+viram 0 — número de porta inválido, mas honesto.</p>
+<p>Padrão com <code>??</code> declara a intenção: “só uso o padrão se o valor não foi informado”. O que vem
+informado e está errado não é problema do padrão resolver — é da validação.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:porta: 3000">
+<p class="try-task"><strong>Missão:</strong> a porta abaixo não existe no ambiente e a saída é
+<code>porta: undefined</code>. Dê o padrão 3000, convertendo o texto para número, para a saída ser
+<code>porta: 3000</code>.</p>
+<pre class="net">
+const porta = process.env.PORTA;
+console.log('porta: ' + porta);
+</pre>
+<pre class="out">
+porta: undefined
+</pre>
+<pre class="solucao">
+const porta = Number(process.env.PORTA) || 3000;
+console.log('porta: ' + porta);
+</pre>
+</div>
+
+<h2>3. Validar na partida, com todos os erros de uma vez</h2>
+<p>A segunda proteção é a validação. Ela roda uma vez, no começo do programa, antes de abrir a porta, e
+confere tipo, faixa e valor permitido. O detalhe que faz diferença: juntar <strong>todos</strong> os erros e
+mostrar de uma vez, em vez de morrer no primeiro:</p>
+<pre class="term">function carregar(env) {
+  const erros = [];
+  const porta = Number(env.PORTA ?? 3000);
+  if (!Number.isInteger(porta) || porta &lt; 1 || porta &gt; 65535) erros.push('PORTA invalida: ' + env.PORTA);
+  const ambiente = env.NODE_ENV ?? 'development';
+  if (!['development', 'test', 'production'].includes(ambiente)) erros.push('NODE_ENV desconhecido: ' + ambiente);
+  const limite = Number(env.LIMITE_UPLOAD_MB ?? 5);
+  if (!(limite &gt; 0 &amp;&amp; limite &lt;= 50)) erros.push('LIMITE_UPLOAD_MB fora da faixa: ' + env.LIMITE_UPLOAD_MB);
+  if (erros.length) {
+    const e = new Error('configuracao invalida');
+    e.erros = erros;
+    throw e;
+  }
+  return { porta, ambiente, limite };
+}
+
+console.log('padroes: ' + JSON.stringify(carregar({})));
+try {
+  carregar({ PORTA: 'abc', LIMITE_UPLOAD_MB: '999' });
+} catch (e) {
+  console.log(e.message + ':');
+  for (const erro of e.erros) console.log('  - ' + erro);
+}
+
+$ node config.js
+padroes: {"porta":3000,"ambiente":"development","limite":5}
+configuracao invalida:
+  - PORTA invalida: abc
+  - LIMITE_UPLOAD_MB fora da faixa: 999</pre>
+<p>Dois erros de uma vez, os dois visíveis. Se a validação parasse no primeiro, o operador corrigiria a porta,
+rodaria de novo e encontraria o segundo — três deploys para descobrir duas linhas. A lista completa transforma
+uma sessão de tentativa e erro em uma correção só.</p>
+<p>O <code>throw</code> é o que impede o servidor de subir. Na partida, a última linha do programa deixa o erro
+chegar ao processo, que sai com código diferente de zero — e é esse código que o sistema de deploy lê para
+dizer “falhou” em vez de “no ar”:</p>
+<pre data-title="no seu terminal — transcrição">$ node config.js; echo "saiu com $?"
+configuracao invalida:
+  - PORTA invalida: abc
+saiu com 1</pre>
+<p><strong>Na caixa do guia</strong> dá para ver o mesmo comportamento com <code>process.exit(1)</code>, que
+encerra o programa na hora e devolve código 1 ao sistema — o motor registra o código de saída:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>env.PORTA ?? 3000</code></dt>
+  <dd>O padrão entra só quando a variável não existe. O valor informado, mesmo errado, é preservado para a
+  validação poder reclamar dele.</dd>
+  <dt data-n="2"><code>Number.isInteger(porta)</code></dt>
+  <dd>Recusa <code>NaN</code> e frações. Uma porta é inteiro entre 1 e 65535 — faixa que vale conferir, porque
+  <code>99999</code> é sintoma de digitação, não de intenção.</dd>
+  <dt data-n="3"><code>erros.push(...)</code></dt>
+  <dd>Cada conferência anota o problema e segue. No fim, se houver qualquer erro, tudo é lançado junto — é o
+  que faz uma correção resolver a partida.</dd>
+  <dt data-n="4"><code>return { porta, ambiente, limite }</code></dt>
+  <dd>O resto do programa recebe o objeto já convertido e validado. Ninguém mais lê <code>process.env</code>
+  nem converte texto: quem precisa de configuração recebe o objeto pronto.</dd>
+</dl>
+
+<h2>4. Arquivo de configuração, ambiente por cima</h2>
+<p>Quando a configuração é grande, ela cabe melhor num arquivo — e o ambiente continua tendo a palavra final
+sobre o que muda por máquina:</p>
+<pre class="term">const fs = require('node:fs');
+fs.writeFileSync('config.json', JSON.stringify({ porta: 3000, limiteUploadMb: 5 }, null, 2));
+
+const arquivo = JSON.parse(fs.readFileSync('config.json', 'utf8'));
+const env = { PORTA: '8080' };
+const efetiva = { ...arquivo, porta: Number(env.PORTA ?? arquivo.porta) };
+
+console.log('do arquivo: ' + JSON.stringify(arquivo));
+console.log('efetiva: ' + JSON.stringify(efetiva));
+
+$ node arquivo.js
+do arquivo: {"porta":3000,"limiteUploadMb":5}
+efetiva: {"porta":8080,"limiteUploadMb":5}</pre>
+<p>A ordem de precedência é a regra toda: <strong>ambiente vence arquivo, arquivo vence código</strong>. O
+código tem o padrão mínimo para o programa rodar; o arquivo traz o que é daquela instalação; o ambiente traz o
+que muda naquele deploy. Ler nessa ordem — do mais específico para o mais genérico — evita a confusão clássica
+de “mudei o arquivo e não pegou”, que quase sempre é uma variável de ambiente antiga vencendo o arquivo.</p>
+<p>E o arquivo de configuração não é lugar de segredo. Ele vai para o repositório, é copiado para backups e
+aparece em <code>git diff</code>. Senha, chave de API e token moram no ambiente, que não é versionado.</p>
+
+<h2>5. Segredo: existe, não aparece</h2>
+<p>A regra do segredo é curta: o programa precisa saber se ele existe, e nunca precisa imprimir o valor. Um
+servidor que sobe sem a chave de pagamento deve falhar na partida, com mensagem que não vaza nada:</p>
+<pre class="term">const chave = process.env.STRIPE_KEY;
+console.log('chave: ' + (chave ? 'definida' : 'ausente'));
+if (!chave) {
+  console.log('erro: STRIPE_KEY nao configurada');
+  process.exit(1);
+}
+console.log('servidor subindo com a chave');
+
+$ node segredo.js
+chave: ausente
+erro: STRIPE_KEY nao configurada</pre>
+<p>Duas linhas de saída e o processo termina com código 1 — a última linha nunca roda. O log diz
+<em>ausente</em>, não o valor. Vale para toda configuração sensível: imprima presença, tamanho ou prefixo
+mascarado, nunca o conteúdo.</p>
+<p>Em produção, o ambiente do processo costuma vir de um arquivo não versionado. O Node 20 lê esse arquivo
+direto, sem biblioteca extra, e <strong>isso não roda na caixa do guia</strong>:</p>
+<pre data-title="no seu terminal — transcrição">$ node --env-file=.env app.js
+ambiente: production
+servidor na porta 8080</pre>
+<p>O <code>.env</code> fica no <code>.gitignore</code> e o repositório guarda um <code>.env.example</code> com
+os nomes das variáveis e valores falsos — o mapa do que precisa ser configurado, sem nenhum segredo real.</p>
+
+<h2>6. Uma configuração, um lugar</h2>
+<p>O oposto de tudo isso é ler <code>process.env</code> no meio do código, cada leitura com o seu padrão. O
+resultado é uma configuração que discorda de si mesma:</p>
+<pre class="term">function portaDoServidor() { return Number(process.env.PORTA) || 3000; }
+function portaDoLog() { return Number(process.env.PORTA) || 8080; }
+function urlDoPainel() { return 'http://localhost:' + (process.env.PORTA || 3000); }
+
+console.log('servidor: ' + portaDoServidor());
+console.log('log: ' + portaDoLog());
+console.log('painel: ' + urlDoPainel());
+
+$ node espalhada.js
+servidor: 3000
+log: 8080
+painel: http://localhost:3000</pre>
+<p>Uma variável ausente e três respostas diferentes: o servidor sobe em 3000, o log fala de 8080 e o painel
+aponta para 3000. No dia em que <code>PORTA</code> for definida, os três concordam por acidente; no dia em que
+alguém apagar a variável, ninguém sabe qual é a verdade.</p>
+<p>A correção é a mesma das camadas: uma função carrega e valida, o resultado é passado adiante, e ninguém
+mais lê o ambiente. Um lugar para ler, muitos para receber — é o que
+<a href="injecao.html">Injeção</a> explora em detalhe.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>||</code> engolindo o valor inválido</strong>
+<p>Com <code>||</code>, todo valor que converte para 0 ou <code>NaN</code> vira o padrão — e o erro de
+digitação desaparece:</p>
+<pre class="term">for (const bruto of [undefined, '', '0', '8080', 'abc']) {
+  console.log('[' + bruto + '] -> ' + (Number(bruto) || 3000));
+}
+
+$ node ou.js
+[undefined] -> 3000
+[] -> 3000
+[0] -> 3000
+[8080] -> 8080
+[abc] -> 3000</pre>
+<p>O <code>[abc]</code> virando 3000 é o mais perigoso da lista: o servidor sobe, responde, e está na porta
+errada. Use <code>??</code> para padrão e validação para o resto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>DEBUG=false</code> ligado</strong>
+<p>Toda variável de ambiente é texto. <code>'false'</code> é uma string não vazia, e portanto
+<em>verdadeira</em>:</p>
+<pre class="term">const env = { DEBUG: 'false' };
+console.log('Boolean(env.DEBUG): ' + Boolean(env.DEBUG));
+console.log('env.DEBUG === "true": ' + (env.DEBUG === 'true'));
+
+$ node booleano.js
+Boolean(env.DEBUG): true
+env.DEBUG === "true": false</pre>
+<p>O modo de depuração fica ligado exatamente quando alguém tentou desligá-lo. Booleano de ambiente se lê por
+comparação explícita — <code>=== 'true'</code>, <code>=== '1'</code> — ou com uma função que aceita
+<code>true/false/1/0</code> e recusa o resto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: número escrito em português</strong>
+<p><code>Number</code> espera o formato inglês: ponto decimal, sem separador de milhar. O que é natural em
+português vira outro número, ou nada:</p>
+<pre class="term">for (const bruto of ['3000', '3.000', '3,000']) {
+  console.log(bruto + ' -> ' + Number(bruto));
+}
+
+$ node numero.js
+3000 -> 3000
+3.000 -> 3
+3,000 -> NaN</pre>
+<p><code>3.000</code> (três mil em português) virou <code>3</code>: um limite de upload de 3 MB no lugar de
+3 GB. E <code>3,000</code> virou <code>NaN</code>, que só aparece como erro se alguém validar. Configuração
+numérica em ambiente usa ponto e nenhum separador de milhar — e a validação de faixa pega o resto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: validar depois de abrir a porta</strong>
+<p>Se o servidor abre a porta e só então confere a configuração, o deploy considera “no ar” um processo que
+vai falhar no primeiro pedido. A ordem certa é carregar, validar, e só então <code>listen</code>. Falhar na
+partida é barato: nenhum cliente foi atendido, o log tem a lista de erros e o rollback é imediato. Falhar no
+meio do expediente é caro: pedidos perdidos, estado pela metade e um plantão às três da manhã.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde cada configuração mora</caption>
+<thead>
+<tr><th>Tipo</th><th>Onde</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>padrão mínimo para rodar</td><td>código</td><td><code>porta = 3000</code></td></tr>
+<tr><td>ajuste da instalação</td><td>arquivo de configuração</td><td><code>config.json</code></td></tr>
+<tr><td>o que muda por deploy</td><td>ambiente</td><td><code>PORT</code>, <code>NODE_ENV</code></td></tr>
+<tr><td>senha, chave, token</td><td>só ambiente, nunca versionado</td><td><code>STRIPE_KEY</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Padrão, conversão e validação</caption>
+<thead>
+<tr><th>Etapa</th><th>Ferramenta</th><th>Erra quando</th></tr>
+</thead>
+<tbody>
+<tr><td>padrão</td><td><code>??</code></td><td>usar <code>||</code> e tratar <code>0</code> como ausente</td></tr>
+<tr><td>conversão</td><td><code>Number(...)</code></td><td>valor em pt-BR ou com espaço</td></tr>
+<tr><td>faixa</td><td><code>&gt;=</code> / <code>&lt;=</code></td><td>aceitar porta 0 ou 99999</td></tr>
+<tr><td>booleano</td><td><code>=== 'true'</code></td><td>usar <code>Boolean(texto)</code></td></tr>
+<tr><td>segredo</td><td>presença, nunca valor</td><td>imprimir a chave no log</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>servidor na porta errada sem erro</td><td><code>||</code> engoliu valor inválido</td><td><code>??</code> + validação</td></tr>
+<tr><td>mudei o arquivo e não pegou</td><td>variável de ambiente vencendo o arquivo</td><td>conferir a precedência</td></tr>
+<tr><td>deploy sobe e cai no primeiro pedido</td><td>validação depois do <code>listen</code></td><td>validar antes de abrir</td></tr>
+<tr><td>depuração ligada com <code>DEBUG=false</code></td><td><code>Boolean('false')</code></td><td>comparar com <code>'true'</code></td></tr>
+<tr><td>limite de 3 MB no lugar de 3 GB</td><td><code>Number('3.000')</code></td><td>sem separador de milhar</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para usar o padrão apenas quando a variável não existe:
+<code>const porta = Number(env.PORTA <input data-answer="??"> 3000);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual chamada encerra o processo com código 1?
+<code>process.<input data-answer="exit">(1)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que todo valor de <code>process.env</code> precisa de conversão?</p>
+<label><input type="radio" name="q1"> Porque o Node guarda tudo em maiúsculas</label>
+<label><input type="radio" name="q1"> Porque variáveis de ambiente são sempre texto</label>
+<label><input type="radio" name="q1"> Porque o sistema operacional apaga os números</label>
+<label><input type="radio" name="q1"> Porque <code>process.env</code> é somente leitura</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Onde deve ficar a chave de um serviço de pagamento?</p>
+<label><input type="radio" name="q2"> No <code>config.json</code> versionado</label>
+<label><input type="radio" name="q2"> Numa constante no começo do código</label>
+<label><input type="radio" name="q2"> No ambiente do processo, fora do repositório</label>
+<label><input type="radio" name="q2"> No log da partida, para conferir</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que validar antes de <code>listen</code>?</p>
+<label><input type="radio" name="q3"> Para falhar na partida, sem cliente atendido e com erro claro</label>
+<label><input type="radio" name="q3"> Porque o <code>listen</code> bloqueia a validação</label>
+<label><input type="radio" name="q3"> Porque a porta só existe depois do <code>listen</code></label>
+<label><input type="radio" name="q3"> Para o processo reiniciar mais rápido</label>
+</div>
+
+<h2>Missão final: recusar a porta inválida</h2>
+<p>O carregador abaixo aceita qualquer texto e produz <code>porta: NaN</code>. Valide a porta na partida e
+faça a saída ser <code>erro: PORTA invalida: abc</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:erro: PORTA invalida: abc">
+<p class="try-task"><strong>Missão:</strong> recuse <code>PORTA</code> que não seja inteiro entre 1 e 65535,
+lançando um erro com a mensagem que aparece na saída.</p>
+<pre class="net">
+function carregar(env) {
+  return { porta: Number(env.PORTA ?? 3000) };
+}
+
+const config = carregar({ PORTA: 'abc' });
+console.log('porta: ' + config.porta);
+</pre>
+<pre class="out">
+porta: NaN
+</pre>
+<pre class="solucao">
+function carregar(env) {
+  const porta = Number(env.PORTA ?? 3000);
+  if (!Number.isInteger(porta) || porta &lt; 1 || porta &gt; 65535) {
+    throw new Error('PORTA invalida: ' + env.PORTA);
+  }
+  return { porta };
+}
+
+try {
+  const config = carregar({ PORTA: 'abc' });
+  console.log('porta: ' + config.porta);
+} catch (e) {
+  console.log('erro: ' + e.message);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O que muda por máquina ou por deploy sai do código e vai para <code>process.env</code>, sempre como texto.</li>
+  <li><code>??</code> dá o padrão só quando a variável não existe; <code>||</code> troca também <code>0</code> e <code>NaN</code>.</li>
+  <li>Validar na partida, juntar todos os erros e sair com código 1 antes de abrir a porta.</li>
+  <li>Precedência: ambiente vence arquivo, arquivo vence código; o arquivo nunca guarda segredo.</li>
+  <li>Segredo: conferir presença e imprimir “ausente”, nunca o valor.</li>
+  <li>Uma configuração, um lugar: um módulo lê e valida; o resto recebe o objeto pronto.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streams | Guia Node.js</title>
+<meta name="description" content="Referência de streams no Node.js: createReadStream, createWriteStream, pipe, pipeline, Transform e finished — com exemplo e resultado reais e a tabela sintoma → causa.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Streams</span>: referência rápida</h1>
+<p class="intro">Esta página é de consulta, não de aula: cada linha das tabelas traz a função, o que ela faz, um
+exemplo e o <strong>resultado que o motor do guia devolveu</strong>, no projeto da Ana
+(<code>/home/ana/loja</code>, Node 20.11.1). A coluna <em>Aula</em> leva ao capítulo que explica a ideia com calma;
+aqui o assunto é achar o nome certo em dez segundos. As colunas são sempre as mesmas — <em>Função · Faz ·
+Exemplo · Resultado · Aula</em> — e o exemplo, quando aparece sozinho num bloco de terminal, foi rodado inteiro:
+está embaixo o programa e a saída, sem recorte.</p>
+<p>Duas convenções antes de começar. Primeiro: os caminhos são relativos a <code>/home/ana/loja</code>, a pasta
+onde o comando foi digitado. Segundo: o módulo <code>node:stream</code> da caixa exporta cinco nomes —
+<code>Readable</code>, <code>Writable</code>, <code>Transform</code>, <code>pipeline</code> e
+<code>finished</code> — e esta referência só promete o que está nessa lista. O que o Node tem e a caixa não
+simula está na seção 4, com o substituto que funciona.</p>
+
+<h2>1. Ler um arquivo em pedaços</h2>
+<p>A leitura em fluxo entrega o conteúdo aos poucos, em eventos: cada pedaço dispara <code>data</code>, e o fim
+dispara <code>end</code>. Quem não trata o fim nunca sabe quando acabou — e quem não guarda o pedaço perde o
+dado.</p>
+<pre class="term">const fs = require('node:fs');
+
+const fluxo = fs.createReadStream('dados/produtos.json', 'utf8');
+fluxo.on('data', (pedaco) =&gt; console.log('chegou', pedaco.length, 'caracteres'));
+fluxo.on('end', () =&gt; console.log('fim'));
+
+$ node ler.js
+chegou 248 caracteres
+fim</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Leitura: o que abrir e o que escutar</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.createReadStream(p)</code></td><td>abre o arquivo e entrega os bytes aos pedaços</td><td><code>fs.createReadStream('dados/produtos.json')</code></td><td>o pedaço é <code>Buffer</code>; <code>248</code> bytes</td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td><code>fs.createReadStream(p, 'utf8')</code></td><td>idem, pedindo a codificação de texto</td><td><code>fs.createReadStream('dados/produtos.json', 'utf8')</code></td><td><code>chegou 248 caracteres</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td><code>fluxo.on('data', fn)</code></td><td>chama <code>fn</code> a cada pedaço</td><td><code>fluxo.on('data', (p) =&gt; console.log(p.length))</code></td><td><code>248</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td><code>fluxo.on('end', fn)</code></td><td>chama <code>fn</code> quando o arquivo acaba</td><td><code>fluxo.on('end', () =&gt; console.log('fim'))</code></td><td><code>fim</code></td><td><a href="event-emitter.html">EventEmitter</a></td></tr>
+<tr><td><code>fluxo.on('error', fn)</code></td><td>recebe o erro do fluxo</td><td><code>fluxo.on('error', (e) =&gt; console.log(e.code))</code></td><td>no Node: <code>ENOENT</code>; na caixa não dispara</td><td><a href="ref-erros.html">Erros</a></td></tr>
+<tr><td><code>fluxo.pipe(destino)</code></td><td>liga a saída do fluxo na entrada de outro</td><td><code>origem.pipe(destino)</code></td><td><code>copiou 248 bytes</code></td><td><a href="pipe.html">pipe</a></td></tr>
+<tr><td><code>finished(fluxo, fn)</code></td><td>chama <code>fn</code> no fim, com o erro ou <code>null</code></td><td><code>finished(fluxo, (e) =&gt; console.log(e ? e.code : 'terminou'))</code></td><td><code>terminou</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O pedaço é a unidade do fluxo, e ele chega como <code>Buffer</code> — por isso o <code>.toString()</code>
+aparece nos exemplos que tratam texto. <code>p.length</code> conta bytes, que neste JSON de letras sem acento dá o
+mesmo que contar caracteres. E há uma diferença entre os dois mundos: no Node do terminal, passar
+<code>'utf8'</code> já entrega string; na caixa, o pedaço continua <code>Buffer</code> mesmo com
+<code>'utf8'</code>, então o <code>.toString()</code> é o que garante o texto nos dois.</p>
+
+<h2>2. Escrever em pedaços</h2>
+<p>A escrita tem três verbos e um evento: <code>write</code> põe dado, <code>end</code> avisa que acabou e
+<code>finish</code> confirma que tudo foi gravado. <strong>Sem <code>end</code> não há <code>finish</code></strong>,
+e aí o arquivo pode existir vazio.</p>
+<pre class="term">const fs = require('node:fs');
+
+const saida = fs.createWriteStream('resumo.txt');
+saida.write('Caneca\n');
+saida.write('Camiseta\n');
+saida.on('finish', () =&gt; {
+  const linhas = fs.readFileSync('resumo.txt', 'utf8').trim().split('\n').length;
+  console.log(linhas, 'linhas gravadas');
+});
+saida.end();
+
+$ node escrever.js
+2 linhas gravadas</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Escrita: os três verbos e o evento que confirma</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.createWriteStream(p)</code></td><td>abre o arquivo para escrita em pedaços</td><td><code>fs.createWriteStream('resumo.txt')</code></td><td>fluxo de escrita aberto</td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+<tr><td><code>fluxo.write(texto)</code></td><td>enfileira um pedaço para gravar</td><td><code>saida.write('Caneca\n')</code></td><td><code>true</code> (aceitou)</td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+<tr><td><code>fluxo.end()</code></td><td>fecha a entrada e grava o que falta</td><td><code>saida.end()</code></td><td>nada; dispara <code>finish</code></td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+<tr><td><code>fluxo.on('finish', fn)</code></td><td>chama <code>fn</code> quando tudo foi gravado</td><td><code>saida.on('finish', () =&gt; console.log('gravou'))</code></td><td><code>gravou</code></td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+<tr><td><code>new Writable({ write })</code></td><td>destino de mentira, para testar sem disco</td><td><code>new Writable({ write(p, e, cb) { console.log('recebeu:', p.toString()); cb(); } })</code></td><td><code>recebeu: um</code></td><td><a href="transform.html">Transform</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O retorno de <code>write</code> é um booleano que parece detalhe e não é: <code>true</code> quer dizer "aceitei
+e o buffer interno aguentou"; <code>false</code> quer dizer "aceitei, mas estou cheio — espere o evento
+<code>drain</code> antes de mandar mais". Ignorar esse retorno é como enfileirar pedidos sem olhar o tamanho da
+fila; a aula de <a href="backpressure.html">Backpressure</a> mostra o estrago.</p>
+
+<h2>3. Transformar e encadear</h2>
+<p><code>Transform</code> é o fluxo do meio: recebe um pedaço, devolve outro. O <code>callback(null, novoPedaco)</code>
+dentro de <code>transform</code> é obrigatório — é ele que diz "terminei este pedaço, pode mandar o próximo".</p>
+<pre class="term">const fs = require('node:fs');
+const { Transform, pipeline } = require('node:stream');
+
+const maiusculas = new Transform({
+  transform(pedaco, encoding, callback) {
+    callback(null, pedaco.toString().toUpperCase());
+  }
+});
+
+const destino = fs.createWriteStream('maiusculo.json');
+pipeline(fs.createReadStream('dados/produtos.json', 'utf8'), maiusculas, destino, (erro) =&gt; {
+  console.log('pipeline:', erro ? erro.message : 'ok');
+});
+
+$ node maiusculas.js
+pipeline: ok</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Transformar e encadear</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new Transform({ transform })</code></td><td>cria o estágio que recebe e devolve pedaço</td><td><code>new Transform({ transform(p, e, cb) { cb(null, p.toString().toUpperCase()); } })</code></td><td>cada pedaço sai em maiúsculas</td><td><a href="transform.html">Transform</a></td></tr>
+<tr><td><code>transform.write(p)</code></td><td>empurra um pedaço para dentro</td><td><code>t.write('caneca')</code></td><td><code>saiu: CANECA</code></td><td><a href="transform.html">Transform</a></td></tr>
+<tr><td><code>a.pipe(b)</code></td><td>encadeia dois fluxos</td><td><code>origem.pipe(transform).pipe(destino)</code></td><td>o dado atravessa os três</td><td><a href="pipe.html">pipe</a></td></tr>
+<tr><td><code>pipeline(a, b, c, cb)</code></td><td>encadeia, trata erro e chama <code>cb</code> no fim</td><td><code>pipeline(leitura, maiusculas, destino, (e) =&gt; …)</code></td><td><code>pipeline: ok</code></td><td><a href="pipe.html">pipe</a></td></tr>
+<tr><td><code>finished(fluxo, cb)</code></td><td>espera o fim de um fluxo só</td><td><code>finished(leitura, (e) =&gt; console.log(e ? e.code : 'terminou'))</code></td><td><code>terminou</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre <code>pipe</code> e <code>pipeline</code> é o erro. <code>pipe</code> liga dois fluxos e
+<em>não</em> avisa quem chamou se um deles falhar; <code>pipeline</code> liga todos, escuta o erro de qualquer
+trecho e entrega o problema no callback — e ainda fecha os fluxos que sobraram. Em código novo, use
+<code>pipeline</code>; <code>pipe</code> fica para o caso de dois fluxos e nenhuma falha possível.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:tamanho: 248">
+<p class="try-task"><strong>Missão:</strong> o programa abre os dois fluxos e só confirma isso — ninguém ligou
+um no outro, então o evento <code>finish</code> nunca chega. Ligue a origem no destino e imprima
+<code>tamanho: 248</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('copia.json');
+
+console.log('fluxos abertos:', Boolean(origem) &amp;&amp; Boolean(destino));
+destino.on('finish', () =&gt; console.log('tamanho:', fs.statSync('copia.json').size));
+</pre>
+<pre class="out">
+fluxos abertos: true
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('copia.json');
+
+destino.on('finish', () =&gt; console.log('tamanho:', fs.statSync('copia.json').size));
+origem.pipe(destino);
+</pre>
+</div>
+
+<h2>4. O que existe no Node e não na caixa</h2>
+<p>Esta é a parte que costuma pegar quem lê a documentação oficial e tenta aqui: a caixa do guia simula os fluxos
+com o essencial. A tabela diz o nome real, o que ele faz e o substituto que roda nesta página.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Fora da caixa, com substituto</caption>
+<thead>
+<tr><th>No Node</th><th>Faz</th><th>Na caixa</th><th>No lugar, use</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Readable.from(lista)</code></td><td>cria um fluxo a partir de array ou string</td><td>não existe</td><td><code>new Readable({ read() { this.push(…) } })</code> dentro de <code>pipeline</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td><code>for await (const p of fluxo)</code></td><td>consome o fluxo com <code>await</code></td><td>não funciona: <em>is not async iterable</em></td><td><code>on('data')</code> + <code>on('end')</code>, ou <code>pipe</code></td><td><a href="async-await.html">async/await</a></td></tr>
+<tr><td><code>require('node:stream/promises')</code></td><td><code>pipeline</code> e <code>finished</code> como promessa</td><td>não existe</td><td><code>pipeline(…, cb)</code> com callback</td><td><a href="pipe.html">pipe</a></td></tr>
+<tr><td><code>fluxo.pause()</code>, <code>.resume()</code>, <code>.destroy()</code></td><td>pausar, retomar e abortar</td><td>não existem</td><td>controle pelo <code>pipe</code> e pelos eventos</td><td><a href="backpressure.html">Backpressure</a></td></tr>
+<tr><td><code>fluxo.readableEnded</code>, <code>.bytesRead</code></td><td>estado do fluxo</td><td>não existem</td><td>guarde você mesmo no <code>end</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td><code>highWaterMark</code></td><td>tamanho do pedaço</td><td>aceito, mas o pedaço vem inteiro</td><td>não conte com vários pedaços</td><td><a href="backpressure.html">Backpressure</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O módulo também não tem <code>Duplex</code> nem <code>PassThrough</code>: quando a receita pede um
+<code>PassThrough</code>, use um <code>Transform</code> que devolve o pedaço como veio. E, quando o arquivo não
+existe, a caixa lança o erro na criação do fluxo em vez de emitir <code>error</code> — é o que o bloco abaixo mostra.</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  const fluxo = fs.createReadStream('relatorio.csv', 'utf8');
+  fluxo.on('data', (pedaco) =&gt; console.log(pedaco.length));
+} catch (erro) {
+  console.log('erro lançado:', erro.code);
+}
+
+$ node relatorio.js
+erro lançado: ENOENT   « o arquivo não existe: o erro sai na criação do fluxo</pre>
+
+<h2>5. Exemplo executável: contar as linhas de um arquivo</h2>
+<p>O caso que junta tudo num programa curto: abrir, contar as quebras de linha em cada pedaço e imprimir no fim. É o
+esqueleto de qualquer contador de log ou de CSV grande.</p>
+<pre class="term">const fs = require('node:fs');
+
+let linhas = 0;
+const fluxo = fs.createReadStream('dados/produtos.json', 'utf8');
+
+fluxo.on('data', (pedaco) =&gt; {
+  linhas += pedaco.toString().split('\n').length - 1;
+});
+
+fluxo.on('end', () =&gt; console.log('linhas:', linhas));
+
+$ node linhas.js
+linhas: 20</pre>
+<p>A conta é feita <em>dentro</em> do <code>data</code>, porque cada pedaço traz o seu pedaço de texto; o
+<code>console.log</code> fica no <code>end</code>, porque só ali se sabe que não vem mais nada. Fazer a conta no
+<code>end</code> e imprimir no <code>data</code> é o erro clássico de ordem — e o resultado sai
+<code>0</code>.</p>
+
+<h2>Sintoma → causa provável</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quando o fluxo não faz o que você esperava</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th><th>Onde ver</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td>nada aparece, nem o fim</td><td>faltou <code>on('data')</code> ou o <code>pipe</code></td><td>consumir o fluxo: <code>data</code>, <code>pipe</code> ou <code>pipeline</code></td><td><code>fluxo.listenerCount</code></td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+<tr><td>o arquivo existe e está vazio</td><td>faltou <code>end()</code>, ou o programa terminou antes</td><td>chamar <code>end()</code> e agir no <code>finish</code></td><td>evento <code>finish</code></td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+<tr><td>o texto sai em pedaços estranhos</td><td>está tratando <code>Buffer</code> como string</td><td><code>pedaco.toString()</code> antes de usar</td><td><code>Buffer.isBuffer(p)</code></td><td><a href="buffer.html">Buffer</a></td></tr>
+<tr><td><em>is not async iterable</em></td><td>usou <code>for await</code> com fluxo</td><td><code>on('data')</code> + <code>on('end')</code></td><td>o próprio erro</td><td><a href="async-await.html">async/await</a></td></tr>
+<tr><td>a cópia ficou pela metade</td><td>erro em um dos fluxos, ignorado pelo <code>pipe</code></td><td>trocar por <code>pipeline</code> e olhar o callback</td><td>callback do <code>pipeline</code></td><td><a href="pipe.html">pipe</a></td></tr>
+<tr><td><code>ENOENT</code> ao criar o fluxo</td><td>caminho errado, ou arquivo que não existe</td><td>conferir com <code>fs.existsSync</code> e tratar</td><td><code>erro.code</code></td><td><a href="ref-erros.html">Erros</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>fs.createReadStream(p)</code> entrega o arquivo em eventos: <code>data</code> a cada pedaço e <code>end</code> no fim.</li>
+  <li>O pedaço chega como <code>Buffer</code>; <code>.toString()</code> (ou <code>.toString('utf8')</code>) transforma em texto.</li>
+  <li><code>fs.createWriteStream(p)</code> grava com <code>write</code>, fecha com <code>end</code> e confirma com <code>finish</code>.</li>
+  <li><code>pipe</code> liga dois fluxos sem tratar erro; <code>pipeline</code> liga todos e entrega o erro no callback.</li>
+  <li><code>new Transform({ transform })</code> é o estágio do meio: recebe um pedaço, devolve outro no <code>callback</code>.</li>
+  <li><code>finished(fluxo, fn)</code> avisa o fim de um fluxo só, com o erro ou <code>null</code>.</li>
+  <li>Na caixa não existem <code>Readable.from</code>, <code>for await</code>, <code>stream/promises</code> nem <code>pause</code>/<code>resume</code>: use eventos e <code>pipeline</code> com callback.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

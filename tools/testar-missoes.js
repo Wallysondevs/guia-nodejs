@@ -223,7 +223,9 @@ async function testarPagina(arq, avaliador, nomeArq) {
   const h2Conteudo = h2Texto.filter((t) => !/^(\d+\.\s*)?(Exercícios?|Resumo|Complete o código)/i.test(t));
   if (h2Conteudo.length < R.h2) fal(h2s.length ? nLinha(h2s[0].ini) : 1, h2Conteudo.length + " <h2> de conteúdo (o tipo \"" + tipo + "\" pede " + R.h2 + ")");
   const numerados = h2Conteudo.filter((t) => /^\d+\.\s/.test(t));
-  if (R.h2 >= 8 && numerados.length < h2Conteudo.length) avi(1, "só " + numerados.length + " dos " + h2Conteudo.length + " <h2> estão numerados (1., 2., …: é o padrão do guia)");
+  /* Só a aula usa passos numerados; projeto e referência nomeiam as seções ("O que vamos
+   * construir", "Versão 1"). O aviso antigo reprovava toda página de projeto. */
+  if (tipo === "aula" && numerados.length === 0) avi(1, "nenhum <h2> numerado (1., 2., …: é o padrão da aula)");
   const anatomias = N.listar(tags, "dl", (at) => N.temClasse(at, "anatomy"));
   if (anatomias.length < R.anatomy) fal(anatomias.length ? nLinha(anatomias[0].ini) : 1, anatomias.length + " dl.anatomy (o tipo \"" + tipo + "\" pede " + R.anatomy + ")");
   if (anatomias.length > 3) avi(nLinha(anatomias[0].ini), anatomias.length + " dl.anatomy (o padrão é 1 a 3)");

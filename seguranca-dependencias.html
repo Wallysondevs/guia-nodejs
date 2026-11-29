@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segurança | Guia Node.js</title>
+<meta name="description" content="Segurança das dependências no Node.js: o risco do ^, versão travada, package-lock, npm audit, npm ci, nomes parecidos e o que conferir antes de subir o projeto.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Segurança das <span class="hl">dependências</span></h1>
+<p class="intro">A Ana instalou um pacote para formatar cores no terminal e nem leu o nome direito. Dias depois
+veio a pergunta incômoda: aquele código roda na máquina dela, com os arquivos dela, no momento da instalação.
+Dependência não é biblioteca de prateleira que fica parada: é código de outra pessoa executando dentro do seu
+processo. Nesta aula você aprende a fechar as portas que o <code>npm install</code> abre — versão travada,
+arquivo de lock, auditoria e conferência de nome.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que instalar um pacote é confiar em quem o escreveu.</li>
+  <li>O que o <code>^</code> aceita e por que ele muda o seu projeto sozinho.</li>
+  <li>A diferença entre a versão declarada e a versão instalada.</li>
+  <li>Como travar uma versão exata e quando atualizar de propósito.</li>
+  <li>O papel do <code>package-lock.json</code> e do <code>npm ci</code>.</li>
+  <li>O que o <code>npm audit</code> responde e o que ele não vê.</li>
+  <li>Os sinais de pacote suspeito: nome parecido, gancho de instalação, projeto abandonado.</li>
+</ul>
+</div>
+
+<h2>A ideia: você está convidando gente para a cozinha</h2>
+<p>Quando a Ana contrata alguém para a cozinha, ela não entrega só a receita: entrega a chave, o estoque e a
+confiança de que a pessoa não vai mexer no caixa. Instalar uma dependência é parecido. O código do pacote roda
+no mesmo processo que o seu, com as mesmas permissões: lê os arquivos que o seu usuário lê, abre as conexões que
+ele abre, vê as variáveis de ambiente que ele vê.</p>
+<p>E tem um detalhe que assusta quem descobre: na instalação, o npm executa os scripts de ciclo de vida do pacote
+— <code>preinstall</code>, <code>install</code> e <code>postinstall</code> — se eles existirem. É código de
+terceiro rodando antes mesmo de você importar qualquer coisa.</p>
+<p>Não é motivo para não usar dependências: é motivo para usar com método. O método tem quatro partes: saber
+<em>o que</em> você declarou, saber <em>o que</em> está instalado, impedir que isso mude sem você ver, e conferir
+quem escreveu.</p>
+
+<h2>1. O problema começa no <code>^</code></h2>
+<p>O <code>npm install ms</code> grava no <code>package.json</code> algo como <code>"ms": "^2.1.3"</code>. Esse
+<code>^</code> quer dizer "qualquer 2.x a partir de 2.1.3" — inclusive 2.2.0, 2.9.1, o que existir. A regra é
+útil para receber correções; é perigosa para receber surpresa.</p>
+<p>O jeito de ver a diferença entre o que você pediu e o que veio é ler os dois arquivos: o
+<code>package.json</code> (declarado) e o <code>node_modules/&lt;pacote&gt;/package.json</code> (instalado).</p>
+<pre class="term">$ cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+$ npm install ms@2.1.3
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const instalado = JSON.parse(fs.readFileSync('node_modules/ms/package.json', 'utf8'));
+console.log('declarado: ' + pkg.dependencies.ms);
+console.log('instalado: ' + instalado.version);
+FIM
+$ node conferir.js
+declarado: ^2.1.3
+instalado: 2.1.3
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── ms@2.1.3</pre>
+<p>Hoje os dois números batem no fim — <code>2.1.3</code> está dentro de <code>^2.1.3</code>. Amanhã, se alguém
+rodar <code>npm install</code> sem o lock, o declarado continua o mesmo e o instalado pode ser outro. O
+<code>npm ls</code> mostra o que está de fato na pasta, e é a segunda opinião que você consulta quando desconfia
+de uma versão.</p>
+
+<h2>2. O <code>package-lock.json</code> é o retrato</h2>
+<p>Na primeira instalação, o npm grava um <code>package-lock.json</code> ao lado do <code>package.json</code>. Ele
+não repete a faixa: ele registra a versão exata que foi baixada, de onde veio e a impressão digital do arquivo. É
+o retrato do dia.</p>
+<pre class="term">// transcrição real de um package-lock.json gerado por npm 10
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "loja-da-ana",
+      "version": "1.0.0",
+      "dependencies": {
+        "ms": "^2.1.3"
+      }
+    },
+    "node_modules/ms": {
+      "version": "2.1.3",
+      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+      "license": "MIT"
+    }
+  }
+}</pre>
+<p>Três campos fazem o trabalho de segurança aqui:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>"version"</code></dt>
+  <dd>A versão exata que foi instalada — não a faixa. É este número que responde "o que está rodando de
+  verdade".</dd>
+  <dt data-n="2"><code>"resolved"</code></dt>
+  <dd>O endereço de onde o pacote veio. Um <code>resolved</code> apontando para lugar estranho é sinal de
+  dependência puxada de fora do registro oficial.</dd>
+  <dt data-n="3"><code>"integrity"</code></dt>
+  <dd>O <em>hash</em> do arquivo baixado. Se o conteúdo mudar no caminho, o npm recusa a instalação: é o lacre do
+  pote.</dd>
+</dl>
+<p>Por isso o lock <strong>vai para o repositório</strong>. Sem ele, a máquina do servidor resolve as faixas de
+novo, no dia do deploy, e pode trazer uma versão que ninguém testou. Com ele, todo mundo instala o mesmo
+conjunto.</p>
+
+<h2>3. Travar a versão, com intenção</h2>
+<p>Travar é escrever o número exato, sem <code>^</code> e sem <code>~</code>. O efeito é que
+<code>npm install</code> não escolhe nada: ou instala aquela versão, ou reclama.</p>
+<pre class="term">$ cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
+FIM
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}</pre>
+<p>A consequência é que você deixa de receber correção de segurança automática. Não é de graça: é uma troca.
+Quem trava assume a tarefa de atualizar de propósito, num dia marcado, olhando o que mudou. Quem usa
+<code>^</code> recebe correção sem fazer nada — e recebe mudança de comportamento sem fazer nada também.</p>
+<p>Para o dia a dia, o meio-termo mais comum é: faixa no <code>package.json</code>, lock no repositório e
+<code>npm ci</code> no servidor. Assim o desenvolvimento recebe correções e a produção instala exatamente o que
+foi testado.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:instalado: 2.1.3">
+<p class="try-task"><strong>Missão:</strong> o conferidor lê o <code>package.json</code> e mostra só o que foi
+declarado. Complete o programa para ele imprimir também a versão que está em
+<code>node_modules/ms/package.json</code>, terminando com <code>instalado: 2.1.3</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+npm install ms@2.1.3
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+console.log('declarado: ' + pkg.dependencies.ms);
+FIM
+node conferir.js
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ npm install ms@2.1.3
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+$ node conferir.js
+declarado: ^2.1.3
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+npm install ms@2.1.3
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const instalado = JSON.parse(fs.readFileSync('node_modules/ms/package.json', 'utf8'));
+console.log('declarado: ' + pkg.dependencies.ms);
+console.log('instalado: ' + instalado.version);
+FIM
+node conferir.js
+</pre>
+</div>
+
+<h2>4. <code>npm audit</code>: o boletim, não o atestado</h2>
+<p>O comando que consulta a base pública de vulnerabilidades é o <code>npm audit</code>. Ele compara as versões
+instaladas com os avisos conhecidos e resume. Num projeto em dia, a resposta é uma linha:</p>
+<pre class="term">// transcrição real de um npm 10 — esta caixa não tem o comando audit
+$ npm audit
+found 0 vulnerabilities</pre>
+<p>Quando encontra algo, a saída é maior e vem com <code>severity</code>, o pacote afetado, a faixa de versões
+vulneráveis e o que fazer. Vale ler a recomendação com desconfiança saudável: às vezes ela é "atualize para
+2.0.0", que é justamente a mudança que quebra o seu código.</p>
+<p>E aqui a parte honesta, que a linha acima já avisa: <strong>esta caixa não tem o comando</strong>. O npm
+simulado conhece poucos comandos, e auditoria não é um deles:</p>
+<pre class="term">$ npm audit
+npm error Unknown command: "audit"</pre>
+<p>O que o <code>audit</code> não vê é igualmente importante: pacote sem aviso publicado, código malicioso que
+passa por biblioteca útil, nome parecido com o de outro. Ele cobre vulnerabilidade conhecida — não má-fé.</p>
+
+<h2>5. <code>npm ci</code>: instalar do retrato</h2>
+<p>O <code>npm ci</code> é o irmão rígido do <code>npm install</code>. Ele apaga o <code>node_modules</code>,
+lê o lock e instala exatamente aquelas versões; se o lock e o <code>package.json</code> discordarem, ele para com
+erro em vez de "resolver". É o comando de servidor e de integração contínua.</p>
+<pre class="term">// transcrição real de um npm 10 — esta caixa não tem o comando ci
+$ npm ci
+
+added 1 package, and audited 2 packages in 407ms
+
+found 0 vulnerabilities</pre>
+<p>A primeira linha vazia é do próprio npm. Depois ele conta o que instalou e repete o resumo da auditoria. Se
+você vir essa saída num servidor, é sinal de que a instalação veio do lock — previsível, repetível, igual à da
+máquina de quem testou.</p>
+
+<h2>6. Conferir o nome é metade do trabalho</h2>
+<p>Ataque de nome parecido se chama <em>typosquatting</em>: alguém publica <code>picocolorss</code>,
+<code>loadsh</code>, <code>expres</code> e espera que alguém erre uma letra. O registro não impede: o nome é
+livre. Quem instala por engano executa código de um desconhecido.</p>
+<pre class="term">$ npm install picocolorss
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/picocolorss - Not found
+npm error 404
+npm error 404  'picocolorss@*' is not in this registry.</pre>
+<p>Esse <code>E404</code> só prova que o nome não existe — não que o certo está protegido. A defesa é ler o nome
+com atenção, preferir pacote mantido, olhar a página do pacote antes de instalar e, para pacote da própria
+empresa, usar escopo (<code>@ana/</code>), que ninguém mais pode publicar.</p>
+
+<h2>7. Antes de subir: a lista de conferência</h2>
+<p>Cinco perguntas resolvem a maior parte dos sustos, e todas cabem numa revisão de cinco minutos:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que conferir e onde olhar</caption>
+<thead>
+<tr><th>Pergunta</th><th>Onde olhar</th><th>Resposta saudável</th></tr>
+</thead>
+<tbody>
+<tr><td>O nome está certo, letra por letra?</td><td><code>package.json</code></td><td>igual ao site do pacote</td></tr>
+<tr><td>Quem mantém publica com frequência?</td><td>página do pacote no registro</td><td>versão recente, projeto vivo</td></tr>
+<tr><td>Ele roda algo na instalação?</td><td><code>scripts</code> do pacote</td><td>nenhum <code>postinstall</code> estranho</td></tr>
+<tr><td>As versões estão presas?</td><td><code>package.json</code> + lock</td><td>lock no repositório</td></tr>
+<tr><td>A auditoria está limpa?</td><td><code>npm audit</code></td><td>zero vulnerabilidade alta</td></tr>
+</tbody>
+</table>
+</div>
+<p>A terceira pergunta é a que quase ninguém faz e a mais reveladora. Um pacote que baixa binário no
+<code>postinstall</code> precisa de um motivo muito bom para fazer isso. O programa abaixo varre o
+<code>package.json</code> atrás dos três ganchos de instalação:</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:postinstall suspeito: node baixar.js">
+<p class="try-task"><strong>Missão:</strong> o conferidor só achou <code>preinstall</code> e deixou passar o
+<code>postinstall</code>. Faça a varredura cobrir os três ganchos e mostrar
+<code>postinstall suspeito: node baixar.js</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node app.js",
+    "postinstall": "node baixar.js"
+  }
+}
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const ganchos = ['preinstall'];
+for (const nome of ganchos) {
+  if (pkg.scripts &amp;&amp; pkg.scripts[nome]) {
+    console.log(nome + ' suspeito: ' + pkg.scripts[nome]);
+  }
+}
+FIM
+node conferir.js
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+$ node conferir.js
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node app.js",
+    "postinstall": "node baixar.js"
+  }
+}
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const ganchos = ['preinstall', 'install', 'postinstall'];
+for (const nome of ganchos) {
+  if (pkg.scripts &amp;&amp; pkg.scripts[nome]) {
+    console.log(nome + ' suspeito: ' + pkg.scripts[nome]);
+  }
+}
+FIM
+node conferir.js
+</pre>
+</div>
+
+<h2>Formas diferentes de segurar uma versão</h2>
+<p>Nem todo projeto precisa da mesma rigidez. As opções, do mais frouxo ao mais preso:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada escrita aceita</caption>
+<thead>
+<tr><th>No <code>package.json</code></th><th>Aceita instalar</th><th>Indicado para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>2.1.3</code></td><td>só 2.1.3</td><td>produção que não pode mudar sozinha</td></tr>
+<tr><td><code>~2.1.3</code></td><td>2.1.x (correções)</td><td>receber correção sem funcionalidade nova</td></tr>
+<tr><td><code>^2.1.3</code></td><td>2.x.x a partir de 2.1.3</td><td>uso geral, com lock no repositório</td></tr>
+<tr><td><code>&gt;=2.0.0</code></td><td>qualquer versão a partir de 2.0.0</td><td>quase nunca: difícil de prever</td></tr>
+</tbody>
+</table>
+</div>
+<p>Existe ainda o lock com <code>npm ci</code>, que congela o conjunto inteiro, e o campo <code>overrides</code>
+para forçar a versão de uma dependência indireta quando só ela tem problema. O importante é saber qual dos dois
+números você está olhando: o declarado diz o que você aceita; o instalado diz o que está rodando.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a letra trocada</strong>
+<p>A Ana digitou <code>picocolorss</code>, com dois "s". Levou <code>E404</code> e riu. Se existisse um pacote
+com esse nome, ela teria instalado código de um desconhecido — e o npm não teria como avisar. Nome de pacote se
+confere no site do registro, não de memória.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o servidor instalou outra coisa</strong>
+<p>O projeto usava <code>^2.1.3</code> e não tinha lock no repositório. Num deploy, o npm resolveu a faixa para
+uma versão 2.4.0 recém-publicada e o relatório parou de sair. O conserto foi duplo: commitar o lock e trocar o
+deploy por <code>npm ci</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>postinstall</code> que ninguém leu</strong>
+<p>Um pacote de "utilidades" baixava um binário na instalação. Ninguém viu porque ninguém abre o
+<code>package.json</code> de dependência. A varredura do passo 7 existe para isso: três nomes de gancho e uma
+pergunta — esse script precisa mesmo rodar na minha máquina?</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: auditoria vermelha e prazo curto</strong>
+<p><code>npm audit</code> acusou vulnerabilidade alta numa dependência indireta. Atualizar o pacote que a trazia
+quebrava a API. A saída foi <code>overrides</code> para fixar a versão corrigida da dependência indireta,
+testando o caminho afetado — e não ignorar o aviso até virar incidente.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: pacote abandonado</strong>
+<p>Uma dependência útil, sem publicação há anos e sem resposta nas questões. Funciona hoje; no dia em que o Node
+mudar, ninguém conserta. O sinal não é o pacote velho em si, é a falta de manutenção: vale procurar alternativa
+antes que a escolha seja feita pela urgência.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>O que fazer</th></tr>
+</thead>
+<tbody>
+<tr><td><code>E404</code> ao instalar</td><td>nome errado ou pacote inexistente</td><td>conferir no registro, letra por letra</td></tr>
+<tr><td>funcionava ontem, quebrou hoje sem commit</td><td>faixa <code>^</code> trouxe versão nova</td><td>lock no repositório; <code>npm ci</code></td></tr>
+<tr><td><code>npm ci</code> para com erro</td><td>lock e <code>package.json</code> discordam</td><td>rodar <code>npm install</code>, commitar o lock</td></tr>
+<tr><td><code>audit</code> acusa dependência indireta</td><td>pacote intermediário desatualizado</td><td>atualizar ou usar <code>overrides</code></td></tr>
+<tr><td>instalação demora e baixa coisas</td><td><code>postinstall</code> do pacote</td><td>ler os <code>scripts</code> antes de confiar</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Comandos e o que cada um garante</caption>
+<thead>
+<tr><th>Comando</th><th>Lê</th><th>Garante</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm install</code></td><td><code>package.json</code> (e o lock, se houver)</td><td>instalar o que falta</td></tr>
+<tr><td><code>npm ci</code></td><td>o lock, do zero</td><td>mesmo conjunto em toda máquina</td></tr>
+<tr><td><code>npm audit</code></td><td>versões instaladas</td><td>aviso de vulnerabilidade conhecida</td></tr>
+<tr><td><code>npm ls</code></td><td><code>node_modules</code></td><td>ver a versão que está rodando</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Trave a dependência na versão exata:
+<code>"ms": "<input data-answer="2.1.3">"</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual símbolo aceita só correções dentro da mesma minor?
+<code>"ms": "<input data-answer="~">2.1.3"</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>"ms": "^2.1.3"</code> aceita instalar?</p>
+<label><input type="radio" name="q1"> Somente 2.1.3</label>
+<label><input type="radio" name="q1"> Qualquer 2.x a partir de 2.1.3</label>
+<label><input type="radio" name="q1"> Qualquer versão, inclusive 3.0.0</label>
+<label><input type="radio" name="q1"> Só 2.1.x</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para que serve o <code>npm ci</code>?</p>
+<label><input type="radio" name="q2"> Para publicar o projeto no registro</label>
+<label><input type="radio" name="q2"> Para atualizar as dependências para a última versão</label>
+<label><input type="radio" name="q2"> Para instalar exatamente o que o lock diz, do zero</label>
+<label><input type="radio" name="q2"> Para auditar vulnerabilidades</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Um pacote chamado <code>loadsh</code> aparece na sua lista. O que isso sugere?</p>
+<label><input type="radio" name="q3"> É a versão nova do <code>lodash</code></label>
+<label><input type="radio" name="q3"> É um pacote oficial do Node</label>
+<label><input type="radio" name="q3"> É dependência indireta segura</label>
+<label><input type="radio" name="q3"> É nome parecido com o de um pacote popular: confira antes de instalar</label>
+</div>
+
+<h2>Missão final: fechar a porta do <code>^</code></h2>
+<p>A Ana decidiu que o projeto da loja vai usar a versão exata do <code>ms</code>, sem surpresa em deploy. O
+<code>package.json</code> dela ainda está com a faixa. Sua tarefa: trocar por versão travada e conferir que o
+programa reconhece a mudança.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:travada">
+<p class="try-task"><strong>Missão:</strong> troque <code>"ms": "^2.1.3"</code> por <code>"ms": "2.1.3"</code> e
+rode o conferidor até ele imprimir <code>travada</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const versao = pkg.dependencies.ms;
+console.log('declarado: ' + versao);
+console.log(versao === versao.replace(/[^0-9.]/g, '') ? 'travada' : 'aberta');
+FIM
+node conferir.js
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; conferir.js &lt;&lt;'FIM'
+$ node conferir.js
+declarado: ^2.1.3
+aberta
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "ms": "2.1.3"
+  }
+}
+FIM
+cat &gt; conferir.js &lt;&lt;'FIM'
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const versao = pkg.dependencies.ms;
+console.log('declarado: ' + versao);
+console.log(versao === versao.replace(/[^0-9.]/g, '') ? 'travada' : 'aberta');
+FIM
+node conferir.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Dependência é código de outra pessoa rodando com as suas permissões, inclusive na instalação.</li>
+  <li><code>^2.1.3</code> aceita qualquer 2.x; <code>~2.1.3</code> aceita 2.1.x; <code>2.1.3</code> aceita só ela.</li>
+  <li>O declarado está no <code>package.json</code>; o instalado está em <code>node_modules</code> — <code>npm ls</code> mostra.</li>
+  <li>O <code>package-lock.json</code> registra versão exata, origem e <em>hash</em>; vai para o repositório.</li>
+  <li><code>npm ci</code> instala do lock, do zero, e é o comando de servidor.</li>
+  <li><code>npm audit</code> cobre vulnerabilidade conhecida — não cobre má-fé nem nome parecido.</li>
+  <li>Antes de subir: nome certo, projeto mantido, sem <code>postinstall</code> estranho, lock commitado e auditoria lida.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

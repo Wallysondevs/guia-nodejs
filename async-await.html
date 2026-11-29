@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>async/await | Guia Node.js</title>
+<meta name="description" content="async e await no Node.js: por que await só existe dentro de async, try/catch de verdade, a diferença entre esperar em sequência e disparar em paralelo, e o await que falta.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">async/await</span></h1>
+<p class="intro">A Ana montou a página de produtos com três consultas e, no primeiro teste, ela demorou quase
+três vezes mais do que devia: as consultas eram independentes, mas o código esperava uma terminar para
+começar a seguinte. No mesmo dia, o <code>try/catch</code> que ela colocou em volta da leitura não pegou nada
+— o erro derrubou o processo com <code>UnhandledPromiseRejection</code>. As duas coisas têm a mesma causa:
+ela usava <code>await</code> sem saber direito o que ele espera. Nesta aula <code>await</code> para de ser
+palavra mágica e vira uma decisão: o que esperar, quando esperar e o que fazer quando der errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>await</code> só existe dentro de uma função <code>async</code>.</li>
+  <li>O que <code>async</code> faz com o valor de retorno e o que <code>await</code> faz com a espera.</li>
+  <li><code>try/catch</code> em volta do <code>await</code>, com <code>finally</code>.</li>
+  <li>A diferença de tempo entre esperar em <strong>sequência</strong> e disparar em <strong>paralelo</strong>.</li>
+  <li><code>for...of</code> com <code>await</code> contra <code>map</code> + <code>Promise.all</code>.</li>
+  <li><code>await</code> com <code>fetch</code> e <code>Promise.allSettled</code>.</li>
+  <li>Os erros reais: o <code>await</code> esquecido, o <code>async</code> sem <code>catch</code> e o <code>forEach</code> que não espera.</li>
+</ul>
+</div>
+
+<h2>A ideia: a comanda na cozinha</h2>
+<p>Na cozinha da loja, cada pedido vira uma <strong>comanda</strong> pregada no balcão. O cozinheiro segue a
+comanda linha por linha: corta o pão, põe no forno, <em>espera assar</em>, monta o sanduíche. Enquanto espera
+o forno, ele não fica parado olhando — pega a próxima comanda e adianta o que dá. A espera de uma comanda não
+para a cozinha.</p>
+<p><code>async/await</code> é a comanda escrita na ordem em que as coisas acontecem. <code>await</code> é o
+“espere assar”: ele pausa <strong>aquela função</strong> até a promessa resolver, e devolve o valor no lugar
+da promessa. O resto do programa continua rodando — outros pedidos, outros handlers, o servidor inteiro. É
+por isso que o código fica com cara de síncrono sem ser: a leitura é de cima para baixo, mas a pausa só
+acontece dentro da função.</p>
+<p>A analogia também explica o erro do dia. Se a receita manda esperar o pão assar <em>e só então</em> acender
+o forno, o cozinheiro perde tempo à toa: são passos independentes escritos em sequência. Quem escreve
+<code>await</code> em tudo, um atrás do outro, transforma paralelo em fila. A aula é sobre escolher: esperar,
+quando a próxima linha depende do resultado; disparar junto, quando não depende.</p>
+
+<h2>1. O problema: <code>await</code> fora de <code>async</code></h2>
+<p>O primeiro erro que a Ana viu foi de sintaxe, no minuto em que salvou o arquivo:</p>
+<pre class="term">const fs = require('node:fs/promises');
+const texto = await fs.readFile('dados/produtos.json', 'utf8');
+console.log(texto.length);
+
+$ node topo.js
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « o programa nem chega a rodar: o erro é na leitura do arquivo</pre>
+<p>A mensagem é literal: <code>await</code> é válido dentro de funções <code>async</code> e no topo de um
+módulo ES. Num arquivo CommonJS — o <code>require</code>, como este — o topo não é <code>async</code>, e
+<code>await</code> ali não compila. O conserto é embrulhar o código numa função <code>async</code> e chamá-la,
+o padrão que o guia usa desde a aula de arquivos.</p>
+<p>Vale saber que existe a outra saída: em módulo ES (<code>.mjs</code>), o <code>await</code> no topo
+funciona — é o <a href="top-level-await.html">top-level await</a>. Aqui, o <code>main()</code> é a solução
+que funciona nos dois mundos:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  console.log('li ' + JSON.parse(texto).length + ' produtos');
+}
+
+main();
+
+$ node comMain.js
+li 3 produtos</pre>
+<p>Duas linhas fazem o truque: <code>async</code> antes de <code>function</code> e o <code>main()</code> no
+fim. Sem a chamada, nada acontece — a função existe, ninguém a executa. É o primeiro dos cenários de “Quando
+dá errado”, e é mais comum do que parece.</p>
+
+<h2>2. O que <code>async</code> e <code>await</code> fazem</h2>
+<p><code>async</code> faz uma coisa só: transforma o retorno da função em promessa. Devolver
+<code>'Caneca'</code> numa função <code>async</code> é devolver uma promessa resolvida com
+<code>'Caneca'</code>:</p>
+<pre class="term">async function nomeDoProduto(id) {
+  return 'Caneca';
+}
+
+const r = nomeDoProduto(1);
+console.log(r);
+nomeDoProduto(1).then((v) =&gt; console.log('then: ' + v));
+
+$ node devolvePromessa.js
+Promise { &lt;pending&gt; }
+then: Caneca</pre>
+<p>É a mesma coisa que a aula anterior mostrou: a promessa é a ficha, e o valor só sai dela por
+<code>then</code> ou por <code>await</code>. A diferença é que agora você pode escrever
+<code>const nome = await nomeDoProduto(1)</code> e seguir como se fosse uma variável comum.</p>
+<p><code>await</code> faz duas coisas: espera a promessa resolver e devolve o valor no lugar dela. E, se a
+promessa rejeitar, <code>await</code> <strong>lança</strong> aquele erro — o que muda tudo, porque agora o
+<code>try/catch</code> volta a funcionar. Detalhe que surpreende: <code>await</code> aceita qualquer valor,
+não só promessa. Um número, uma string, um array — ele devolve o valor como está:</p>
+<pre class="term">async function main() {
+  const preco = await 29.9;
+  console.log('preço: ' + preco.toFixed(2));
+  const produtos = await ['Caneca', 'Camiseta'];
+  console.log('produtos: ' + produtos.length);
+}
+main();
+
+$ node valorComum.js
+preço: 29.90
+produtos: 2</pre>
+<p>Por isso <code>await</code> numa função que às vezes devolve promessa e às vezes devolve valor direto
+funciona nos dois casos — e por isso é fácil não perceber quando ele está esperando o que não devia. Quem
+espera promessa precisa de promessa; quem espera número não espera nada.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>async function main()</code></dt>
+  <dd>Marca a função como “esta pode pausar”. Ela sempre devolve promessa, mesmo que o
+  <code>return</code> seja um número ou não exista.</dd>
+  <dt data-n="2"><code>await</code></dt>
+  <dd>Pausa a função até a promessa resolver e entrega o valor. Se rejeitar, lança — e é aí que o
+  <code>catch</code> pega.</dd>
+  <dt data-n="3"><code>main()</code></dt>
+  <dd>A chamada. Sem ela a função não roda; e como ela devolve promessa, quem chama também pode
+  <code>await</code> ou <code>.catch</code>.</dd>
+</dl>
+
+<h2>3. <code>try/catch</code> que pega de verdade</h2>
+<p>Com <code>await</code>, o erro da promessa chega como exceção no ponto exato da espera. É o
+<code>try/catch</code> que a Ana queria na aula de callbacks, e agora ele funciona:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function ler(caminho) {
+  try {
+    const texto = await fs.readFile(caminho, 'utf8');
+    return texto.length;
+  } catch (e) {
+    console.log('não deu: ' + e.code);
+    return 0;
+  } finally {
+    console.log('terminei de tentar ' + caminho);
+  }
+}
+
+async function main() {
+  console.log('produtos: ' + await ler('dados/produtos.json'));
+  console.log('csv: ' + await ler('dados/produtos.csv'));
+}
+main();
+
+$ node tratar.js
+terminei de tentar dados/produtos.json
+produtos: 248
+não deu: ENOENT
+terminei de tentar dados/produtos.csv
+csv: 0</pre>
+<p>Quatro linhas de saída contam a história inteira: o <code>finally</code> roda depois do
+<code>return</code> do sucesso e depois do <code>catch</code> da falha, e o <code>0</code> devolvido no
+<code>catch</code> é o valor que aparece na última linha. O erro não derrubou nada — foi tratado no lugar onde
+aconteceu.</p>
+<p>Duas armadilhas moram aqui. A primeira: dentro de uma função <code>async</code>, um erro que ninguém pega
+vira promessa rejeitada, e não exceção que sobe — o <code>catch</code> tem de estar dentro da função, não em
+volta da chamada. A segunda: a tentação de engolir tudo com <code>catch (e) {}</code> e devolver
+<code>null</code>; isso transforma um problema de disco em um <code>undefined</code> três funções adiante. O
+código acima só trata <code>ENOENT</code> como estado normal e devolve <code>0</code> com o aviso no log.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:produtos: Caneca, Camiseta, Chaveiro">
+<p class="try-task"><strong>Missão:</strong> a função é <code>async</code>, mas esqueceu o <code>await</code>
+na consulta e o <code>join</code> quebra com <code>produtos.join is not a function</code>. Faça a saída ser
+<code>produtos: Caneca, Camiseta, Chaveiro</code>.</p>
+<pre class="net">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const produtos = demora(20, ['Caneca', 'Camiseta', 'Chaveiro']);
+  console.log('produtos: ' + produtos.join(', '));
+}
+main();
+</pre>
+<pre class="out">
+UnhandledPromiseRejection: TypeError: produtos.join is not a function
+</pre>
+<pre class="solucao">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const produtos = await demora(20, ['Caneca', 'Camiseta', 'Chaveiro']);
+  console.log('produtos: ' + produtos.join(', '));
+}
+main();
+</pre>
+</div>
+
+<h2>4. Sequência × paralelo: a conta que decide</h2>
+<p>Duas consultas independentes, uma de 100 ms e outra de 80 ms. Escritas em sequência, o tempo é a
+soma:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function emSerie() {
+  const inicio = performance.now();
+  const a = await demora(100, 'Caneca');
+  const b = await demora(80, 'Camiseta');
+  return [a, b, (performance.now() - inicio).toFixed(0) + 'ms'];
+}
+
+emSerie().then((r) =&gt; console.log('em série: ' + r.join(' ')));
+
+$ node serie.js
+em série: Caneca Camiseta 180ms</pre>
+<p>Os dois <code>await</code> marcam dependência que não existe. A segunda consulta não precisa do resultado
+da primeira — ela só está escrita depois. <code>Promise.all</code> dispara as duas antes de esperar qualquer
+uma:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function emParalelo() {
+  const inicio = performance.now();
+  const [a, b] = await Promise.all([demora(100, 'Caneca'), demora(80, 'Camiseta')]);
+  return [a, b, (performance.now() - inicio).toFixed(0) + 'ms'];
+}
+
+emParalelo().then((r) =&gt; console.log('em paralelo: ' + r.join(' ')));
+
+$ node paralelo.js
+em paralelo: Caneca Camiseta 100ms</pre>
+<p>100 ms é o tempo da mais lenta, e essa é a regra: em paralelo, o total é o máximo; em série, a soma. Com
+duas consultas a diferença parece pequena; com as oito de uma página de vitrine, é a diferença entre 1 s e
+150 ms.</p>
+<p>Mas atenção à palavra “independentes”. Se a segunda consulta usa o resultado da primeira — o id que veio
+na primeira, o preço que veio na segunda —, a sequência está certa e <code>Promise.all</code> não se aplica.
+Antes de paralelizar, faça a pergunta: <em>esta chamada precisa do resultado da anterior?</em> Se sim,
+<code>await</code> em sequência; se não, dispare junto.</p>
+
+<h2>5. <code>for...of</code> espera; <code>forEach</code> não</h2>
+<p>Quando as consultas estão num array, a diferença aparece no laço. <code>for...of</code> com
+<code>await</code> dentro espera cada iteração terminar antes da próxima — às vezes é o que se quer (uma
+consulta por vez, para não sobrecarregar o banco):</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const inicio = performance.now();
+  const nomes = ['Caneca', 'Camiseta', 'Chaveiro'];
+  const saida = [];
+  for (const nome of nomes) {
+    saida.push(await demora(30, nome));
+  }
+  console.log('em ordem: ' + saida.join(', '));
+  console.log('tempo: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+
+$ node forOf.js
+em ordem: Caneca, Camiseta, Chaveiro
+tempo: 90ms</pre>
+<p>90 ms: três vezes 30. Para disparar as três juntas, o padrão é <code>map</code> — que só monta o array de
+promessas — seguido de <code>Promise.all</code>:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const inicio = performance.now();
+  const nomes = ['Caneca', 'Camiseta', 'Chaveiro'];
+  const saida = await Promise.all(nomes.map((nome) =&gt; demora(30, nome)));
+  console.log('juntas: ' + saida.join(', '));
+  console.log('tempo: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+
+$ node mapAll.js
+juntas: Caneca, Camiseta, Chaveiro
+tempo: 30ms</pre>
+<p>A ordem da saída é a mesma, e isso confunde: <code>Promise.all</code> mantém a ordem do array, não a de
+chegada. O que mudou foi o tempo — 30 ms em vez de 90. O <code>map</code> não espera nada: ele cria as três
+promessas na hora e devolve os três papéis; quem espera é o <code>Promise.all</code>.</p>
+<p>E o <code>forEach</code>? Ele não serve para isso, e a seção “Quando dá errado” mostra o motivo.</p>
+
+<h2>6. <code>await</code> com <code>fetch</code></h2>
+<p>Com <code>fetch</code>, o padrão fica legível: <code>await</code> na resposta, checar <code>r.ok</code>,
+<code>await</code> no corpo. E um <code>try/catch</code> em volta trata tanto a falha de rede quanto o
+<code>throw</code> de status:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (req.url === '/produtos') {
+    res.end(JSON.stringify(['Caneca', 'Camiseta', 'Chaveiro']));
+    return;
+  }
+  res.statusCode = 404;
+  res.end(JSON.stringify({ erro: 'não achei' }));
+});
+
+async function buscar(caminho) {
+  const r = await fetch('http://loja.test:3000' + caminho);
+  if (!r.ok) throw new Error(caminho + ' respondeu ' + r.status);
+  return r.json();
+}
+
+async function main() {
+  const [produtos, promo] = await Promise.allSettled([buscar('/produtos'), buscar('/promo')]);
+  console.log('produtos: ' + produtos.status + ' ' + produtos.value.join(', '));
+  console.log('promo: ' + promo.status + ' ' + promo.reason.message);
+}
+
+servidor.listen(3000, () =&gt; main().then(() =&gt; servidor.close()));
+
+$ node buscar.js
+produtos: fulfilled Caneca, Camiseta, Chaveiro
+promo: rejected /promo respondeu 404</pre>
+<p>Note que <code>buscar</code> é <code>async</code> e <code>throw</code> dentro dela: quem chama recebe uma
+promessa rejeitada, não uma exceção. É o que permite o <code>allSettled</code> recolher os dois resultados
+sem derrubar o programa — um <code>fulfilled</code> com a lista, um <code>rejected</code> com o motivo.</p>
+
+<h2>Formas diferentes de escrever a mesma espera</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>A mesma leitura de arquivo, três estilos</caption>
+<thead>
+<tr><th>Estilo</th><th>Como fica</th><th>Erro tratado com</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>callback</td><td><code>fs.readFile(p, cb)</code></td><td><code>if (erro)</code></td><td>API antiga</td></tr>
+<tr><td>promessa</td><td><code>fs.promises.readFile(p).then(…)</code></td><td><code>.catch(…)</code></td><td>quando a cadeia é o natural</td></tr>
+<tr><td>async/await</td><td><code>await fs.promises.readFile(p)</code></td><td><code>try/catch</code></td><td>código novo, várias etapas em ordem</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>async/await</code> não substitui promessas: é açúcar sintático em cima delas. Toda função
+<code>async</code> devolve promessa, todo <code>await</code> está esperando uma promessa, e o
+<code>Promise.all</code> continua sendo a ferramenta de paralelo. O que muda é a leitura — e a possibilidade
+de usar <code>try/catch</code>, que é a razão principal de o guia preferir este estilo.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Esperar em série ou disparar junto</caption>
+<thead>
+<tr><th>Situação</th><th>Escolha</th><th>Tempo total</th></tr>
+</thead>
+<tbody>
+<tr><td>a segunda consulta precisa do resultado da primeira</td><td><code>await</code> em sequência</td><td>a soma</td></tr>
+<tr><td>consultas independentes</td><td><code>Promise.all([…])</code></td><td>a mais lenta</td></tr>
+<tr><td>precisa de todas, inclusive as que falharam</td><td><code>Promise.allSettled([…])</code></td><td>a mais lenta</td></tr>
+<tr><td>uma por vez, de propósito (limite do banco)</td><td><code>for...of</code> com <code>await</code></td><td>a soma</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>await</code> esquecido</strong>
+<p>Sem o <code>await</code>, a variável recebe a promessa, não o valor — e o erro aparece na chamada de
+método, longe da causa:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const produtos = demora(20, ['Caneca', 'Camiseta']);
+  console.log('produtos: ' + produtos);
+}
+main();
+
+$ node esquecido.js
+produtos: [object Promise]</pre>
+<p><code>[object Promise]</code> é o grito de socorro do <code>await</code> que faltou: a concatenação
+chamou <code>toString</code> da promessa. Dentro de uma função <code>async</code> não há aviso nenhum; o
+código roda, imprime a ficha e segue. O conserto é uma palavra, e o sintoma (quando há <code>join</code> ou
+<code>.nome</code> em vez de concatenação) é um <code>is not a function</code> ou
+<code>Cannot read properties of undefined</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>async</code> sem ninguém para pegar o erro</strong>
+<p>A função foi chamada sem <code>await</code> e sem <code>.catch</code>, e o <code>throw</code> virou
+rejeição sem dono:</p>
+<pre class="term">async function carregar() {
+  throw new Error('banco fora do ar');
+}
+
+carregar();
+console.log('o programa seguiria daqui');
+
+$ node semDono.js
+o programa seguiria daqui
+UnhandledPromiseRejection: Error: banco fora do ar
+    « o processo termina com erro, depois de já ter impresso a linha seguinte</pre>
+<p>O <code>console.log</code> rodou porque <code>carregar()</code> devolveu promessa na hora; a rejeição veio
+depois, sem <code>catch</code>, e o Node encerrou o processo. Toda chamada de função <code>async</code>
+precisa de um dos dois: <code>await</code> dentro de um <code>try/catch</code>, ou <code>.catch(…)</code> no
+fim. Chamar e ignorar é a receita do <code>UnhandledPromiseRejection</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>forEach</code> com <code>async</code> — o laço que não espera</strong>
+<p>O <code>forEach</code> não foi feito para função <code>async</code>: ele chama as três, não espera
+nenhuma, e a linha seguinte roda antes:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  ['Caneca', 'Camiseta', 'Chaveiro'].forEach(async (nome) =&gt; {
+    await demora(10);
+    console.log('terminei: ' + nome);
+  });
+  console.log('fim do main');
+}
+main();
+
+$ node forEach.js
+fim do main
+terminei: Caneca
+terminei: Camiseta
+terminei: Chaveiro</pre>
+<p><code>fim do main</code> apareceu primeiro, o que prova que o <code>forEach</code> não esperou ninguém. Pior:
+uma rejeição dentro daquele <code>async</code> fica sem dono, porque o <code>forEach</code> descarta a
+promessa. Para esperar, use <code>for...of</code> (em série) ou <code>Promise.all(array.map(…))</code> (em
+paralelo).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a função <code>async</code> que ninguém chamou</strong>
+<p>O arquivo estava perfeito e o programa não imprimiu nada — faltou a chamada no fim:</p>
+<pre class="term">async function main() {
+  console.log('dentro do main');
+}
+
+$ node mudo.js
+« nenhuma saída: a função foi declarada, não executada</pre>
+<p>Declarar não é chamar. O <code>main()</code> no fim do arquivo é a linha que coloca a comanda na cozinha;
+sem ela, a receita fica pendurada na parede. É um erro de digitação com sintoma de “o programa não faz
+nada”, e o primeiro lugar para olhar é o fim do arquivo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada peça faz</caption>
+<thead>
+<tr><th>Peça</th><th>Onde aparece</th><th>O que faz</th></tr>
+</thead>
+<tbody>
+<tr><td><code>async</code></td><td>antes de <code>function</code> ou da seta</td><td>a função passa a devolver promessa</td></tr>
+<tr><td><code>await</code></td><td>dentro de função <code>async</code></td><td>pausa a função e entrega o valor (ou lança o erro)</td></tr>
+<tr><td><code>try/catch</code></td><td>em volta do <code>await</code></td><td>pega a rejeição como exceção</td></tr>
+<tr><td><code>finally</code></td><td>depois do <code>catch</code></td><td>roda com sucesso ou com erro</td></tr>
+<tr><td><code>Promise.all</code></td><td>em volta de um array</td><td>dispara junto e espera todas</td></tr>
+<tr><td><code>for...of</code></td><td>no lugar do <code>forEach</code></td><td>espera cada iteração</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sequência ou paralelo</caption>
+<thead>
+<tr><th>Se…</th><th>Escreva</th><th>O tempo é</th></tr>
+</thead>
+<tbody>
+<tr><td>a linha seguinte precisa do resultado</td><td><code>const a = await f(); const b = await g(a);</code></td><td>a soma</td></tr>
+<tr><td>as chamadas são independentes</td><td><code>const [a, b] = await Promise.all([f(), g()]);</code></td><td>a mais lenta</td></tr>
+<tr><td>é um array de chamadas independentes</td><td><code>await Promise.all(itens.map(f))</code></td><td>a mais lenta</td></tr>
+<tr><td>é um array e uma por vez é proposital</td><td><code>for (const i of itens) await f(i);</code></td><td>a soma</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>SyntaxError: await is only valid…</code></td><td><code>await</code> fora de função <code>async</code></td><td>criar <code>async function main()</code> e chamar</td></tr>
+<tr><td><code>[object Promise]</code> impresso</td><td>faltou <code>await</code></td><td>esperar a promessa</td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td>função <code>async</code> chamada sem <code>await</code> nem <code>catch</code></td><td><code>try/catch</code> ou <code>.catch</code></td></tr>
+<tr><td>o laço termina antes das tarefas</td><td><code>forEach</code> com <code>async</code></td><td><code>for...of</code> ou <code>Promise.all</code></td></tr>
+<tr><td>a página demora a soma das consultas</td><td><code>await</code> em série sem dependência</td><td><code>Promise.all</code></td></tr>
+<tr><td>nada acontece ao rodar o arquivo</td><td>faltou chamar <code>main()</code></td><td>chamar no fim</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para poder usar <code>await</code> dentro da função:
+<code><input data-answer="async"> function main() { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função dispara várias promessas e espera todas, mantendo a ordem do array?
+<code>await Promise.<input data-answer="all">([a, b, c])</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Duas consultas independentes levam 100 ms e 80 ms. O que dá 100 ms em vez de 180 ms?</p>
+<label><input type="radio" name="q1"> Dois <code>await</code> seguidos</label>
+<label><input type="radio" name="q1"> Um <code>for...of</code> com <code>await</code></label>
+<label><input type="radio" name="q1"> <code>Promise.all([a, b])</code></label>
+<label><input type="radio" name="q1"> Chamar as duas funções sem <code>await</code> nenhum</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O que <code>async</code> faz com o valor de retorno de uma função?</p>
+<label><input type="radio" name="q2"> Nada: continua sendo o mesmo valor</label>
+<label><input type="radio" name="q2"> Embrulha em uma promessa resolvida com aquele valor</label>
+<label><input type="radio" name="q2"> Converte o valor em <code>JSON</code></label>
+<label><input type="radio" name="q2"> Impede que a função devolva erro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>['a','b'].forEach(async (x) =&gt; { await f(x); })</code> não espera as tarefas?</p>
+<label><input type="radio" name="q3"> Porque o <code>forEach</code> descarta a promessa de cada chamada</label>
+<label><input type="radio" name="q3"> Porque <code>async</code> não funciona dentro de array</label>
+<label><input type="radio" name="q3"> Porque o <code>await</code> é ignorado fora de <code>main</code></label>
+<label><input type="radio" name="q3"> Porque o <code>forEach</code> roda em outro processo</label>
+</div>
+
+<h2>Missão final: esperar sem derrubar o processo</h2>
+<p>A função abaixo lê um CSV que ainda não chegou e o processo morre com
+<code>UnhandledPromiseRejection</code>. Trate o caso <code>ENOENT</code> com <code>try/catch</code> e imprima
+<code>sem arquivo</code> — o programa tem de terminar limpo.</p>
+<div class="trynode" data-modo="js" data-goal="texto:sem arquivo;;ok:">
+<p class="try-task"><strong>Missão:</strong> envolva o <code>await</code> num <code>try/catch</code> e
+imprima <code>sem arquivo</code> quando o código do erro for <code>ENOENT</code>.</p>
+<pre class="net">
+const fs = require('node:fs/promises');
+
+async function main() {
+  console.log('lendo dados/produtos.csv');
+  const texto = await fs.readFile('dados/produtos.csv', 'utf8');
+  console.log(texto.length);
+}
+main();
+</pre>
+<pre class="out">
+lendo dados/produtos.csv
+UnhandledPromiseRejection: Error: ENOENT: no such file or directory, open 'dados/produtos.csv'
+</pre>
+<pre class="solucao">
+const fs = require('node:fs/promises');
+
+async function main() {
+  console.log('lendo dados/produtos.csv');
+  try {
+    const texto = await fs.readFile('dados/produtos.csv', 'utf8');
+    console.log(texto.length);
+  } catch (e) {
+    if (e.code === 'ENOENT') console.log('sem arquivo');
+    else throw e;
+  }
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>await</code> só existe dentro de função <code>async</code> (ou no topo de um módulo ES); fora disso o arquivo nem compila.</li>
+  <li><code>async</code> sempre devolve promessa; <code>await</code> pausa só aquela função até o valor chegar.</li>
+  <li>Com <code>await</code>, a rejeição vira exceção no ponto da espera — e o <code>try/catch</code> passa a pegar o erro de verdade.</li>
+  <li>Em série, o tempo total é a soma; em paralelo com <code>Promise.all</code>, é a da consulta mais lenta.</li>
+  <li><code>for...of</code> com <code>await</code> espera cada iteração; <code>map</code> + <code>Promise.all</code> dispara todas; <code>forEach</code> com <code>async</code> não espera nada.</li>
+  <li>Esquecer o <code>await</code> devolve a promessa, e o sintoma aparece longe: <code>[object Promise]</code> ou <code>is not a function</code>.</li>
+  <li>Função <code>async</code> chamada sem <code>await</code> nem <code>.catch</code> termina em <code>UnhandledPromiseRejection</code>, e o processo cai.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

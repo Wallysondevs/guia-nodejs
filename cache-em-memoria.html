@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache em memória | Guia Node.js</title>
+<meta name="description" content="Cache em memória no Node.js com Map: TTL, invalidação, deduplicação de promessa pendente, limite de chaves e os erros de cachear erro, chave sem usuário e valor falsy.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Cache</span> em memória</h1>
+<p class="intro">A vitrine da loja da Ana mostra doze produtos e é a página mais visitada do site. Cada visita
+faz a mesma consulta de preço no banco: 400 ms de espera para receber um número que mudou três vezes na
+semana. O cache em memória nasceu de uma ideia simples — guardar a resposta num <code>Map</code> e devolver
+na próxima — e trouxe três problemas na mesma semana: preço velho depois do reajuste, a primeira visitante
+depois do deploy pagando a conta sozinha e um produto de brinde que nunca era cacheado. Nesta aula você monta
+o cache que resolve os três, com prazo, invalidação e deduplicação.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Medir o custo que se repete antes de decidir cachear.</li>
+  <li>Guardar resposta num <code>Map</code> e contar acertos e consultas.</li>
+  <li>Dar prazo ao dado com TTL e um carimbo de tempo.</li>
+  <li>Invalidar na hora certa, inclusive por prefixo de chave.</li>
+  <li>Deduplicar promessa pendente para não repetir a mesma consulta em paralelo.</li>
+  <li>O que não cachear: erro, valor falsy e dado de outro usuário.</li>
+  <li>Por que limite de chaves e cache andam juntos (o resto fica em <a href="memoria-avancada.html">Memória</a>).</li>
+</ul>
+</div>
+
+<h2>A ideia: o quadro de recados</h2>
+<p>Na loja da Ana existe um quadro na parede do balcão. Quando alguém pergunta o preço de um produto, o
+atendente olha o quadro antes de ir ao depósito conferir a etiqueta. Se está lá, responde na hora; se não
+está, vai ao depósito (a consulta cara), volta e anota no quadro para o próximo.</p>
+<p>O quadro só funciona se tiver três regras combinadas. A primeira: o que está escrito tem <strong>prazo</strong>
+— um preço anotado em janeiro não vale em março. A segunda: quando o preço muda no sistema, alguém
+<strong>apaga</strong> a linha do quadro, senão o atendente responde o valor velho com toda a confiança. A
+terceira: o quadro tem <strong>tamanho</strong>; encher de anotação antiga é pior do que não ter quadro. Um
+<code>Map</code> em memória é esse quadro, e as três regras são as seções 3, 4 e 5 desta aula.</p>
+
+<h2>1. A conta que se repete</h2>
+<p>Antes de qualquer cache, meça o que você está tentando economizar. A consulta de preço é simulada com uma
+espera de 120 ms — no banco de verdade a Ana mediu 400 ms, mas aqui o número é menor para a conta fechar
+rápido e o raciocínio é o mesmo:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+async function consultar(id) {
+  await esperar(120);
+  return { id, preco: 29.9 };
+}
+
+async function main() {
+  const inicio = performance.now();
+  console.log('1: ' + (await consultar(1)).preco + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('2: ' + (await consultar(1)).preco + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('3: ' + (await consultar(1)).preco + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+}
+main();
+
+$ node sem-cache.js
+1: 29.9 (120 ms)
+2: 29.9 (240 ms)
+3: 29.9 (360 ms)
+total: 360 ms</pre>
+<p>Três pedidos do mesmo produto, três consultas idênticas, 360 ms somados. <code>performance.now()</code>
+devolve milissegundos com fração e só avança quando o processo espera de verdade — é o cronômetro certo para
+medir espera de I/O. (Para medir trabalho de CPU, o caminho é outro: <a href="profiler.html">Profiler</a>.)</p>
+<p>O número que importa não é o total, é a repetição: as três linhas pedem o mesmo dado. Se a vitrine faz
+doze consultas diferentes a cada visita e o banco responde em 400 ms, são 4,8 segundos de espera por visita
+para produzir exatamente o mesmo HTML.</p>
+
+<h2>2. Um <code>Map</code> resolve</h2>
+<p>O cache mais simples do mundo é um <code>Map</code> consultado antes da função cara:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+let consultas = 0;
+
+async function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  consultas++;
+  await esperar(120);
+  const preco = 29.9;
+  cache.set(id, preco);
+  return preco;
+}
+
+async function main() {
+  const inicio = performance.now();
+  console.log('1: ' + (await buscarPreco(1)) + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('2: ' + (await buscarPreco(1)) + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('3: ' + (await buscarPreco(1)) + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('consultas: ' + consultas);
+}
+main();
+
+$ node cache.js
+1: 29.9 (120 ms)
+2: 29.9 (120 ms)
+3: 29.9 (120 ms)
+total: 120 ms
+consultas: 1</pre>
+<p>De 360 ms para 120 ms, e uma única ida ao banco. O contador <code>consultas</code> é a parte mais
+importante do exemplo: sem ele você vê que ficou rápido, mas não vê <em>por quê</em>. Com ele, dá para
+afirmar “duas de três chamadas foram atendidas pelo cache” — a taxa de acerto.</p>
+<p>Repare em duas escolhas de propósito: <code>cache.has(id)</code> antes de <code>get</code>, e a chave
+sendo só o <code>id</code>. As duas parecem detalhe e são a causa dos problemas das seções seguintes.</p>
+
+<h2>3. TTL: todo dado tem prazo</h2>
+<p>O <code>Map</code> acima guarda para sempre. No dia em que a Ana reajustou o preço no banco, a vitrine
+continuou mostrando o valor antigo — e o cache não tinha como saber que estava errado. A correção é guardar,
+junto do valor, o instante em que ele foi obtido, e recusar o que passou do prazo:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+const TTL = 100;
+let consultas = 0;
+
+async function buscarPreco(id) {
+  const agora = performance.now();
+  const guardado = cache.get(id);
+  if (guardado && agora - guardado.quando &lt; TTL) {
+    return { preco: guardado.preco, origem: 'cache' };
+  }
+  consultas++;
+  await esperar(120);
+  cache.set(id, { preco: 29.9, quando: performance.now() });
+  return { preco: 29.9, origem: 'consulta' };
+}
+
+async function main() {
+  const inicio = performance.now();
+  const a = await buscarPreco(1);
+  console.log('1: ' + a.preco + ' via ' + a.origem + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  const b = await buscarPreco(1);
+  console.log('2: ' + b.preco + ' via ' + b.origem + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  await esperar(150);
+  const c = await buscarPreco(1);
+  console.log('3: ' + c.preco + ' via ' + c.origem + ' (' + Math.round(performance.now() - inicio) + ' ms)');
+  console.log('consultas: ' + consultas);
+}
+main();
+
+$ node ttl.js
+1: 29.9 via consulta (120 ms)
+2: 29.9 via cache (120 ms)
+3: 29.9 via consulta (390 ms)
+consultas: 2</pre>
+<p>A segunda chamada sai do cache sem esperar; depois de 150 ms de pausa, o dado de 120 ms já passou do TTL
+de 100 ms e a terceira chamada volta ao banco. Duas consultas para três pedidos, e nenhuma resposta com dado
+vencido por mais de 100 ms.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>{ preco, quando }</code></dt>
+  <dd>A entrada guarda o valor <em>e</em> o carimbo de quando foi obtido. Sem o carimbo não há prazo possível:
+  o <code>Map</code> não tem relógio.</dd>
+  <dt data-n="2"><code>performance.now()</code></dt>
+  <dd>Milissegundos com fração desde o início do processo. Serve para medir intervalo — que é exatamente o que
+  TTL precisa. Para data e hora de calendário, o certo é <code>Date</code>.</dd>
+  <dt data-n="3"><code>agora - guardado.quando &lt; TTL</code></dt>
+  <dd>A comparação é “idade menor que prazo”. Escrever <code>&gt;</code> aqui inverte a lógica e o cache passa
+  a devolver só o que já venceu.</dd>
+  <dt data-n="4"><code>guardado &&</code></dt>
+  <dd>Chave ausente devolve <code>undefined</code>; o <code>&amp;&amp;</code> curto-circuita antes de ler
+  <code>.quando</code> de <code>undefined</code> e evita o <code>TypeError</code>.</dd>
+</dl>
+<p>Escolher o TTL é escolha de negócio, não de programação: preço que muda pouco aceita 60 segundos; estoque
+aceita 5; saldo de cliente não aceita nenhum. Quanto maior o TTL, menos consultas e mais chance de responder
+algo que já mudou.</p>
+
+<h2>4. Invalidação: apagar quando o dado muda</h2>
+<p>TTL é um prazo de validade, não uma garantia. Quando a Ana muda o preço, ela sabe que mudou — esperar o TTL
+vencer é aceitar responder errado por um tempo. O caminho é apagar a chave no momento da escrita:</p>
+<pre class="term">const cache = new Map();
+cache.set('produto:1', 'Caneca');
+cache.set('produto:2', 'Prato');
+cache.set('estoque:1', 12);
+cache.set('estoque:2', 4);
+
+for (const chave of cache.keys()) {
+  if (chave.startsWith('produto:')) cache.delete(chave);
+}
+console.log('chaves: ' + [...cache.keys()].join(', '));
+
+$ node invalidar.js
+chaves: estoque:1, estoque:2</pre>
+<p>Chaves com prefixo são a forma mais barata de dizer “tudo o que depende deste produto”. Apagar por prefixo
+funciona porque o <code>Map</code> preserva a ordem de inserção, mas note que o laço percorre o mapa inteiro:
+com milhões de chaves, invalidação por prefixo vira uma varredura caríssima — outro motivo para manter o cache
+pequeno e com chaves bem escolhidas.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:2: 39.9">
+<p class="try-task"><strong>Missão:</strong> o cache não sabe que o preço mudou e responde <code>29.9</code>
+na segunda chamada. Faça a função de atualização invalidar a entrada certa, para a saída ser
+<code>2: 39.9</code>.</p>
+<pre class="net">
+const cache = new Map();
+let preco = 29.9;
+
+function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  cache.set(id, preco);
+  return preco;
+}
+
+function atualizarPreco(id, novo) {
+  preco = novo;
+}
+
+console.log('1: ' + buscarPreco(1));
+atualizarPreco(1, 39.9);
+console.log('2: ' + buscarPreco(1));
+</pre>
+<pre class="out">
+1: 29.9
+2: 29.9
+</pre>
+<pre class="solucao">
+const cache = new Map();
+let preco = 29.9;
+
+function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  cache.set(id, preco);
+  return preco;
+}
+
+function atualizarPreco(id, novo) {
+  preco = novo;
+  cache.delete(id);
+}
+
+console.log('1: ' + buscarPreco(1));
+atualizarPreco(1, 39.9);
+console.log('2: ' + buscarPreco(1));
+</pre>
+</div>
+
+<h2>5. Deduplicar a promessa que já está voando</h2>
+<p>O cache de valor tem um ponto cego: ele só ajuda depois que a primeira consulta terminou. Duas visitas
+simultâneas ao produto 1 chegam antes de qualquer coisa ser guardada, e as duas vão ao banco:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+let consultas = 0;
+
+async function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  consultas++;
+  await esperar(120);
+  cache.set(id, 29.9);
+  return 29.9;
+}
+
+async function main() {
+  const inicio = performance.now();
+  const [a, b] = await Promise.all([buscarPreco(1), buscarPreco(1)]);
+  console.log('a: ' + a + ' b: ' + b);
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('consultas: ' + consultas);
+}
+main();
+
+$ node paralelo.js
+a: 29.9 b: 29.9
+total: 120 ms
+consultas: 2</pre>
+<p>Duas consultas em paralelo, ambas de 120 ms, terminando juntas. O tempo total não dobra porque as esperas
+se sobrepõem — mas o banco recebeu o dobro de trabalho, e num pico de tráfego é assim que um cache “pronto”
+ainda deixa passar uma avalanche de consultas iguais.</p>
+<p>O conserto é guardar no cache a <strong>promessa</strong>, não o resultado. A segunda chamada encontra a
+promessa em andamento e espera a mesma:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+const voando = new Map();
+let consultas = 0;
+
+function buscarPreco(id) {
+  if (cache.has(id)) return Promise.resolve(cache.get(id));
+  if (voando.has(id)) return voando.get(id);
+  const p = (async () =&gt; {
+    consultas++;
+    await esperar(120);
+    cache.set(id, 29.9);
+    voando.delete(id);
+    return 29.9;
+  })();
+  voando.set(id, p);
+  return p;
+}
+
+async function main() {
+  const inicio = performance.now();
+  const [a, b] = await Promise.all([buscarPreco(1), buscarPreco(1)]);
+  console.log('a: ' + a + ' b: ' + b);
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('consultas: ' + consultas);
+}
+main();
+
+$ node dedupe.js
+a: 29.9 b: 29.9
+total: 120 ms
+consultas: 1</pre>
+<p>Uma consulta, duas respostas, mesmo tempo total. O mapa <code>voando</code> vive só enquanto a promessa
+está pendente — <code>voando.delete(id)</code> acontece antes de devolver — e o cache de valor continua
+cuidando do depois. É o mesmo raciocínio do <code>cache</code> de valor com uma camada a mais: guarde o
+trabalho que está em andamento, não só o resultado.</p>
+<p>Se a promessa falhar, apague a entrada em <code>finally</code> e não guarde o erro: uma promessa rejeitada
+no cache devolve a mesma falha para todo mundo que esperar por ela. Esse é o assunto do primeiro cenário
+abaixo.</p>
+
+<h2>6. O que não se cacheia</h2>
+<p>Três coisas estragam um cache mais rápido do que qualquer bug de código: cachear erro, cachear por chave
+que não identifica o dado e cachear sem limite. As duas primeiras estão nos cenários; a terceira tem aula
+própria em <a href="memoria-avancada.html">Memória</a>, porque um <code>Map</code> sem teto é o vazamento mais
+comum de servidor Node.</p>
+<p>A regra prática é curta: cacheie dado <strong>caro</strong>, <strong>lido muitas vezes</strong>,
+<strong>igual para todos</strong> e <strong>tolerante a atraso</strong>. Preço de catálogo cabe nos quatro.
+Saldo de cliente não cabe no último. Pedido de um usuário não cabe no terceiro.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o erro também foi para o cache</strong>
+<p>Guardar o resultado da falha transforma um problema de dez segundos em um problema de uma hora:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+let consultas = 0;
+
+async function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  consultas++;
+  await esperar(20);
+  throw new Error('banco fora do ar');
+}
+
+async function main() {
+  for (let i = 1; i &lt;= 3; i++) {
+    try {
+      const preco = await buscarPreco(1);
+      console.log(i + ': ' + preco);
+    } catch (e) {
+      cache.set(1, e.message);        // o erro também foi para o cache
+      console.log(i + ': erro (' + e.message + ')');
+    }
+  }
+  console.log('consultas: ' + consultas);
+  console.log('cache: ' + cache.size + ' chave(s)');
+}
+main();
+
+$ node erro.js
+1: erro (banco fora do ar)
+2: banco fora do ar
+3: banco fora do ar
+consultas: 1
+cache: 1 chave(s)</pre>
+<p>Da segunda chamada em diante, o “preço” é a string <code>banco fora do ar</code>, devolvida como se fosse
+dado bom. O banco voltou em dez segundos, mas o cache só esquece quando o TTL vencer — e nesse meio-tempo a
+vitrine mostra a mensagem de erro como preço. Cache só guarda sucesso; falha se propaga e some.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a chave não diz de quem é o dado</strong>
+<p>A chave é o <code>id</code> do pedido, e o pedido é de alguém. A segunda pessoa a consultar o mesmo número
+recebe os dados da primeira:</p>
+<pre class="term">const cache = new Map();
+cache.set(1, { dono: 'Ana', itens: 3 });
+console.log('Ana pede: ' + JSON.stringify(cache.get(1)));
+console.log('Bia pede: ' + JSON.stringify(cache.get(1)));
+
+$ node usuarios.js
+Ana pede: {"dono":"Ana","itens":3}
+Bia pede: {"dono":"Ana","itens":3}</pre>
+<p>Nada nesse código parece errado, e é um vazamento de dados entre clientes. Chave de cache de dado por
+usuário precisa do usuário nela — <code>`pedido:${usuario}:${id}`</code> — e, de preferência, o cache de dado
+pessoal nem existe no processo compartilhado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: objeto como chave em cache de objeto comum</strong>
+<p>Trocar o <code>Map</code> por um objeto literal parece simplificação. As chaves de um objeto são texto, e
+todo objeto vira a mesma string:</p>
+<pre class="term">const cache = {};
+const produtos = [{ id: 1 }, { id: 2 }, { id: 3 }];
+for (const p of produtos) cache[p] = 'Caneca ' + p.id;
+console.log('chaves no cache: ' + Object.keys(cache).length);
+console.log('chave: ' + Object.keys(cache)[0]);
+
+$ node objeto.js
+chaves no cache: 1
+chave: [object Object]</pre>
+<p>Três produtos, uma chave, e o último sobrescreveu os outros dois. O <code>Map</code> não tem esse problema
+porque compara chaves por identidade, não por texto — mas isso também significa que dois objetos com o mesmo
+conteúdo são duas chaves diferentes. A chave certa é sempre um texto estável que descreve o dado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: valor falsy nunca acerta</strong>
+<p>Testar o cache com <code>if (cache.get(id))</code> funciona até o dia em que o valor é <code>0</code>,
+<code>''</code> ou <code>false</code>:</p>
+<pre class="term">const cache = new Map();
+let consultas = 0;
+
+function buscarEstoque(id) {
+  if (cache.get(id)) return cache.get(id);      // valor 0 é falsy
+  consultas++;
+  cache.set(id, 0);                              // brinde: estoque zero
+  return 0;
+}
+
+for (let i = 0; i &lt; 3; i++) buscarEstoque(7);
+console.log('estoque: ' + buscarEstoque(7));
+console.log('consultas: ' + consultas);
+
+$ node falsy.js
+estoque: 0
+consultas: 4</pre>
+<p>Quatro consultas para o mesmo produto, porque o valor guardado nunca passa no teste. <code>has</code>
+responde “existe?”, <code>get</code> responde “quanto?” — use <code>has</code> para decidir e <code>get</code>
+para ler.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três decisões de todo cache</caption>
+<thead>
+<tr><th>Decisão</th><th>Pergunta</th><th>Efeito de errar</th></tr>
+</thead>
+<tbody>
+<tr><td>chave</td><td>o que identifica o dado?</td><td>acerto zero ou dado de outro usuário</td></tr>
+<tr><td>TTL</td><td>por quanto tempo aceito atraso?</td><td>dado velho por tempo demais</td></tr>
+<tr><td>invalidação</td><td>quem apaga e quando?</td><td>resposta errada mesmo com TTL curto</td></tr>
+<tr><td>limite</td><td>quantas chaves no máximo?</td><td>vazamento de memória</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que guardar na entrada</caption>
+<thead>
+<tr><th>Estratégia</th><th>Guarda</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td>só valor</td><td>o dado</td><td>catálogo que quase não muda</td></tr>
+<tr><td>valor + carimbo</td><td>o dado e <code>performance.now()</code></td><td>TTL, controle de idade</td></tr>
+<tr><td>promessa pendente</td><td>a consulta em andamento</td><td>evitar avalanche de consultas iguais</td></tr>
+<tr><td>valor + versão</td><td>o dado e um número de versão</td><td>invalidação em bloco por versão do catálogo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>preço muda no banco e a vitrine não</td><td>cache sem TTL e sem invalidação</td><td><code>cache.delete</code> na escrita</td></tr>
+<tr><td>dado de um cliente no pedido de outro</td><td>chave sem o usuário</td><td>incluir usuário na chave</td></tr>
+<tr><td>mensagem de erro virou conteúdo</td><td>falha guardada no cache</td><td>cachear só sucesso</td></tr>
+<tr><td>cache “funciona” mas sempre consulta</td><td>chave nova a cada chamada, valor falsy</td><td>chave estável, <code>has</code></td></tr>
+<tr><td>memória crescendo depois do cache</td><td><code>Map</code> sem limite</td><td>teto de chaves e TTL</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para decidir pelo cache sem cair na armadilha do valor falsy:
+<code>if (cache.<input data-answer="has">(id))</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método apaga uma entrada do <code>Map</code>?
+<code>cache.<input data-answer="delete">(id)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Para que serve o TTL num cache em memória?</p>
+<label><input type="radio" name="q1"> Para o <code>Map</code> apagar sozinho as chaves antigas</label>
+<label><input type="radio" name="q1"> Para limitar o número de chaves guardadas</label>
+<label><input type="radio" name="q1"> Para recusar dado mais velho que um prazo aceitável</label>
+<label><input type="radio" name="q1"> Para deixar a consulta mais rápida no banco</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Duas requisições simultâneas pedem o mesmo produto e o cache de valor não ajuda. Por quê?</p>
+<label><input type="radio" name="q2"> Porque o <code>Map</code> só aceita uma leitura por vez</label>
+<label><input type="radio" name="q2"> Porque nenhuma das duas encontrou o valor ainda guardado</label>
+<label><input type="radio" name="q2"> Porque <code>Promise.all</code> desliga o cache</label>
+<label><input type="radio" name="q2"> Porque a segunda chamada apaga a chave da primeira</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que fazer quando a consulta cara falha?</p>
+<label><input type="radio" name="q3"> Propagar o erro e não guardar nada</label>
+<label><input type="radio" name="q3"> Guardar a mensagem de erro com TTL longo</label>
+<label><input type="radio" name="q3"> Guardar <code>null</code> para evitar nova tentativa</label>
+<label><input type="radio" name="q3"> Guardar o erro só se for <code>timeout</code></label>
+</div>
+
+<h2>Missão final: uma consulta para duas chamadas</h2>
+<p>As duas chamadas abaixo saem em paralelo e o banco recebe duas consultas iguais. Faça a segunda esperar a
+primeira, para a saída terminar com <code>consultas: 1</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:consultas: 1">
+<p class="try-task"><strong>Missão:</strong> deduplique a consulta em andamento para que
+<code>Promise.all</code> gere <code>consultas: 1</code>, mantendo as duas respostas <code>29.9</code>.</p>
+<pre class="net">
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+let consultas = 0;
+
+async function buscarPreco(id) {
+  if (cache.has(id)) return cache.get(id);
+  consultas++;
+  await esperar(120);
+  cache.set(id, 29.9);
+  return 29.9;
+}
+
+async function main() {
+  const inicio = performance.now();
+  const [a, b] = await Promise.all([buscarPreco(1), buscarPreco(1)]);
+  console.log('a: ' + a + ' b: ' + b);
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('consultas: ' + consultas);
+}
+main();
+</pre>
+<pre class="out">
+a: 29.9 b: 29.9
+total: 120 ms
+consultas: 2
+</pre>
+<pre class="solucao">
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const cache = new Map();
+const voando = new Map();
+let consultas = 0;
+
+function buscarPreco(id) {
+  if (cache.has(id)) return Promise.resolve(cache.get(id));
+  if (voando.has(id)) return voando.get(id);
+  const p = (async () =&gt; {
+    consultas++;
+    await esperar(120);
+    cache.set(id, 29.9);
+    voando.delete(id);
+    return 29.9;
+  })();
+  voando.set(id, p);
+  return p;
+}
+
+async function main() {
+  const inicio = performance.now();
+  const [a, b] = await Promise.all([buscarPreco(1), buscarPreco(1)]);
+  console.log('a: ' + a + ' b: ' + b);
+  console.log('total: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('consultas: ' + consultas);
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Meça antes de cachear: três consultas iguais de 120 ms somam 360 ms e viram 120 ms com cache.</li>
+  <li><code>Map</code> + <code>has</code> antes de <code>get</code> é o cache mínimo; contador de consultas mostra a taxa de acerto.</li>
+  <li>TTL é prazo: guarde <code>{ valor, quando }</code> e recuse entrada mais velha que o combinado.</li>
+  <li>Invalidação é apagar na escrita — <code>cache.delete(id)</code> e, quando fizer sentido, por prefixo.</li>
+  <li>Promessa pendente também se cacheia: duas chamadas simultâneas viram uma consulta só.</li>
+  <li>Cache guarda sucesso, chave que identifica o dado e nunca sem limite de tamanho.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

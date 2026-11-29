@@ -1,0 +1,680 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros de aplicação | Guia Node.js</title>
+<meta name="description" content="Erros de aplicação no Node.js com saída real: classe própria de erro, status HTTP, cause encadeada, err.code e a resposta que não vaza o caminho do disco nem o stack.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Erros de <span class="hl">aplicação</span></h1>
+<p class="intro">A Ana abriu o catálogo no celular e a tela mostrou isto: <code>ENOENT: no such file or
+directory, open 'dados/produtos.csv'</code>. O arquivo estava no lugar certo — quem estava errado era o
+programa, que respondia ao cliente com a mensagem crua do sistema, o caminho do disco e a linha do código. Um
+cliente viu, printou e mandou no grupo. Nesta aula você vai criar os erros da sua aplicação, dar a cada um
+um status e um código, guardar a causa de baixo sem perdê-la, e separar o que o cliente pode ler do que fica
+no log do servidor.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o erro do sistema não pode ir para a resposta: caminho, stack e detalhe interno.</li>
+  <li>Uma classe própria de erro com <code>name</code>, <code>status</code> e <code>codigo</code>.</li>
+  <li><code>cause</code>: embrulhar o erro de baixo sem jogar fora o de cima.</li>
+  <li><code>instanceof</code> para decidir o status, e o <code>500</code> genérico para o resto.</li>
+  <li>A diferença entre erro do cliente (<code>400</code>) e erro do servidor (<code>500</code>).</li>
+  <li>O que vai para a resposta e o que vai para o log.</li>
+  <li>Os erros que nascem de um erro mal feito: string lançada, <code>JSON.stringify</code> vazio, causa perdida.</li>
+</ul>
+</div>
+
+<h2>A ideia: a etiqueta na vitrine e o laudo na gaveta</h2>
+<p>Quando a Ana precisa devolver um produto com defeito, ela não entrega ao cliente o laudo técnico do
+fornecedor. Entrega uma <strong>etiqueta</strong> curta: "não temos esse item agora, tente amanhã". O laudo —
+com número de lote, fornecedor, data e o nome de quem conferiu — fica na gaveta, para ela e para o contador.
+A etiqueta diz o que o cliente precisa saber; o laudo diz o que ela precisa saber. Misturar os dois é o defeito
+desta aula.</p>
+<p>O erro do sistema é o laudo: <code>ENOENT</code>, o caminho do arquivo, a linha do código, às vezes a
+consulta SQL inteira. O erro da aplicação é a etiqueta: um código curto e estável
+(<code>CATALOGO_INDISPONIVEL</code>), um status que o cliente entende (<code>503</code>) e uma mensagem que
+não expõe o servidor. O laudo não desaparece — ele vai para o log, junto com o <code>reqId</code> da
+<a href="observabilidade.html">próxima aula</a>, e é de lá que você o lê quando precisa.</p>
+<p>Em Node isso tem três peças concretas. A primeira é uma <strong>classe</strong> que herda de
+<code>Error</code> e carrega status e código. A segunda é <code>cause</code>, um campo que guarda o erro
+original dentro do embrulho, para você não perder o laudo ao trocar a etiqueta. A terceira é uma
+<strong>borda</strong>: o único <code>catch</code> que traduz erro em resposta HTTP — e que decide, num só
+lugar, o que vaza e o que fica.</p>
+
+<h2>1. O problema: o cliente recebeu o caminho do disco</h2>
+<p>O servidor da Ana tenta ler o catálogo em CSV — um arquivo que ainda não existe — e, quando falha,
+responde com a mensagem do sistema e o primeiro quadro do stack:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(texto);
+  } catch (e) {
+    const quadro = e.stack.split('\n').filter((l) =&gt; l.includes('/home/ana/'))[0];
+    res.writeHead(500, { 'content-type': 'text/plain' });
+    res.end('deu erro: ' + e.message + '\n' + quadro.trim());
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/produtos');
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node app.js
+status 500
+deu erro: ENOENT: no such file or directory, open 'dados/produtos.csv'
+at Emissor.eval [as _handler] (/home/ana/loja/app.js:8:22)</pre>
+<p>Três problemas numa resposta só. O cliente soube que existe um arquivo <code>dados/produtos.csv</code> e
+que ele não está lá — informação de dentro da casa. Soube o nome e a linha do arquivo de código. E recebeu
+<code>500</code>, que quer dizer "o servidor quebrou", quando o certo era <code>503</code>: "eu não consigo
+atender agora, tente de novo". A resposta virou um mapa do servidor.</p>
+<p>O pior é que a informação útil para a Ana — qual arquivo, qual código de erro, qual linha — também se
+perdeu: ela foi junto com a resposta e não ficou em lugar nenhum. É a troca errada nos dois sentidos.</p>
+
+<h2>2. Uma classe para os erros da loja</h2>
+<p>A primeira peça é uma classe que herda de <code>Error</code> e sabe responder três perguntas: como se
+chama, que status HTTP merece e qual é o código estável que o cliente pode usar. O erro de sistema entra como
+<code>cause</code>.</p>
+<pre class="term">const fs = require('node:fs');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function lerCatalogo() {
+  try {
+    return JSON.parse(fs.readFileSync('dados/produtos.csv', 'utf8'));
+  } catch (e) {
+    throw new ErroDaLoja('o catálogo não abriu', {
+      cause: e,
+      status: 503,
+      codigo: 'CATALOGO_INDISPONIVEL'
+    });
+  }
+}
+
+try {
+  lerCatalogo();
+} catch (e) {
+  console.log(e.name, e.status, e.codigo);
+  console.log('mensagem: ' + e.message);
+  console.log('cause: ' + e.cause.message);
+  console.log('código da causa: ' + e.cause.code);
+  console.log('a causa é um Error? ' + (e.cause instanceof Error));
+}
+
+$ node app.js
+ErroDaLoja 503 CATALOGO_INDISPONIVEL
+mensagem: o catálogo não abriu
+cause: ENOENT: no such file or directory, open 'dados/produtos.csv'
+código da causa: ENOENT
+a causa é um Error? true</pre>
+<p>Repare no que o erro de cima carrega e no que ele <em>não</em> carrega. Ele tem a mensagem que o cliente
+pode ler ("o catálogo não abriu"), o status e o código. O caminho do arquivo, o <code>ENOENT</code> e a linha
+ficaram na <code>cause</code>, que é onde a Ana olha quando abre o log. Nenhuma informação foi inventada nem
+jogada fora — só separada.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>class ErroDaLoja extends Error</code></dt>
+  <dd>Herdar de <code>Error</code> é o que faz o objeto ter stack, ser pego por <code>catch</code> e aparecer
+  como erro em qualquer biblioteca. Um objeto comum com <code>{ mensagem }</code> não serve.</dd>
+  <dt data-n="2"><code>super(mensagem, { cause })</code></dt>
+  <dd>Chama o construtor do <code>Error</code>. O segundo argumento é o lugar oficial de <code>cause</code>,
+  desde o Node 16.9 — não é uma propriedade inventada por você, é a que o Node imprime no stack.</dd>
+  <dt data-n="3"><code>this.name = 'ErroDaLoja'</code></dt>
+  <dd>Sem esta linha, <code>e.name</code> continua <code>'Error'</code> e todo log fica igual. O
+  <code>name</code> aparece no começo do stack e na primeira coluna de qualquer busca no log.</dd>
+  <dt data-n="4"><code>this.status</code> e <code>this.codigo</code></dt>
+  <dd>O status é HTTP (<code>400</code>, <code>404</code>, <code>503</code>); o código é seu, estável e
+  legível por máquina (<code>PEDIDO_INVALIDO</code>). Os dois com valor padrão, para nunca sair
+  <code>undefined</code> na resposta.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:503 CATALOGO_INDISPONIVEL">
+<p class="try-task"><strong>Missão:</strong> a classe abaixo nasceu sem status e sem código, e a última linha
+imprime <code>undefined undefined</code>. Acrescente os dois campos, com padrão <code>500</code> e
+<code>ERRO_INTERNO</code>, e faça a saída ser <code>503 CATALOGO_INDISPONIVEL</code> quando a chamada passar
+<code>{ status: 503, codigo: 'CATALOGO_INDISPONIVEL' }</code>.</p>
+<pre class="net">
+class ErroDaLoja extends Error {
+  constructor(mensagem) {
+    super(mensagem);
+    this.name = 'ErroDaLoja';
+  }
+}
+
+const erro = new ErroDaLoja('o catálogo não abriu');
+console.log(erro.name + ': ' + erro.message);
+console.log(erro.status + ' ' + erro.codigo);
+</pre>
+<pre class="out">
+ErroDaLoja: o catálogo não abriu
+undefined undefined
+</pre>
+<pre class="solucao">
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+const erro = new ErroDaLoja('o catálogo não abriu', { status: 503, codigo: 'CATALOGO_INDISPONIVEL' });
+console.log(erro.name + ': ' + erro.message);
+console.log(erro.status + ' ' + erro.codigo);
+</pre>
+</div>
+
+<h2>3. <code>cause</code>: o laudo não se perde no caminho</h2>
+<p>O erro quase nunca nasce onde aparece. O <code>readFileSync</code> falha lá embaixo; a função de leitura
+embrulha num erro de arquivo; a de catálogo embrulha de novo; e quem chama recebe só o de cima. Sem
+<code>cause</code>, o de baixo some. Com ele, a cadeia inteira continua lá:</p>
+<pre class="term">const fs = require('node:fs');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function lerArquivo(caminho) {
+  try {
+    return fs.readFileSync(caminho, 'utf8');
+  } catch (e) {
+    throw new ErroDaLoja('não consegui ler ' + caminho, { cause: e, codigo: 'ARQUIVO' });
+  }
+}
+
+function carregarCatalogo() {
+  try {
+    return JSON.parse(lerArquivo('dados/produtos.csv'));
+  } catch (e) {
+    throw new ErroDaLoja('o catálogo não abriu', { cause: e, codigo: 'CATALOGO' });
+  }
+}
+
+function cadeia(e) {
+  const nomes = [];
+  let atual = e;
+  while (atual) {
+    nomes.push(atual.codigo || atual.code || atual.name);
+    atual = atual.cause;
+  }
+  return nomes.join(' &lt;- ');
+}
+
+try {
+  carregarCatalogo();
+} catch (e) {
+  console.log(cadeia(e));
+  console.log('mensagem de cima: ' + e.message);
+  console.log('causa do meio: ' + e.cause.message);
+}
+
+$ node app.js
+CATALOGO &lt;- ARQUIVO &lt;- ENOENT
+mensagem de cima: o catálogo não abriu
+causa do meio: não consegui ler dados/produtos.csv</pre>
+<p>A leitura da cadeia é a primeira coisa que se faz num log de produção: <code>CATALOGO</code> foi o que o
+cliente viu, <code>ARQUIVO</code> foi a camada que tentou ler e <code>ENOENT</code> foi o sistema dizendo que
+o arquivo não existe. Cada nível respondeu por si, e nenhum apagou o anterior.</p>
+<p>Este é o erro mais comum de quem está começando: <code>throw new Error(e.message)</code>. A mensagem
+sobrevive, e o <code>code</code>, o <code>cause</code> e o stack morrem ali. Se você precisa mudar a mensagem,
+embrulhe com <code>cause</code>; se não precisa, deixe o erro subir intacto.</p>
+
+<h2>4. A borda: um só lugar traduz erro em resposta</h2>
+<p>Com a classe pronta, o servidor ganha um único <code>catch</code> que decide status e corpo. É a
+<em>borda</em> da aplicação: tudo o que é da loja responde com o próprio status e o próprio código; o que não
+for reconhecido vira <code>500</code> com um código genérico.</p>
+<pre class="term">const http = require('node:http');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function lerCatalogo() {
+  throw new ErroDaLoja('o catálogo não abriu', { status: 503, codigo: 'CATALOGO_INDISPONIVEL' });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    lerCatalogo();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+  } catch (e) {
+    const status = e instanceof ErroDaLoja ? e.status : 500;
+    console.log(JSON.stringify({ nivel: 'error', codigo: e.codigo || 'ERRO_INTERNO', mensagem: e.message }));
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ erro: e.codigo || 'ERRO_INTERNO' }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/catalogo');
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node app.js
+{"nivel":"error","codigo":"CATALOGO_INDISPONIVEL","mensagem":"o catálogo não abriu"}
+status 503
+{"erro":"CATALOGO_INDISPONIVEL"}</pre>
+<p>A linha do log tem o código e a mensagem; a resposta tem o código e o status. O caminho
+<code>dados/produtos.csv</code> não aparece em lugar nenhum da resposta, mas está no erro que o
+<code>lerCatalogo</code> lançou — e é isso que você vai procurar no log quando o cliente reclamar.</p>
+<p>Repare no <code>e instanceof ErroDaLoja</code>. É ele que separa "erro que eu conheço" de "erro que
+escapou": o primeiro tem status próprio; o segundo não tem status nenhum, e o único status honesto para ele é
+<code>500</code>. Se você confiar em <code>e.status</code> sem conferir o tipo, um objeto qualquer com
+<code>status: 0</code> vindo de uma biblioteca vira resposta 0 e o cliente fica sem saber o que houve.</p>
+
+<h2>5. Erro do cliente não é erro do servidor</h2>
+<p>Um pedido sem o campo <code>produto</code> é culpa de quem mandou: <code>400</code>. Um JSON quebrado
+também é: <code>400</code>. O que não pode é tudo virar <code>500</code>, porque <code>500</code> quer dizer
+"o servidor tem um defeito" — e quem lê esse status é o time de plantão, às três da manhã.</p>
+<pre class="term">const http = require('node:http');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function validar(pedido) {
+  if (!pedido.produto) {
+    throw new ErroDaLoja('falta o campo produto', { status: 400, codigo: 'PEDIDO_INVALIDO' });
+  }
+  return pedido;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    const pedido = JSON.parse(req.body || '{}');
+    validar(pedido);
+    res.writeHead(201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  } catch (e) {
+    const status = e instanceof ErroDaLoja ? e.status : 500;
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ erro: e.codigo || 'ERRO_INTERNO' }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const vazio = await fetch('http://127.0.0.1:3000/pedidos', { method: 'POST', body: '{}' });
+  console.log('sem produto: ' + vazio.status + ' ' + await vazio.text());
+
+  const quebrado = await fetch('http://127.0.0.1:3000/pedidos', { method: 'POST', body: '{produto' });
+  console.log('json quebrado: ' + quebrado.status + ' ' + await quebrado.text());
+  servidor.close();
+});
+
+$ node app.js
+sem produto: 400 {"erro":"PEDIDO_INVALIDO"}
+json quebrado: 500 {"erro":"ERRO_INTERNO"}</pre>
+<p>O primeiro caso está certo: erro conhecido, status próprio, código legível. O segundo está
+<em>errado de propósito</em> — o JSON malformado também é culpa do cliente, mas ninguém classificou o
+<code>SyntaxError</code> do <code>JSON.parse</code>, e ele caiu no <code>500</code>. O conserto é uma linha na
+borda: <code>if (e instanceof SyntaxError) status = 400</code>. Sem isso, o gráfico de erros 500 da loja
+mostra "servidor quebrado" toda vez que um cliente digita errado, e o defeito de verdade se esconde no
+meio do barulho.</p>
+
+<h2>Formas diferentes de criar um erro</h2>
+<p>Nem todo erro merece uma classe, e nem todo <code>throw</code> é erro. A tabela é sobre <em>o que
+viaja</em> dentro do valor lançado:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que lançar</caption>
+<thead>
+<tr><th>Forma</th><th>O que o <code>catch</code> recebe</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throw 'sem estoque'</code></td><td>uma string; sem <code>name</code>, sem stack</td><td>nunca: o <code>catch</code> não consegue distinguir nada</td></tr>
+<tr><td><code>throw new Error('…')</code></td><td>erro com message e stack</td><td>falha de programação, algo que não devia acontecer</td></tr>
+<tr><td><code>throw new ErroDaLoja(…)</code></td><td>erro com status, código e cause</td><td>erro previsto da aplicação: validação, recurso fora do ar</td></tr>
+<tr><td><code>new ErroDaLoja(…, { cause: e })</code></td><td>o embrulho com o original dentro</td><td>ao trocar a mensagem sem perder o laudo</td></tr>
+<tr><td>deixar subir</td><td>o erro original, intacto</td><td>quando você não tem nada a acrescentar</td></tr>
+</tbody>
+</table>
+</div>
+<p>Uma regra prática para o dia a dia: <strong>lance erro só para o que o chamador pode fazer algo</strong>.
+Falta de campo, recurso indisponível e permissão negada merecem classe e status; um <code>reduce</code> de
+array <code>undefined</code> merece o <code>TypeError</code> do próprio JavaScript, com o stack inteiro, e
+vira <code>500</code> na borda.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o erro lançado como string</strong>
+<p>Alguém lançou um texto em vez de um erro. O <code>catch</code> pega, mas o valor não tem nada do que um
+erro precisa.</p>
+<pre class="term">async function reservar() {
+  throw 'sem estoque';
+}
+
+async function main() {
+  try {
+    await reservar();
+  } catch (e) {
+    console.log('nome: ' + e.name);
+    console.log('é um Error? ' + (e instanceof Error));
+    console.log('mensagem: ' + e.message);
+  }
+}
+main();
+
+$ node app.js
+nome: undefined
+é um Error? false
+mensagem: undefined</pre>
+<p>Sem <code>name</code>, sem <code>message</code>, sem stack: a string existe, mas nenhum código de borda
+consegue classificá-la, e <code>e instanceof ErroDaLoja</code> é <code>false</code> mesmo quando o erro era da
+loja. Como consertar: <code>throw new ErroDaLoja('sem estoque', { status: 409, codigo: 'SEM_ESTOQUE' })</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>JSON.stringify</code> do erro sai sem a mensagem</strong>
+<p>Para mandar o erro numa resposta JSON, a Ana usou <code>JSON.stringify(e)</code>. A mensagem desapareceu.</p>
+<pre class="term">class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem);
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+  }
+}
+
+const erro = new ErroDaLoja('o catálogo não abriu', { status: 503 });
+const linha = JSON.stringify(erro);
+console.log(linha);
+console.log('tem a mensagem? ' + linha.includes('catálogo'));
+
+$ node app.js
+{"name":"ErroDaLoja","status":503}
+tem a mensagem? false</pre>
+<p><code>message</code> e <code>stack</code> são propriedades <strong>não enumeráveis</strong> do
+<code>Error</code>: o <code>JSON.stringify</code> passa por cima delas e serializa só o que você acrescentou.
+Como consertar: monte o corpo à mão — <code>{ erro: e.codigo }</code> — ou dê ao erro um método
+<code>toJSON()</code> que devolva só os campos públicos.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a causa que virou só uma mensagem</strong>
+<p>O embrulho foi feito com <code>new Error(e.message)</code>. Um nível depois, ninguém sabe de onde veio.</p>
+<pre class="term">class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.codigo = opcoes.codigo;
+  }
+}
+
+function abrirCatalogo() {
+  throw new ErroDaLoja('o catálogo não abriu', { cause: new Error('ENOENT'), codigo: 'CATALOGO' });
+}
+
+function carregarTela() {
+  try {
+    abrirCatalogo();
+  } catch (e) {
+    throw new Error(e.message);
+  }
+}
+
+try {
+  carregarTela();
+} catch (e) {
+  console.log('mensagem: ' + e.message);
+  console.log('codigo: ' + e.codigo);
+  console.log('cause: ' + e.cause);
+}
+
+$ node app.js
+mensagem: o catálogo não abriu
+codigo: undefined
+cause: undefined</pre>
+<p>A mensagem sobreviveu; o <code>codigo</code>, o <code>status</code> e a causa morreram. O código de borda
+agora responde <code>500</code> para um erro que era <code>503</code>, e o log perde o
+<code>ENOENT</code>. Como consertar: <code>throw new ErroDaLoja(e.message, { cause: e, status: e.status,
+codigo: e.codigo })</code> — ou, melhor, deixar subir sem embrulhar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> que responde 200</strong>
+<p>Sem <code>writeHead</code>, o status padrão da resposta é <code>200</code>. O cliente recebe "deu erro" com
+cara de sucesso.</p>
+<pre class="term">const http = require('node:http');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem);
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+  }
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    throw new ErroDaLoja('o catálogo não abriu', { status: 503 });
+  } catch (e) {
+    res.end('deu erro');
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/catalogo');
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node app.js
+status 200
+deu erro</pre>
+<p>O cliente checa <code>r.ok</code>, vê <code>true</code> e tenta ler o corpo como JSON — que não é JSON. O
+erro aparece longe da causa, no front-end, como "erro de parse". Como consertar: sempre
+<code>res.writeHead(status, …)</code> antes do <code>end</code>, e <code>content-type</code> combinando com o
+corpo. É a borda da seção 4 fazendo o trabalho dela.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do erro de aplicação</caption>
+<thead>
+<tr><th>Peça</th><th>Para que serve</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>extends Error</code></td><td>stack, <code>catch</code> e <code>instanceof</code></td><td><code>catch</code> pega, mas nada reconhece o erro</td></tr>
+<tr><td><code>this.name</code></td><td>identidade no log</td><td>tudo aparece como <code>Error</code></td></tr>
+<tr><td><code>this.status</code></td><td>status HTTP na borda</td><td>resposta <code>undefined</code> ou <code>500</code> para tudo</td></tr>
+<tr><td><code>this.codigo</code></td><td>código estável para o cliente</td><td>o cliente compara mensagens de texto</td></tr>
+<tr><td><code>cause</code></td><td>guardar o erro original</td><td>o laudo do sistema se perde</td></tr>
+<tr><td><code>instanceof</code></td><td>separar conhecido de desconhecido</td><td>erro de biblioteca vira status errado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>caminho do disco na resposta</td><td><code>e.message</code> ou <code>e.stack</code> enviados ao cliente</td><td>responder só com o código</td></tr>
+<tr><td><code>undefined</code> em <code>e.name</code></td><td>erro lançado como string ou objeto</td><td>lançar uma classe que herde de <code>Error</code></td></tr>
+<tr><td><code>{"name":"ErroDaLoja"}</code> sem mensagem</td><td><code>JSON.stringify(e)</code></td><td>montar o corpo à mão</td></tr>
+<tr><td><code>cause: undefined</code></td><td>embrulho com <code>new Error(e.message)</code></td><td>passar <code>{ cause: e }</code></td></tr>
+<tr><td>todos os erros com status 500</td><td>a borda não classifica nada</td><td><code>instanceof</code> + status por tipo</td></tr>
+<tr><td>resposta 200 com corpo "deu erro"</td><td>faltou <code>writeHead</code></td><td>escrever o status antes do <code>end</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual propriedade guarda o erro original dentro do embrulho?
+<code>new ErroDaLoja('falhou', { <input data-answer="cause">: e })</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual status HTTP representa "erro previsto, culpa de quem pediu"?
+<code>this.status = opcoes.status || <input data-answer="500">;</code> (o padrão é o genérico)</div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que acontece com <code>JSON.stringify(new Error('falhou'))</code>?</p>
+<label><input type="radio" name="q1"> Devolve <code>{"message":"falhou"}</code></label>
+<label><input type="radio" name="q1"> Lança <code>TypeError</code>, porque Error não é serializável</label>
+<label><input type="radio" name="q1"> Devolve <code>{}</code>, porque <code>message</code> não é enumerável</label>
+<label><input type="radio" name="q1"> Devolve o stack inteiro como string</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Um cliente manda um pedido sem o campo obrigatório. Qual status é o honesto?</p>
+<label><input type="radio" name="q2"> <code>500</code>, porque o servidor não conseguiu processar</label>
+<label><input type="radio" name="q2"> <code>400</code>, porque o pedido está incompleto</label>
+<label><input type="radio" name="q2"> <code>200</code> com <code>{"ok":false}</code></label>
+<label><input type="radio" name="q2"> <code>302</code>, redirecionando para o formulário</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Por que a borda confere <code>e instanceof ErroDaLoja</code> antes de usar <code>e.status</code>?</p>
+<label><input type="radio" name="q3"> Porque <code>instanceof</code> é mais rápido que ler uma propriedade</label>
+<label><input type="radio" name="q3"> Porque o Node exige a conferência antes de responder</label>
+<label><input type="radio" name="q3"> Porque <code>status</code> só existe em erros de HTTP</label>
+<label><input type="radio" name="q3"> Porque um erro desconhecido pode não ter status, e aí o certo é <code>500</code></label>
+</div>
+
+<h2>Missão final: a resposta sem o mapa do servidor</h2>
+<p>Esta é a rota do catálogo: ela responde <code>500</code> e devolve a mensagem interna — com o caminho do
+arquivo dentro. Sua tarefa: responder o status do erro, um corpo com o código e nada mais. O cliente tem de
+ver <code>503</code> e <code>{"erro":"CATALOGO_INDISPONIVEL"}</code>, e o texto
+<code>dados/produtos.csv</code> não pode aparecer na resposta.</p>
+<div class="trynode" data-modo="js" data-goal="texto:status 503;;texto:{&quot;erro&quot;:&quot;CATALOGO_INDISPONIVEL&quot;};;nao:dados/produtos.csv">
+<p class="try-task"><strong>Missão:</strong> no <code>catch</code>, use <code>e.status</code> e
+<code>e.codigo</code> — conferindo com <code>instanceof</code> e caindo em <code>500</code>/<code>ERRO_INTERNO</code>
+para o resto — e responda só <code>{ erro: codigo }</code>. O log do servidor pode continuar com o código e o
+status; a mensagem interna não vai para lugar nenhum.</p>
+<pre class="net">
+const http = require('node:http');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function lerCatalogo() {
+  throw new ErroDaLoja("não achei dados/produtos.csv", { status: 503, codigo: 'CATALOGO_INDISPONIVEL' });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    lerCatalogo();
+  } catch (e) {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ erro: e.message }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/catalogo');
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+status 500
+{"erro":"não achei dados/produtos.csv"}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+class ErroDaLoja extends Error {
+  constructor(mensagem, opcoes = {}) {
+    super(mensagem, { cause: opcoes.cause });
+    this.name = 'ErroDaLoja';
+    this.status = opcoes.status || 500;
+    this.codigo = opcoes.codigo || 'ERRO_INTERNO';
+  }
+}
+
+function lerCatalogo() {
+  throw new ErroDaLoja("não achei dados/produtos.csv", { status: 503, codigo: 'CATALOGO_INDISPONIVEL' });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    lerCatalogo();
+  } catch (e) {
+    const status = e instanceof ErroDaLoja ? e.status : 500;
+    const codigo = e instanceof ErroDaLoja ? e.codigo : 'ERRO_INTERNO';
+    console.log(JSON.stringify({ nivel: 'error', codigo, status }));
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ erro: codigo }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/catalogo');
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O erro do sistema é laudo; a resposta ao cliente é etiqueta: status e código, sem caminho e sem stack.</li>
+  <li>Uma classe que herda de <code>Error</code> carrega <code>name</code>, <code>status</code> e <code>codigo</code>, com padrões para nunca sair <code>undefined</code>.</li>
+  <li><code>cause</code> guarda o erro original no embrulho; embrulhar com <code>new Error(e.message)</code> joga o laudo fora.</li>
+  <li>Uma única borda traduz erro em resposta, decidindo o status com <code>instanceof</code> e caindo em <code>500</code> para o desconhecido.</li>
+  <li>Erro do cliente (<code>400</code>) e erro do servidor (<code>500</code>) são coisas diferentes, e misturar esconde o defeito de verdade.</li>
+  <li><code>JSON.stringify</code> de um <code>Error</code> não inclui <code>message</code> nem <code>stack</code>: monte o corpo à mão.</li>
+  <li>Sem <code>res.writeHead</code> a resposta sai <code>200</code>, e o cliente trata erro como sucesso.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

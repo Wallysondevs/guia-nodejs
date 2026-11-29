@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timers | Guia Node.js</title>
+<meta name="description" content="Timers no Node.js: setTimeout e a ordem do que roda primeiro, setInterval com clearInterval, argumentos no callback, timers/promises com await e o unref que não segura o processo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Timers: o que roda <span class="hl">depois</span></h1>
+<p class="intro">A Ana queria dois avisos na tela da loja: um dez segundos antes de a promoção acabar e
+outro a cada minuto enquanto ela durasse. Na primeira tentativa ela escreveu um laço que contava até dez — e
+o terminal ficou congelado até o fim da contagem, sem responder a nada. Na segunda, o aviso saiu com o preço
+novo, e não com o preço do momento em que ele foi agendado. Nesta aula você vai aprender a marcar o que roda
+depois sem travar o programa, a repetir sem esquecer de parar e a entender por que o valor lido lá dentro não
+é o valor de agora.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>setTimeout</code> agenda sem travar, e o laço que espera travando.</li>
+  <li>A ordem: o código de cima roda antes, mesmo com zero milissegundos.</li>
+  <li><code>setInterval</code> repetindo até <code>clearInterval</code> — e o que acontece sem ele.</li>
+  <li>Como passar argumentos extras para o callback e como cancelar um timer.</li>
+  <li><code>timers/promises</code> e o <code>await</code> que espera de verdade.</li>
+  <li><code>unref</code>: o timer que não segura o programa aberto.</li>
+  <li>Por que <code>var</code> no laço imprime sempre o último número e <code>let</code> não.</li>
+</ul>
+</div>
+
+<h2>A ideia: a campainha do forno</h2>
+<p>A cozinha da Ana tem uma campainha de forno. Ela põe o bolo para assar, gira o botão para vinte minutos e
+volta para o balcão atender cliente. A campainha não interrompe o trabalho: ela toca quando chega a hora, e
+a Ana larga o que está fazendo para tirar o bolo. Uma cozinha, uma pessoa, tarefas em sequência — e mesmo
+assim o bolo não queima.</p>
+<p>O timer do Node funciona assim: o programa <em>marca</em> uma hora e continua. Quando não há mais nada
+para fazer naquele instante, o Node olha a lista de tarefas marcadas, vê qual venceu, roda e volta a olhar. É
+por isso que o código que vem depois do <code>setTimeout</code> roda <strong>antes</strong> do callback,
+mesmo quando o tempo é zero: a campainha só toca quando a mão está livre.</p>
+<p>E o detalhe que pegou a Ana: o callback não guarda uma fotografia do mundo no momento em que foi agendado.
+Ele lê as variáveis <em>quando roda</em>. Se o preço mudou no meio do caminho, o aviso sai com o preço novo —
+o que às vezes é o que se quer, e às vezes é o defeito.</p>
+
+<h2>1. O problema: o laço conta, mas não espera</h2>
+<p>A primeira ideia foi um laço com contagem regressiva. Ele imprime os três avisos e termina no mesmo
+instante:</p>
+<pre class="term">console.log('promoção começa agora');
+for (let i = 1; i &lt;= 3; i++) {
+  console.log('aviso ' + i + ' enviado');
+}
+console.log('promoção encerrada');
+
+$ node promo.js
+promoção começa agora
+aviso 1 enviado
+aviso 2 enviado
+aviso 3 enviado
+promoção encerrada</pre>
+<p>Não há pausa nenhuma entre as linhas: o laço é uma tarefa só, e enquanto ela roda o Node não faz mais nada
+— nem lê o teclado, nem responde requisição, nem toca campainha. Trocar o <code>console.log</code> por uma
+espera de verdade (<code>while (Date.now() &lt; fim) {}</code>) piora: o programa fica travado no laço até o
+relógio passar, e até a tela pode parar de atualizar. O computador não espera por você; ele
+<em>agenda</em>.</p>
+
+<h2>2. <code>setTimeout</code>: a campainha</h2>
+<p><code>setTimeout</code> recebe uma função e um tempo em milissegundos, guarda o par e devolve o controle na
+hora. A função roda quando o tempo vence e o programa está livre:</p>
+<pre class="term">console.log('1 pedido recebido');
+setTimeout(() =&gt; console.log('3 aviso da promoção'), 1000);
+console.log('2 resposta enviada');
+
+$ node aviso.js
+1 pedido recebido
+2 resposta enviada
+3 aviso da promoção   « só um segundo depois</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>setTimeout</code></dt>
+  <dd>Agenda uma função para depois. Não dorme, não trava e não espera: devolve um objeto que representa o
+  timer agendado.</dd>
+  <dt data-n="2"><code>() =&gt; console.log(…)</code></dt>
+  <dd>A função que vai rodar. Pode ser uma função nomeada, uma arrow ou uma função declarada antes. Note que
+  ela é <em>passada</em>, não chamada: quem chama é o Node, na hora certa.</dd>
+  <dt data-n="3"><code>1000</code></dt>
+  <dd>O tempo em milissegundos — mil é um segundo. Zero significa "o mais cedo possível", não "agora": o
+  callback entra na fila atrás do código que já está rodando.</dd>
+  <dt data-n="4">o retorno</dt>
+  <dd>O timer. Guarde numa variável quando precisar cancelar com <code>clearTimeout</code>. Se você não
+  guarda, ele roda uma vez e desaparece.</dd>
+</dl>
+<p>A ordem da saída é a lição: <code>1</code>, <code>2</code> e só então <code>3</code>, mesmo com o
+<code>3</code> escrito no meio do arquivo. Na caixa do guia o relógio é simulado, então a saída sai na hora;
+no terminal de verdade, o <code>3</code> aparece um segundo depois — e o programa continua atendendo
+enquanto isso.</p>
+
+<h2>3. <code>setInterval</code>: repetir até parar</h2>
+<p>Para o aviso de cada minuto existe o <code>setInterval</code>: mesma ideia, mas a função roda de novo a
+cada intervalo, para sempre, até alguém chamar <code>clearInterval</code>. Como o timer precisa ser
+cancelado de dentro do próprio callback, ele tem de estar numa variável:</p>
+<pre class="term">let n = 0;
+const tique = setInterval(() =&gt; {
+  n++;
+  console.log('tique', n);
+  if (n === 3) clearInterval(tique);
+}, 1000);
+
+console.log('fim do arquivo');
+
+$ node tique.js
+fim do arquivo
+tique 1
+tique 2
+tique 3</pre>
+<p>O <code>fim do arquivo</code> apareceu primeiro porque o intervalo ainda não tinha vencido. O
+<code>clearInterval(tique)</code> roda na terceira volta e desliga a repetição — sem ele, o programa nunca
+terminaria. No laboratório o relógio para em sessenta segundos, então um intervalo esquecido imprime sessenta
+voltas e para; no seu terminal, ele fica até você apertar <code>Ctrl+C</code> — e o processo termina com um
+código que a aula <a href="exit-codes.html">Código de saída</a> explica.</p>
+<div class="trynode" data-modo="js" data-goal="texto:tique 3;;nao:tique 4">
+<p class="try-task"><strong>Missão:</strong> o intervalo abaixo para no quinto tique, mas a promoção só tem
+três. Faça o <code>clearInterval</code> acontecer no terceiro, sem imprimir <code>tique 4</code> nem
+<code>tique 5</code>.</p>
+<pre class="net">
+let n = 0;
+const tique = setInterval(() =&gt; {
+  n++;
+  console.log('tique', n);
+  if (n === 5) clearInterval(tique);
+}, 1000);
+
+console.log('fim do arquivo');
+</pre>
+<pre class="out">
+fim do arquivo
+tique 1
+tique 2
+tique 3
+tique 4
+tique 5
+</pre>
+<pre class="solucao">
+let n = 0;
+const tique = setInterval(() =&gt; {
+  n++;
+  console.log('tique', n);
+  if (n === 3) clearInterval(tique);
+}, 1000);
+
+console.log('fim do arquivo');
+</pre>
+</div>
+
+<h2>4. Argumentos no callback e cancelamento</h2>
+<p>O <code>setTimeout</code> aceita argumentos depois do tempo, e eles são entregues à função na hora de
+rodar. É o jeito de congelar um valor sem criar uma variável só para isso:</p>
+<pre class="term">setTimeout((nome, preco) =&gt; {
+  console.log(nome, 'chegou por R$', preco.toFixed(2));
+}, 1000, 'Caneca', 29.9);
+
+$ node chegou.js
+Caneca chegou por R$ 29.90</pre>
+<p>Sem os argumentos, o callback teria de ler uma variável de fora — e leria o valor dela no momento da
+execução, não o valor de quando o timer foi agendado. Com <code>'Caneca'</code> e <code>29.9</code> na
+chamada, cada timer carrega os próprios dados.</p>
+<p>Cancelar é o caminho inverso: guarde o retorno e chame <code>clearTimeout</code>. Vale para o caso
+clássico do lembrete que não deve mais aparecer:</p>
+<pre class="term">const lembrete = setTimeout(() =&gt; console.log('não devia aparecer'), 1000);
+clearTimeout(lembrete);
+console.log('lembrete cancelado');
+
+$ node lembrete.js
+lembrete cancelado</pre>
+<p>O callback nunca rodou, e o programa terminou normalmente porque não sobrou timer pendente. Se você
+cancelar um timer que já rodou, não acontece nada — <code>clearTimeout</code> é silencioso por projeto.</p>
+
+<h2>5. Esperar dentro de <code>async</code>: <code>timers/promises</code></h2>
+<p>Dentro de uma função <code>async</code>, esperar com callback aninha: um <code>setTimeout</code> dentro de
+outro, dentro de outro. O módulo <code>timers/promises</code> tem a mesma espera em forma de promessa, e aí o
+<code>await</code> deixa o código na ordem em que se lê:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+async function main() {
+  console.log('antes');
+  await esperar(1000);
+  console.log('um segundo depois');
+}
+
+main();
+
+$ node espera.js
+antes
+um segundo depois</pre>
+<p><code>require('node:timers/promises')</code> é outro módulo: o <code>setTimeout</code> daqui devolve uma
+promessa e não aceita callback. O <code>await</code> só existe dentro de função <code>async</code> — daí o
+<code>main()</code> — e espera de verdade, sem travar o resto do programa. Um detalhe útil: o segundo
+argumento de <code>esperar(ms, valor)</code> é o valor com que a promessa resolve, o que evita uma variável
+só para carregar o resultado.</p>
+<div class="trynode" data-modo="js" data-goal="texto:total 10">
+<p class="try-task"><strong>Missão:</strong> o valor é definido por um timer, mas o <code>console.log</code>
+roda antes de ele vencer e imprime <code>total 0</code>. Escreva a espera com
+<code>timers/promises</code> e <code>await</code> para o total sair <code>10</code>.</p>
+<pre class="net">
+const { setTimeout: esperar } = require('node:timers/promises');
+
+let total = 0;
+setTimeout(() =&gt; { total = 10; }, 100);
+console.log('total', total);
+</pre>
+<pre class="out">
+total 0
+</pre>
+<pre class="solucao">
+const { setTimeout: esperar } = require('node:timers/promises');
+
+async function main() {
+  const total = await esperar(100, 10);
+  console.log('total', total);
+}
+
+main();
+</pre>
+</div>
+
+<h2>6. <code>unref</code>: o timer que não segura o programa</h2>
+<p>Um timer pendente mantém o processo vivo: é por isso que o intervalo da seção 3 precisa de
+<code>clearInterval</code> para o programa terminar. Às vezes, porém, o timer é opcional — um relatório de
+temperatura, uma limpeza de cache — e não deveria ser motivo para o programa ficar aberto. Para isso existe
+<code>unref()</code>:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">const tique = setInterval(() =&gt; console.log('promoção no ar'), 1000);
+tique.unref();
+
+console.log('programa terminou');
+
+$ node promo.js
+programa terminou</pre>
+<p><code>tique.unref()</code> diz ao Node: "se este for o único motivo de você continuar rodando, pode
+encerrar". O programa imprimiu a despedida e saiu com zero; a campainha ficou sem tocar. O contrário é
+<code>ref()</code>, que devolve o timer à lista de motivos para continuar. Na caixa do guia o
+<code>unref</code> não muda nada: o laboratório roda todos os timers pendentes até o limite de sessenta
+segundos. Por isso este bloco é a transcrição de um terminal de verdade.</p>
+
+<h2>7. A pegadinha do laço: <code>var</code> e <code>let</code></h2>
+<p>Agendar dentro de um laço é comum, e é onde o <code>var</code> mostra a idade que tem. As três funções
+agendadas leem a <em>mesma</em> variável, que já valeu três quando a primeira rodou:</p>
+<pre class="term">for (var i = 0; i &lt; 3; i++) {
+  setTimeout(() =&gt; console.log('var', i), 100);
+}
+
+for (let j = 0; j &lt; 3; j++) {
+  setTimeout(() =&gt; console.log('let', j), 100);
+}
+
+$ node laco.js
+var 3
+var 3
+var 3
+let 0
+let 1
+let 2</pre>
+<p>Com <code>var</code>, existe uma variável <code>i</code> só para o laço inteiro: quando os callbacks rodam,
+ela vale 3. Com <code>let</code>, cada volta cria uma variável nova, e cada callback guarda a sua — a
+diferença de escopo que a aula <a href="variaveis-e-tipos.html">Variáveis e tipos</a> mostra com calma. Se
+você precisar de <code>var</code> (código antigo), o conserto é capturar o valor numa função que recebe o
+número — ou passar como argumento extra, como na seção 4.</p>
+
+<h2>Formas diferentes de esperar</h2>
+<p>Todas marcam algo para depois; a diferença é o que o programa faz enquanto espera e quantas vezes a função
+roda.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro esperas</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Roda quantas vezes</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>uma vez</td><td><code>setTimeout(fn, 1000)</code></td><td>uma</td><td>aviso, prazo, atraso único</td></tr>
+<tr><td>repetindo</td><td><code>setInterval(fn, 60000)</code></td><td>até <code>clearInterval</code></td><td>atualizar painel, verificar fila</td></tr>
+<tr><td>com <code>await</code></td><td><code>await esperar(1000)</code></td><td>uma</td><td>dentro de <code>async</code>, manter a ordem</td></tr>
+<tr><td>laço</td><td><code>while (…)</code></td><td>—</td><td>nunca para esperar: trava o programa</td></tr>
+</tbody>
+</table>
+</div>
+<p>A quarta linha não é uma opção: é o erro da seção 1. E vale saber que o tempo não é garantia de precisão —
+<code>setTimeout(fn, 1000)</code> significa "não antes de mil milissegundos", e não "exatamente em mil". Se o
+programa estiver ocupado, o callback atrasa.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o preço mudou antes de o timer rodar</strong>
+<p>A Ana agendou o aviso com o preço da caneca e, antes de ele aparecer, mudou o preço na variável. O aviso
+saiu com o preço novo:</p>
+<pre class="term">let preco = 29.9;
+
+setTimeout(() =&gt; {
+  console.log('no timer: R$', preco.toFixed(2));
+}, 1000);
+
+preco = 24.9;
+console.log('no código: R$', preco.toFixed(2));
+
+$ node preco.js
+no código: R$ 24.90
+no timer: R$ 24.90   « o preço de agora, não o do agendamento</pre>
+<p>O callback leu <code>preco</code> na hora em que rodou. <strong>Como consertar:</strong> capture o valor
+numa constante (<code>const precoDoAviso = preco</code>) ou passe como argumento extra do
+<code>setTimeout</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o intervalo que nunca para</strong>
+<p>Sem <code>clearInterval</code>, o programa não termina: o timer pendente é um motivo para o Node continuar
+vivo.</p>
+<pre class="term" data-title="terminal da Ana — transcrição">let n = 0;
+setInterval(() =&gt; {
+  n++;
+  console.log('tique', n);
+}, 1000);
+
+$ node tique.js
+tique 1
+tique 2
+tique 3
+^C   « Ctrl+C: nada abaixo do intervalo para o programa</pre>
+<p>A tela enche de tiques e só o <code>Ctrl+C</code> resolve. <strong>Como consertar:</strong> guarde o
+retorno do <code>setInterval</code> e chame <code>clearInterval</code> na condição de parada — ou use
+<code>unref()</code> se o timer não deveria segurar o programa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: faltou o <code>await</code></strong>
+<p>A função devolve uma promessa, e sem <code>await</code> o programa imprime a promessa em vez do valor:</p>
+<pre class="term">const { setTimeout: esperar } = require('node:timers/promises');
+
+async function main() {
+  const aviso = esperar(1000, 'promoção encerrada');
+  console.log(aviso);
+}
+
+main();
+
+$ node semAwait.js
+Promise { &lt;pending&gt; }</pre>
+<p><code>Promise { &lt;pending&gt; }</code> é o recibo de uma espera que ninguém esperou. <strong>Como
+consertar:</strong> <code>const aviso = await esperar(1000, 'promoção encerrada')</code> dentro de uma função
+<code>async</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções de timer</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>setTimeout(fn, ms, …args)</code></td><td>timer</td><td>roda uma vez; <code>args</code> vão para <code>fn</code></td></tr>
+<tr><td><code>setInterval(fn, ms, …args)</code></td><td>timer</td><td>repete até <code>clearInterval</code></td></tr>
+<tr><td><code>clearTimeout(t)</code></td><td>nada</td><td>cancela; silencioso se já rodou</td></tr>
+<tr><td><code>clearInterval(t)</code></td><td>nada</td><td>o mesmo objeto, o mesmo cancelamento</td></tr>
+<tr><td><code>timer.unref()</code></td><td>o próprio timer</td><td>não segura o processo aberto</td></tr>
+<tr><td><code>await esperar(ms)</code></td><td>promessa</td><td>módulo <code>node:timers/promises</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que roda primeiro</caption>
+<thead>
+<tr><th>Ordem</th><th>O que é</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>o código de cima do arquivo</td><td><code>console.log('antes')</code></td></tr>
+<tr><td>2</td><td>o que já estava na fila de microtarefas</td><td><code>Promise.then</code>, <code>await</code></td></tr>
+<tr><td>3</td><td>os timers vencidos, do mais antigo para o mais novo</td><td><code>setTimeout(fn, 0)</code></td></tr>
+<tr><td>4</td><td>os timers que vencem depois</td><td><code>setTimeout(fn, 1000)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o aviso saiu antes do esperado</td><td>faltou <code>await</code> na promessa</td><td><code>await esperar(…)</code></td></tr>
+<tr><td>o programa não termina</td><td>intervalo ou timer pendente</td><td><code>clearInterval</code> ou <code>unref</code></td></tr>
+<tr><td>a tela congelou</td><td>laço esperando o relógio</td><td><code>setTimeout</code></td></tr>
+<tr><td>o callback usou o valor novo</td><td>lê a variável na execução</td><td>capturar em <code>const</code> ou passar argumento</td></tr>
+<tr><td>o laço imprime sempre o último número</td><td><code>var</code> compartilhado</td><td><code>let</code></td></tr>
+<tr><td><code>Promise { &lt;pending&gt; }</code></td><td>imprimiu a promessa, não o valor</td><td><code>await</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para repetir a cada minuto:
+<code>const t = set<input data-answer="Interval">(atualizar, 60000);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para cancelar o intervalo guardado em <code>t</code>:
+<code>clear<input data-answer="Interval">(t);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que aparece primeiro num arquivo com <code>console.log('a')</code>,
+<code>setTimeout(() =&gt; console.log('b'), 0)</code> e <code>console.log('c')</code>?</p>
+<label><input type="radio" name="q1"> <code>a</code>, <code>b</code>, <code>c</code></label>
+<label><input type="radio" name="q1"> <code>a</code>, <code>c</code>, <code>b</code></label>
+<label><input type="radio" name="q1"> <code>b</code>, <code>a</code>, <code>c</code></label>
+<label><input type="radio" name="q1"> <code>c</code>, <code>b</code>, <code>a</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que o <code>setInterval</code> sem <code>clearInterval</code> impede o programa de
+terminar?</p>
+<label><input type="radio" name="q2"> Porque ele ocupa a CPU para sempre</label>
+<label><input type="radio" name="q2"> Porque o Node espera a função devolver um valor</label>
+<label><input type="radio" name="q2"> Porque um timer pendente é um motivo para o processo continuar vivo</label>
+<label><input type="radio" name="q2"> Porque o intervalo reinicia o processo</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. O que <code>timer.unref()</code> faz?</p>
+<label><input type="radio" name="q3"> Cancela o timer na hora</label>
+<label><input type="radio" name="q3"> Faz o timer rodar mais rápido</label>
+<label><input type="radio" name="q3"> Impede o callback de rodar</label>
+<label><input type="radio" name="q3"> Deixa de contar esse timer como motivo para o processo continuar</label>
+</div>
+
+<h2>Missão final: o aviso com o nome do produto</h2>
+<p>O callback precisa receber o nome do produto para montar o aviso. A caixa roda o timer de verdade — o
+relógio é simulado, mas a ordem e os argumentos são os reais — e o Verificar espera a frase
+<code>Caneca chegou</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Caneca chegou">
+<p class="try-task"><strong>Missão:</strong> o <code>setTimeout</code> já recebe <code>'Caneca'</code> como
+terceiro argumento, mas a função não usa o parâmetro. Faça o callback receber o nome e imprimir
+<code>Caneca chegou</code>.</p>
+<pre class="net">
+setTimeout(() =&gt; console.log('chegou'), 1000, 'Caneca');
+</pre>
+<pre class="out">
+chegou
+</pre>
+<pre class="solucao">
+setTimeout((nome) =&gt; console.log(nome + ' chegou'), 1000, 'Caneca');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>setTimeout(fn, ms)</code> agenda sem travar e devolve o controle na hora; o callback roda quando o tempo vence.</li>
+  <li>O código de cima roda antes de qualquer timer, mesmo com <code>0</code> milissegundos.</li>
+  <li><code>setInterval</code> repete até <code>clearInterval</code>, e um timer pendente segura o processo aberto.</li>
+  <li>Argumentos depois do tempo são entregues ao callback e congelam o valor daquele agendamento.</li>
+  <li><code>timers/promises</code> com <code>await</code> espera dentro de <code>async</code> sem aninhar callbacks.</li>
+  <li><code>unref()</code> tira o timer da lista de motivos para o programa continuar rodando.</li>
+  <li><code>var</code> no laço compartilha uma variável só; <code>let</code> cria uma por volta.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fetch | Guia Node.js</title>
+<meta name="description" content="fetch no Node.js com saída real: GET e POST, headers, r.ok, r.json() e r.text(), a diferença entre erro de rede e status 404, e o catch que mostra ECONNREFUSED.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><code>fetch</code>: o <span class="hl">balcão</span> único</h1>
+<p class="intro">A Ana tinha uma função de quarenta linhas para buscar um JSON: <code>http.get</code>, um
+acumulador de pedaços, o evento <code>end</code>, o <code>JSON.parse</code> dentro do callback e um
+<code>try/catch</code> em volta que nunca pegava nada. Funcionava — até o dia em que ela precisou mandar um
+<code>POST</code> e descobriu que a mesma função não servia, e que o segundo jeito de fazer era outro
+conjunto de quarenta linhas. O <code>fetch</code> resolve os dois casos com a mesma chamada: um pedido, uma
+resposta com etiqueta de status, cabeçalhos e corpo. Nesta aula você faz GET, POST, lê JSON e texto, e
+aprende a diferença que mais confunde quem começa — a diferença entre <em>o servidor respondeu 404</em> e
+<em>não houve resposta</em>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Que <code>fetch</code> é uma função só, com <code>await</code>, no lugar do <code>http.get</code>.</li>
+  <li>O que a resposta traz: <code>status</code>, <code>ok</code>, <code>headers</code> e corpo.</li>
+  <li>Ler o corpo com <code>r.json()</code> e com <code>r.text()</code> — e por que ele só pode ser lido uma vez.</li>
+  <li>Mandar dados com <code>method: 'POST'</code>, <code>headers</code> e <code>body</code>.</li>
+  <li>Por que <code>404</code> não lança erro e <code>ECONNREFUSED</code> lança.</li>
+  <li>Checar <code>r.ok</code> antes de acreditar no corpo.</li>
+  <li>O <code>try/catch</code> que separa falha de rede de falha de negócio.</li>
+</ul>
+</div>
+
+<h2>A ideia: o balcão único</h2>
+<p>Antes do balcão único, a loja tinha uma janela para cada coisa: uma para encomenda, uma para reclamação,
+uma para orçamento, cada uma com seu formulário e seu horário. O cliente precisava saber qual janela
+procura. O balcão único acabou com isso: você chega, entrega o papel e recebe uma resposta com um número de
+protocolo. O número diz se foi aceito (200), se o pedido estava errado (400), se não existe (404), se a loja
+quebrou (500).</p>
+<p><code>fetch</code> é esse balcão: uma função, um endereço, um jeito de entregar o papel
+(<code>method</code>, <code>headers</code>, <code>body</code>) e uma resposta que sempre tem um número de
+protocolo. A mesma chamada serve para buscar a lista de produtos, criar um pedido e chamar a API de outra
+empresa.</p>
+<p>A parte que engana é o tempo. O <code>await</code> espera a resposta chegar com a etiqueta e os
+cabeçalhos — mas o <em>pacote</em> vem depois, por um cano separado, e é por isso que existe um segundo
+<code>await</code>: <code>await r.json()</code>. Você vai ver isso na prática no primeiro programa.</p>
+
+<h2>1. A chamada mínima</h2>
+<p>Este é o programa inteiro: um servidor que responde um JSON, e o cliente pedindo esse JSON com quatro
+linhas. A saída mostra o que a resposta traz:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ metodo: req.method, url: req.url, corpo: req.body || '' }));
+});
+
+servidor.listen(0, async () =&gt; {
+  const { port } = servidor.address();
+  console.log('servidor na porta ' + port);
+  const r = await fetch(`http://127.0.0.1:${port}/pedidos`);
+  console.log('status ' + r.status + ' ok ' + r.ok);
+  console.log('content-type: ' + r.headers.get('content-type'));
+  console.log(await r.json());
+  servidor.close();
+});
+
+$ node app.js
+servidor na porta 3000
+status 200 ok true
+content-type: application/json
+{ metodo: 'GET', url: '/pedidos', corpo: '' }</pre>
+<p>Leia linha por linha. <code>fetch(url)</code> devolve uma promessa; o <code>await</code> espera a resposta
+chegar. <code>r.status</code> é o número do protocolo; <code>r.ok</code> é o atalho que vale <code>true</code>
+quando o status está entre 200 e 299. <code>r.headers.get('content-type')</code> diz que tipo de pacote veio
+— e é isso que decide se você chama <code>json()</code> ou <code>text()</code>.</p>
+<p>Repare no último <code>await</code>: <code>await r.json()</code>. Sem ele, o <code>console.log</code>
+imprime <code>Promise { &lt;pending&gt; }</code> e você jura que o servidor está errado. O corpo é a segunda
+metade da resposta; a primeira já estava pronta.</p>
+
+<h2>2. <code>status</code>, <code>ok</code> e os cabeçalhos</h2>
+<p>O caso que separa quem sabe <code>fetch</code> de quem acha que sabe: pedir um produto que não existe.
+O servidor responde 404 — e <strong>o <code>await</code> não lança nada</strong>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url === '/produtos') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('[{"nome":"Caneca","preco":29.9}]');
+    return;
+  }
+  res.writeHead(404, { 'content-type': 'application/json' });
+  res.end('{"erro":"NAO_ENCONTRADO"}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/produtos/999');
+  console.log('status ' + r.status);
+  console.log('ok ' + r.ok);
+  console.log('content-type ' + r.headers.get('content-type'));
+  console.log(await r.json());
+  servidor.close();
+});
+
+$ node app.js
+status 404
+ok false
+content-type application/json
+{ erro: 'NAO_ENCONTRADO' }</pre>
+<p><code>status 404</code>, <code>ok false</code>, e o corpo <code>{"erro":"NAO_ENCONTRADO"}</code> lido sem
+problema. Para o <code>fetch</code>, a conversa deu certo: o servidor respondeu. O que deu errado foi o
+pedido, e isso vem escrito no status, não na exceção.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>r.status</code></dt>
+  <dd>O número do protocolo, do jeito que o servidor mandou: <code>200</code> é "aqui está",
+  <code>201</code> é "criei", <code>404</code> é "não existe", <code>500</code> é "eu quebrei". Não muda
+  sozinho e não é <code>true</code>/<code>false</code>: é número.</dd>
+  <dt data-n="2"><code>r.ok</code></dt>
+  <dd>O atalho booleano: <code>true</code> quando o status está entre 200 e 299, <code>false</code> para
+  qualquer outro. É o que você põe no <code>if</code> quando só quer saber "posso confiar no corpo?".</dd>
+  <dt data-n="3"><code>r.headers.get('content-type')</code></dt>
+  <dd>Um cabeçalho da resposta, lido pelo nome e sem diferenciar maiúsculas de minúsculas. É a etiqueta do
+  pacote: <code>application/json</code> pede <code>json()</code>, <code>text/html</code> pede
+  <code>text()</code>.</dd>
+</dl>
+
+<p>É o oposto do que a maioria espera, e é de propósito: erro de HTTP é uma resposta, e o cliente precisa
+poder ler o corpo do erro — é lá que o servidor explica o que faltou. Quem decide o que fazer com o 404 é
+você, e a decisão fica numa linha explícita: <code>if (!r.ok)</code>.</p>
+
+<h2>3. Ler o corpo: <code>json()</code> ou <code>text()</code></h2>
+<p>Os dois leem o pacote inteiro. <code>r.text()</code> devolve o texto cru, do jeito que veio;
+<code>r.json()</code> devolve o texto <em>já convertido</em> em objeto, e lança erro se o texto não for JSON.
+Usar o errado é o segundo tropeço mais comum:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/html' });
+  res.end('&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/');
+  console.log('status ' + r.status);
+  try {
+    const dados = await r.json();
+    console.log(dados);
+  } catch (e) {
+    console.log('falhou: ' + e.message);
+  }
+  servidor.close();
+});
+
+$ node app.js
+status 200
+falhou: Unexpected token '&lt;', "&lt;h1&gt;Loja da Ana&lt;/h1&gt;" is not valid JSON</pre>
+<p>A mensagem é literal: <code>Unexpected token '&lt;'</code> — o primeiro caractere do corpo era
+<code>&lt;</code>, de <code>&lt;h1&gt;</code>, e não <code>{</code>. O <code>r.json()</code> não adivinha
+formato; ele confia no que veio. Quando o <code>content-type</code> não é <code>application/json</code>, o
+caminho é <code>text()</code>, ou é sinal de que você chamou o endereço errado — muita gente recebe a página
+de erro em HTML do servidor no lugar do JSON e passa meia hora olhando o código do cliente.</p>
+<p>Uma coisa a saber: no Node de verdade o corpo só pode ser lido <em>uma vez</em> — depois de
+<code>await r.json()</code>, um segundo <code>await r.text()</code> falha com
+<code>TypeError: Body is unusable</code>. A caixa desta aula não reproduz esse erro, então guarde a lição:
+leia uma vez, guarde na variável.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca custa 29.9">
+<p class="try-task"><strong>Missão:</strong> o programa só imprime o status. Leia o corpo com
+<code>await r.json()</code> e imprima <code>Caneca custa 29.9</code> — e, antes disso, confira
+<code>r.ok</code>, porque uma resposta de erro também tem corpo.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"nome":"Caneca","preco":29.9}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/produtos/1');
+  console.log('status ' + r.status);
+  servidor.close();
+});
+</pre>
+<pre class="out">
+status 200
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"nome":"Caneca","preco":29.9}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/produtos/1');
+  if (!r.ok) {
+    console.log('falhou: status ' + r.status);
+    servidor.close();
+    return;
+  }
+  const produto = await r.json();
+  console.log(produto.nome + ' custa ' + produto.preco);
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>4. <code>POST</code>: mandar dados para o servidor</h2>
+<p>Para mandar, o segundo argumento do <code>fetch</code> é um objeto com três campos: o método, os
+cabeçalhos e o corpo. O corpo tem de ser texto (o <code>JSON.stringify</code> faz isso) e o cabeçalho
+<code>content-type</code> tem de dizer que o texto é JSON — é assim que o servidor sabe como interpretar o
+pacote:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('metodo ' + req.method);
+  console.log('content-type ' + req.headers['content-type']);
+  console.log('corpo ' + JSON.stringify(req.body));
+  res.writeHead(201, { 'content-type': 'application/json' });
+  res.end('{"id":1}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/pedidos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  console.log('status ' + r.status);
+  console.log(await r.json());
+  servidor.close();
+});
+
+$ node app.js
+metodo POST
+content-type application/json
+corpo "{\"produto\":\"caneca\",\"quantidade\":2}"
+status 201
+{ id: 1 }</pre>
+<p>Do lado do servidor, <code>req.method</code> vira <code>POST</code>, o cabeçalho aparece em
+<code>req.headers['content-type']</code> e o corpo em <code>req.body</code> — o atalho da caixa que você viu
+em <a href="corpo-json.html">corpo-json</a>. O status <code>201</code> é a resposta certa para "criei algo":
+201 significa <em>created</em>, e é o que a rota de pedidos deve devolver.</p>
+<p>Note que o <code>fetch</code> não transforma objeto em JSON sozinho. Passar um objeto no <code>body</code>
+não dá erro no seu editor: ele vira a string <code>[object Object]</code> e o servidor recebe lixo. O
+<code>JSON.stringify</code> é obrigatório.</p>
+
+<h2>5. Erro de rede não é erro de status</h2>
+<p>Agora o caso oposto. Ninguém está atendendo naquele endereço — o servidor não existe, ou está desligado.
+Aqui a promessa <strong>rejeita</strong>, e sem <code>catch</code> o programa morre:</p>
+<pre class="term">async function main() {
+  const r = await fetch('http://127.0.0.1:3999/produtos');
+  console.log(r.status);
+}
+main();
+
+$ node app.js
+UnhandledPromiseRejection: Error: connect ECONNREFUSED 127.0.0.1:3999</pre>
+<p>A mensagem não é sobre HTTP: é sobre a tomada. <code>ECONNREFUSED</code> quer dizer "ninguém escutando
+nessa porta". A resposta não chegou, então não há status para ler. Com o <code>try/catch</code> em volta, o
+programa continua vivo e você escolhe o que dizer ao usuário:</p>
+<pre class="term">async function main() {
+  try {
+    const r = await fetch('http://127.0.0.1:3999/produtos');
+    console.log('status ' + r.status);
+  } catch (e) {
+    console.log('deu erro: ' + e.message);
+    console.log('code: ' + e.code);
+  }
+}
+main();
+
+$ node app.js
+deu erro: connect ECONNREFUSED 127.0.0.1:3999
+code: ECONNREFUSED</pre>
+<p>Duas mensagens, dois diagnósticos: <code>e.message</code> diz o que aconteceu e <code>e.code</code> é o
+código que serve para <code>if</code>. Vale saber que o Node de verdade embrulha esse erro: o que chega é
+<code>TypeError: fetch failed</code>, e o motivo de verdade fica em <code>e.cause</code> — lá dentro está o
+<code>ECONNREFUSED</code>. A caixa desta aula entrega o erro direto, sem o embrulho.</p>
+<p>Juntando as duas seções, a regra é uma só, e vale decorar: <strong><code>fetch</code> só lança quando a
+conversa não acontece; quando a conversa acontece, o resultado está no <code>status</code></strong>. Por isso
+o código completo tem duas defesas, não uma — o <code>try/catch</code> para a rede e o <code>if
+(!r.ok)</code> para o protocolo.</p>
+
+<h2>Formas diferentes de pedir a mesma coisa</h2>
+<p>O <code>fetch</code> não substituiu o <code>http.request</code>: ele é uma camada em cima. As duas
+ferramentas continuam no Node, e cada uma tem seu lugar.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar</caption>
+<thead>
+<tr><th>Situação</th><th>Use</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>chamar uma API, sua ou de fora</td><td><code>fetch</code></td><td>promessa, corpo pronto, <code>json()</code></td></tr>
+<tr><td>escrever um servidor</td><td><code>http.createServer</code></td><td><code>fetch</code> é cliente, não servidor</td></tr>
+<tr><td>precisa do socket cru, timeout fino, proxy</td><td><code>http.request</code></td><td>controle que o <code>fetch</code> esconde</td></tr>
+<tr><td>corpo em JSON</td><td><code>await r.json()</code></td><td>já converte e reclama se não for JSON</td></tr>
+<tr><td>corpo em HTML, CSV ou texto</td><td><code>await r.text()</code></td><td>sem conversão, sem erro</td></tr>
+<tr><td>mandar dados</td><td><code>method</code> + <code>headers</code> + <code>body</code></td><td>o corpo vai como texto, sempre</td></tr>
+<tr><td>saber se deu certo</td><td><code>r.ok</code></td><td><code>true</code> só entre 200 e 299</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>await</code> esquecido</strong>
+<p>Sem <code>await</code>, a variável guarda a promessa — e não a resposta. O <code>.status</code> de uma
+promessa é <code>undefined</code>, e ninguém vê erro nenhum:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = fetch('http://127.0.0.1:3000/saude');
+  console.log('status ' + r.status);
+  console.log(r);
+  servidor.close();
+});
+
+$ node app.js
+status undefined
+Promise { &lt;pending&gt; }</pre>
+<p><code>status undefined</code> e <code>Promise { &lt;pending&gt; }</code>: o programa seguiu sem esperar, e
+a resposta chegou depois, para ninguém. Como consertar: <code>const r = await fetch(...)</code>. Se o
+<code>await</code> só pode existir dentro de função <code>async</code>, veja
+<a href="async-await.html">async/await</a> — e, no Node moderno, <a href="top-level-await.html">top-level
+await</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>POST</code> sem <code>content-type</code></strong>
+<p>O corpo foi, mas o servidor não sabe o que fazer com ele. Um servidor que confere o cabeçalho recusa o
+pacote com <code>415</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('content-type ' + req.headers['content-type']);
+  console.log('corpo ' + JSON.stringify(req.body));
+  res.writeHead(200, { 'content-type': 'text/plain' });
+  res.end('recebido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/pedidos', {
+    method: 'POST',
+    body: JSON.stringify({ produto: 'caneca' })
+  });
+  console.log('status ' + r.status);
+  servidor.close();
+});
+
+$ node app.js
+content-type undefined
+corpo "{\"produto\":\"caneca\"}"
+status 200</pre>
+<p>Do lado do servidor, <code>req.headers['content-type']</code> é <code>undefined</code>; o texto chegou, mas
+sem etiqueta. Como consertar: <code>headers: { 'content-type': 'application/json' }</code> junto com o
+<code>body</code>. É o par que anda sempre junto — corpo em JSON, cabeçalho dizendo JSON.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: ler o corpo de um erro como se fosse o dado</strong>
+<p>O servidor respondeu <code>500</code> com um JSON de erro. O código não olhou o status, chamou
+<code>json()</code> e leu o campo que não existe:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(500, { 'content-type': 'application/json' });
+  res.end('{"erro":"ERRO_INTERNO"}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/produtos');
+  const dados = await r.json();
+  console.log('nome: ' + dados.nome);
+  console.log('preco: ' + dados.preco);
+  servidor.close();
+});
+
+$ node app.js
+nome: undefined
+preco: undefined</pre>
+<p><code>undefined undefined</code>, sem uma linha de erro no terminal. O <code>JSON.parse</code> funcionou (o
+corpo <em>era</em> JSON), então nada reclamou; o que faltou foi o campo. Como consertar: <code>if
+(!r.ok)</code> antes de usar o corpo, e uma mensagem que inclua o status. Um <code>500</code> que passa
+calado é o pior defeito possível: ele só aparece na tela do cliente.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que <code>fetch</code> aceita e o que devolve</caption>
+<thead>
+<tr><th>Peça</th><th>O que é</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fetch(url)</code></td><td>promessa da resposta</td><td><code>await fetch('http://127.0.0.1:3000/produtos')</code></td></tr>
+<tr><td><code>method</code></td><td>verbo HTTP</td><td><code>'POST'</code> (padrão <code>GET</code>)</td></tr>
+<tr><td><code>headers</code></td><td>objeto de cabeçalhos</td><td><code>{ 'content-type': 'application/json' }</code></td></tr>
+<tr><td><code>body</code></td><td>texto enviado</td><td><code>JSON.stringify(pedido)</code></td></tr>
+<tr><td><code>r.status</code></td><td>número do protocolo</td><td><code>200</code>, <code>404</code>, <code>500</code></td></tr>
+<tr><td><code>r.ok</code></td><td>atalho de sucesso</td><td><code>true</code> entre 200 e 299</td></tr>
+<tr><td><code>r.headers.get(nome)</code></td><td>um cabeçalho da resposta</td><td><code>r.headers.get('content-type')</code></td></tr>
+<tr><td><code>await r.json()</code></td><td>corpo convertido</td><td>objeto ou array</td></tr>
+<tr><td><code>await r.text()</code></td><td>corpo cru</td><td><code>string</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>status undefined</code></td><td>faltou <code>await</code> no <code>fetch</code></td><td><code>await fetch(...)</code></td></tr>
+<tr><td><code>Promise { &lt;pending&gt; }</code> impresso</td><td>faltou <code>await</code> no <code>r.json()</code></td><td><code>await r.json()</code></td></tr>
+<tr><td><code>Unexpected token '&lt;'</code></td><td>o corpo é HTML, não JSON</td><td><code>text()</code> ou corrigir o endereço</td></tr>
+<tr><td><code>ECONNREFUSED</code></td><td>ninguém escutando na porta</td><td>subir o servidor, conferir a porta</td></tr>
+<tr><td>404 tratado como sucesso</td><td>não checou <code>r.ok</code></td><td><code>if (!r.ok)</code> antes do corpo</td></tr>
+<tr><td>servidor recebe <code>[object Object]</code></td><td>mandou o objeto no <code>body</code></td><td><code>JSON.stringify</code></td></tr>
+<tr><td>servidor responde 415</td><td>faltou <code>content-type</code></td><td>cabeçalho junto com o corpo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual propriedade é <code>true</code> quando o status está entre 200 e 299?
+<code>r.<input data-answer="ok"> &amp;&amp; console.log('deu certo');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método lê o corpo e já o converte em objeto?
+<code>const dados = await r.<input data-answer="json()|json">;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O servidor responde <code>404</code>. O que acontece com <code>await fetch(url)</code>?</p>
+<label><input type="radio" name="q1"> Lança um erro que precisa de <code>catch</code></label>
+<label><input type="radio" name="q1"> Resolve normalmente, com <code>r.status === 404</code></label>
+<label><input type="radio" name="q1"> Devolve <code>null</code></label>
+<label><input type="radio" name="q1"> Fica pendente até o servidor responder 200</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Você precisa mandar um objeto num <code>POST</code>. O que vai no <code>body</code>?</p>
+<label><input type="radio" name="q2"> O objeto, direto</label>
+<label><input type="radio" name="q2"> <code>String(objeto)</code></label>
+<label><input type="radio" name="q2"> <code>JSON.stringify(objeto)</code>, com <code>content-type: application/json</code></label>
+<label><input type="radio" name="q2"> Nada: o <code>fetch</code> converte sozinho</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual erro só o <code>try/catch</code> pega?</p>
+<label><input type="radio" name="q3"> <code>ECONNREFUSED</code>, quando não há ninguém escutando</label>
+<label><input type="radio" name="q3"> Status <code>500</code></label>
+<label><input type="radio" name="q3"> Status <code>404</code></label>
+<label><input type="radio" name="q3"> <code>r.ok === false</code></label>
+</div>
+
+<h2>Missão final: criar um pedido</h2>
+<p>A rota de pedidos recusa qualquer corpo que não venha etiquetado como JSON, e devolve o pedido criado.
+Agora falta a etiqueta — e a leitura da resposta:</p>
+<div class="trynode" data-modo="js" data-goal="texto:criado 1 caneca 2">
+<p class="try-task"><strong>Missão:</strong> o <code>POST</code> volta <code>415</code> porque falta o
+cabeçalho. Acrescente <code>headers: { 'content-type': 'application/json' }</code> ao segundo argumento do
+<code>fetch</code> e leia o corpo com <code>await r.json()</code> para imprimir
+<code>201 criado 1 caneca 2</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.headers['content-type'] !== 'application/json') {
+    res.writeHead(415, { 'content-type': 'application/json' });
+    res.end('{"erro":"TIPO_INVALIDO"}');
+    return;
+  }
+  res.writeHead(201, { 'content-type': 'application/json' });
+  res.end('{"id":1,"pedido":' + req.body + '}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/pedidos', {
+    method: 'POST',
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  console.log('status ' + r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+status 415
+{"erro":"TIPO_INVALIDO"}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.headers['content-type'] !== 'application/json') {
+    res.writeHead(415, { 'content-type': 'application/json' });
+    res.end('{"erro":"TIPO_INVALIDO"}');
+    return;
+  }
+  res.writeHead(201, { 'content-type': 'application/json' });
+  res.end('{"id":1,"pedido":' + req.body + '}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/pedidos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  const criado = await r.json();
+  console.log(r.status + ' criado ' + criado.id + ' ' + criado.pedido.produto + ' ' + criado.pedido.quantidade);
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>fetch(url)</code> é uma promessa da resposta: use <code>await</code> e receba um objeto com
+  <code>status</code>, <code>ok</code>, <code>headers</code> e corpo.</li>
+  <li>O corpo é lido à parte, com <code>await r.json()</code> (converte e valida) ou <code>await r.text()</code>
+  (texto cru).</li>
+  <li><code>r.ok</code> é <code>true</code> só entre 200 e 299; <code>404</code> e <code>500</code> chegam sem
+  lançar erro.</li>
+  <li><code>fetch</code> só rejeita quando a conversa não acontece — <code>ECONNREFUSED</code> é o exemplo, e
+  exige <code>try/catch</code>.</li>
+  <li><code>POST</code> manda <code>method</code>, <code>headers</code> e <code>body</code>; o corpo vai como
+  texto, e <code>JSON.stringify</code> é obrigatório.</li>
+  <li>Confira <code>r.ok</code> antes de acreditar no corpo: um <code>500</code> com JSON de erro passa calado
+  e imprime <code>undefined</code>.</li>
+  <li>Nesta caixa o servidor sempre escuta na porta 3000; na sua máquina, a porta é a que você escolher — e o
+  resto do código não muda.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate limit | Guia Node.js</title>
+<meta name="description" content="Rate limit no Node.js: contador por IP com Map, resposta 429 com retry-after e x-ratelimit, janela fixa e deslizante, limpeza de entradas e X-Forwarded-For.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Rate limit</span></h1>
+<p class="intro">Numa terça-feira qualquer, o servidor da Ana começou a receber 900 tentativas de login por
+minuto, todas com senhas diferentes, vindas do mesmo lugar. Não era cliente: era um programa testando
+senhas. O servidor respondia cada tentativa com um “senha incorreta” educado, gastando CPU para ajudar o
+ataque a acontecer mais rápido. A defesa tem nome: <strong>rate limit</strong> — um teto de quantas
+requisições cada origem pode fazer por intervalo de tempo. Passou do teto, o servidor para de trabalhar e
+responde <code>429</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Contar requisições por IP com um <code>Map</code>, sem framework.</li>
+  <li>Responder <code>429</code> com <code>Retry-After</code> e os cabeçalhos <code>x-ratelimit-*</code>.</li>
+  <li>A diferença entre janela fixa e janela deslizante — e o furo da janela fixa.</li>
+  <li>Limpar as entradas velhas antes que o <code>Map</code> cresça sem limite.</li>
+  <li>Por que o IP do contador depende do <code>X-Forwarded-For</code> estar certo.</li>
+  <li>O que muda quando existem dois processos Node contando.</li>
+  <li>O <code>limit_req</code> do nginx, e por que ele responde <code>503</code> por padrão.</li>
+</ul>
+</div>
+
+<h2>A ideia: o segurança com uma prancheta</h2>
+<p>Na porta da loja, um segurança conta quantas vezes cada pessoa entrou na última hora. Quem chega à quinta
+vez é convidado a esperar. Ele não julga o cliente nem olha o que ele quer: só conta e compara com o
+combinado. Três coisas precisam estar definidas antes: <strong>quem</strong> é contado (o IP, o usuário
+logado, a chave de API), <strong>quanto</strong> é o teto e <strong>em quanto tempo</strong> esse teto se
+renova.</p>
+<p>Rate limit não é segurança de verdade — quem quer atacar de mil IPs diferentes passa por qualquer limite
+por IP. Ele é uma <strong>câmara de ar</strong>: impede que um único cliente use o servidor inteiro, e
+transforma um ataque barulhento em respostas rápidas e baratas. É a diferença entre o servidor gastar 2 ms
+dizendo “calma” e 200 ms consultando o banco para responder “senha errada”.</p>
+<p>E tem um efeito colateral bom: quando um bug do seu código entra em laço e dispara mil requisições por
+segundo, o rate limit protege o seu próprio servidor de você mesmo.</p>
+
+<h2>1. Contar por IP com <code>Map</code></h2>
+<p>O contador cabe em poucas linhas. A chave é o IP; o valor, quantas requisições daquele IP já aconteceram
+na janela atual. Para saber onde a janela começa e termina, basta dividir o relógio pelo tamanho da
+janela:</p>
+<pre class="term">const limite = new Map();
+let agora = Date.now();
+
+function permitir(ip, maximo, janelaSegundos) {
+  const janelaMs = janelaSegundos * 1000;
+  const inicio = Math.floor(agora / janelaMs) * janelaMs;
+  const chave = ip + ':' + inicio;
+  const usados = (limite.get(chave) || 0) + 1;
+  limite.set(chave, usados);
+  return { ok: usados &lt;= maximo, usados, restantes: Math.max(0, maximo - usados) };
+}
+
+for (let i = 1; i &lt;= 4; i++) {
+  const r = permitir('203.0.113.9', 3, 60);
+  console.log(i + 'ª:', r.ok ? 'passa' : '429', '| usados:', r.usados, '| restantes:', r.restantes);
+}
+
+$ node contador.js
+1ª: passa | usados: 1 | restantes: 2
+2ª: passa | usados: 2 | restantes: 1
+3ª: passa | usados: 3 | restantes: 0
+4ª: 429 | usados: 4 | restantes: 0</pre>
+<p>A quarta requisição não passa — e o contador continua em 4. Guardar o número mesmo acima do teto é
+proposital: é ele que permite responder <code>429</code> sem esquecer quanto foi usado.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Math.floor(agora / janelaMs) * janelaMs</code></dt>
+  <dd>Arredonda o instante para o começo da janela. Com janela de 60 s, todo instante entre 0 e 59 s cai no
+  mesmo <code>inicio</code> — e a chave fica estável até a virada.</dd>
+  <dt data-n="2"><code>ip + ':' + inicio</code></dt>
+  <dd>A janela faz parte da chave. Na virada, a chave muda e o contador recomeça sem você precisar apagar
+  nada.</dd>
+  <dt data-n="3"><code>|| 0</code></dt>
+  <dd><code>Map.get</code> devolve <code>undefined</code> para chave nova. O <code>|| 0</code> transforma
+  “primeira vez” em “zero usados”, e o <code>+ 1</code> faz o resto.</dd>
+</dl>
+<p>O <code>agora</code> está numa variável porque o relógio da caixa é congelado de propósito, para a saída
+ser sempre a mesma. No servidor, o lugar dele é <code>Date.now()</code> dentro da função — nunca numa
+constante no topo, senão o contador nunca vira a janela.</p>
+
+<h2>2. A resposta <code>429</code> e os cabeçalhos que explicam</h2>
+<p>Recusar sem explicar é pior que recusar: o cliente não sabe se tente de novo agora ou daqui a uma hora.
+O status é <code>429 Too Many Requests</code>, e ele vem acompanhado de três informações:</p>
+<pre class="term">const http = require('node:http');
+const limite = new Map();
+
+const servidor = http.createServer((req, res) =&gt; {
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+  const usados = (limite.get(ip) || 0) + 1;
+  limite.set(ip, usados);
+
+  if (usados &gt; 3) {
+    res.writeHead(429, {
+      'content-type': 'application/json; charset=utf-8',
+      'retry-after': '60',
+      'x-ratelimit-limit': '3',
+      'x-ratelimit-remaining': '0'
+    });
+    res.end('{"erro":"muitas requisicoes"}');
+    return;
+  }
+
+  res.writeHead(200, {
+    'x-ratelimit-limit': '3',
+    'x-ratelimit-remaining': String(3 - usados)
+  });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 4; i++) {
+    const r = await fetch('http://loja.test:3000/', {
+      headers: { 'x-forwarded-for': '203.0.113.9' }
+    });
+    console.log(i + 'ª:', r.status, '| restantes:', r.headers.get('x-ratelimit-remaining'), '| retry-after:', r.headers.get('retry-after'));
+    await r.text();
+  }
+  servidor.close();
+});
+
+$ node com429.js
+1ª: 200 | restantes: 2 | retry-after: null
+2ª: 200 | restantes: 1 | retry-after: null
+3ª: 200 | restantes: 0 | retry-after: null
+4ª: 429 | restantes: 0 | retry-after: 60</pre>
+<p>Repare que os cabeçalhos <code>x-ratelimit-*</code> vão também nas respostas
+<strong>boas</strong> — é assim que o cliente planeja: sabendo que restam 2, ele não dispara dez chamadas de
+uma vez. Já o <code>retry-after</code> só faz sentido no <code>429</code>, e o valor é em segundos (também
+aceita uma data HTTP).</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>429</code></dt>
+  <dd>“Muitas requisições”. Diferente de <code>403</code> (não pode) e de <code>503</code> (serviço fora):
+  aqui o cliente está autorizado, só está indo rápido demais.</dd>
+  <dt data-n="2"><code>retry-after: 60</code></dt>
+  <dd>Quanto tempo esperar antes de tentar de novo. Cliente educado (e biblioteca de retry) respeita; sem
+  ele, o cliente tenta em laço e você ganha um ataque de dentro.</dd>
+  <dt data-n="3"><code>x-ratelimit-limit</code> e <code>-remaining</code></dt>
+  <dd>Convenção, não padrão da IETF — mas é o que praticamente todo cliente entende. O
+  <code>x-ratelimit-reset</code>, quando existe, diz o instante em que a janela vira.</dd>
+</dl>
+
+<h2>3. Janela fixa × janela deslizante</h2>
+<p>O contador da seção 1 usa <strong>janela fixa</strong>: ele zera de 60 em 60 segundos, num instante
+combinado. Isso é simples e tem um furo conhecido — quem chega no fim de uma janela e no começo da seguinte
+faz o dobro de requisições em poucos segundos e nunca é barrado. O programa compara os dois algoritmos nos
+mesmos instantes:</p>
+<pre class="term">let agora = 0;
+const fixo = new Map();
+const deslizante = new Map();
+
+function janelaFixa(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const inicio = Math.floor(agora / janelaMs) * janelaMs;
+  const chave = ip + ':' + inicio;
+  const usados = (fixo.get(chave) || 0) + 1;
+  fixo.set(chave, usados);
+  return usados &lt;= maximo;
+}
+
+function janelaDeslizante(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const marcas = (deslizante.get(ip) || []).filter((t) =&gt; agora - t &lt; janelaMs);
+  if (marcas.length &gt;= maximo) {
+    deslizante.set(ip, marcas);
+    return false;
+  }
+  marcas.push(agora);
+  deslizante.set(ip, marcas);
+  return true;
+}
+
+for (const quando of [59000, 59000, 59000, 61000, 61000, 61000]) {
+  agora = quando;
+  const f = janelaFixa('ip', 3, 60) ? 'ok' : '429';
+  const d = janelaDeslizante('ip', 3, 60) ? 'ok' : '429';
+  console.log(quando / 1000 + 's  fixa:', f, '| deslizante:', d);
+}
+
+$ node janelas.js
+59s  fixa: ok | deslizante: ok
+59s  fixa: ok | deslizante: ok
+59s  fixa: ok | deslizante: ok
+61s  fixa: ok | deslizante: 429
+61s  fixa: ok | deslizante: 429
+61s  fixa: ok | deslizante: 429</pre>
+<p>Seis requisições em dois segundos. A janela fixa deixou todas passarem: as três primeiras caberam na
+janela que termina em 60 s, e as três seguintes caíram na janela nova, que estava zerada. A deslizante
+olhou a hora de cada requisição — as três de 59 s ainda estavam dentro dos 60 segundos — e barrou as três de
+61 s.</p>
+<p>O custo da janela deslizante é guardar as marcas de tempo de cada IP, e não um número. Com muito tráfego,
+isso ocupa memória; a solução é guardar no máximo <code>maximo</code> marcas por chave (o que o código acima
+já faz, porque só empilha quando permite).</p>
+
+<h2>4. Limpar as entradas velhas</h2>
+<p>O contador por janela fixa cria uma chave nova a cada virada, e as antigas ficam no <code>Map</code> para
+sempre — um vazamento silencioso de memória. Guardar também o instante de vencimento e varrer de vez em
+quando resolve:</p>
+<pre class="term">const limite = new Map();
+let agora = 1000000;
+
+for (const ip of ['203.0.113.9', '198.51.100.7', '192.0.2.50']) {
+  limite.set(ip, { usados: 3, expira: agora + 60000 });
+}
+
+agora += 61000;
+console.log('entradas antes da limpeza:', limite.size);
+
+for (const [chave, item] of limite) {
+  if (item.expira &lt;= agora) limite.delete(chave);
+}
+
+console.log('entradas depois da limpeza:', limite.size);
+console.log('chaves restantes:', [...limite.keys()].join(', ') || '(nenhuma)');
+
+$ node limpeza.js
+entradas antes da limpeza: 3
+entradas depois da limpeza: 0
+chaves restantes: (nenhuma)</pre>
+<p>Apagar do <code>Map</code> enquanto percorre ele é seguro em JavaScript — o iterador segue o estado atual,
+sem pular nem repetir. Se preferir não varrer em toda requisição, faça a limpeza de vez em quando:
+<code>if (limite.size &gt; 10000) limpar();</code>, ou a cada N requisições. O que não pode é nunca.</p>
+<p>Também vale um teto duro: se o número de chaves passar de um limite (digamos 100 mil), pare de aceitar
+chave nova e limpe tudo. É feio, mas é melhor do que o processo morrer por falta de memória num ataque —
+exatamente o efeito que o rate limit deveria evitar.</p>
+
+<h2>5. De quem é o IP? <code>X-Forwarded-For</code> de novo</h2>
+<p>Todo o esquema depende de o contador ser por <em>cliente</em>. Atrás de um <a href="reverse-proxy.html">proxy</a>,
+<code>req.socket.remoteAddress</code> é o IP do proxy — e aí todo mundo cai na mesma chave:</p>
+<pre class="term">function chaveDoLimite(req, confiarNoProxy) {
+  const xff = req.headers['x-forwarded-for'];
+  if (confiarNoProxy &amp;&amp; xff) return xff.split(',')[0].trim();
+  return req.socket.remoteAddress;
+}
+
+const req1 = { headers: { 'x-forwarded-for': '198.51.100.7' }, socket: { remoteAddress: '127.0.0.1' } };
+const req2 = { headers: { 'x-forwarded-for': '198.51.100.8' }, socket: { remoteAddress: '127.0.0.1' } };
+
+for (const req of [req1, req2]) {
+  console.log('sem confiar:', chaveDoLimite(req, false), '| confiando:', chaveDoLimite(req, true));
+}
+
+$ node chave.js
+sem confiar: 127.0.0.1 | confiando: 198.51.100.7
+sem confiar: 127.0.0.1 | confiando: 198.51.100.8</pre>
+<p>Os dois extremos são ruins, e é importante ver por quê. Sem confiar no cabeçalho, os dois clientes viram
+<code>127.0.0.1</code>: o primeiro cliente que abusar bloqueia todos os outros, porque para o contador são a
+mesma pessoa. Confiando sem critério, o atacante escolhe o próprio IP a cada requisição e o limite nunca é
+atingido.</p>
+<p>A saída é a mesma da aula de proxy: <strong>confiar só quando a conexão veio do proxy</strong>. Com o Node
+escutando em <code>127.0.0.1</code> e o nginx na frente repassando o cabeçalho, a decisão é segura. Para
+rotas de login, vale mais: conte por IP <em>e</em> por usuário, e some um atraso progressivo.</p>
+
+<h2>6. Dois processos, dois contadores</h2>
+<p>Enquanto existe um processo Node, o <code>Map</code> é a verdade. Com dois — cluster, pm2 em modo
+<code>instances: 2</code>, duas máquinas atrás do balanceador — cada um conta sozinho, e o limite efetivo
+dobra sem ninguém perceber. A transcrição mostra os dois logando a mesma requisição:</p>
+<pre class="term">ana@192.0.2.10:~$ pm2 logs loja --lines 2
+loja-0 | ip 203.0.113.9 usados 1 de 3
+loja-1 | ip 203.0.113.9 usados 1 de 3</pre>
+<p>Para o cliente, foram duas requisições; para cada contador, uma. O conserto é tirar o contador da memória
+do processo: um Redis com <code>INCR</code> e <code>EXPIRE</code>, ou o <code>limit_req</code> do nginx, que
+conta em um lugar só antes de a requisição ser distribuída. A escolha depende de quanta precisão você quer:
+um pouco de excesso em caso de reinício é aceitável; limite dobrado por arquitetura não é.</p>
+
+<h2>7. O rate limit do nginx</h2>
+<p>Se o proxy já está na frente, ele pode contar antes do Node — e essa é a posição melhor, porque protege
+até contra corpo grande e conexão lenta. A configuração é curta:</p>
+<pre class="term">$ cat &gt; limite.conf &lt;&lt;'FIM'
+limit_req_zone $binary_remote_addr zone=loja:10m rate=5r/s;
+limit_req_status 429;
+
+server {
+    listen 80;
+    server_name loja.test;
+
+    location /login {
+        limit_req zone=loja burst=10 nodelay;
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+FIM
+$ cat limite.conf
+limit_req_zone $binary_remote_addr zone=loja:10m rate=5r/s;
+limit_req_status 429;
+
+server {
+    listen 80;
+    server_name loja.test;
+
+    location /login {
+        limit_req zone=loja burst=10 nodelay;
+        proxy_pass http://127.0.0.1:3000;
+    }
+}</pre>
+<p><code>rate=5r/s</code> é a taxa sustentada; <code>burst=10</code> permite uma rajada de 10 acima disso, e
+<code>nodelay</code> atende a rajada na hora em vez de enfileirar. O <code>limit_req_status 429</code> existe
+porque o padrão do nginx é <strong><code>503</code></strong> — e isso confunde muita gente: o serviço está
+ótimo, quem passou do limite foi o cliente.</p>
+<pre class="term">ana@192.0.2.10:~$ for i in $(seq 1 20); do curl -s -o /dev/null -w "%{http_code} " http://loja.test/login; done
+200 200 200 200 200 200 200 200 200 200 429 429 429 429 429 429 429 429 429 429
+ana@192.0.2.10:~$ sudo tail -n 1 /var/log/nginx/error.log
+2024/11/30 10:22:03 [error] 912#912: *41 limiting requests, excess: 0.980 by zone "loja", client: 203.0.113.9, server: loja.test, request: "POST /login HTTP/1.1", host: "loja.test"</pre>
+<p>A caixa desta aula não roda <code>curl</code> nem nginx: os dois blocos acima são transcrição. Repare no
+<code>limiting requests, excess:</code> no <code>error.log</code> — é a assinatura de que o <code>429</code>
+veio do nginx, e não do seu código. Se o seu log de aplicação não tem linha nenhuma daquelas requisições,
+o proxy já as barrou antes.</p>
+
+<h2>Formas diferentes de limitar</h2>
+<p>Os quatro algoritmos abaixo resolvem o mesmo problema com precisões e memórias diferentes.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Algoritmos de limite</caption>
+<thead>
+<tr><th>Algoritmo</th><th>Como funciona</th><th>Vantagem</th><th>Problema</th></tr>
+</thead>
+<tbody>
+<tr><td>janela fixa</td><td>contador por bloco de tempo</td><td>duas linhas de código</td><td>rajada na virada da janela</td></tr>
+<tr><td>janela deslizante</td><td>marca de tempo de cada requisição</td><td>preciso, sem rajada</td><td>guarda mais memória por cliente</td></tr>
+<tr><td>token bucket</td><td>ficha que recompõe a uma taxa</td><td>permite rajada curta e taxa estável</td><td>duas variáveis para ajustar</td></tr>
+<tr><td>vazamento (leaky bucket)</td><td>fila que escoa a taxa fixa</td><td>saída sempre constante</td><td>segura requisição em vez de recusar</td></tr>
+</tbody>
+</table>
+</div>
+<p>Para começar, janela fixa com <code>Map</code> resolve. Quando aparecer reclamação de rajada, troque por
+deslizante. E, se o assunto virar disponibilidade séria, deixe o nginx (ou o provedor) contar antes de a
+requisição chegar no Node.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os cabeçalhos do <code>429</code></caption>
+<thead>
+<tr><th>Cabeçalho</th><th>Valor</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>retry-after</code></td><td><code>60</code> ou uma data HTTP</td><td>quando tentar de novo</td></tr>
+<tr><td><code>x-ratelimit-limit</code></td><td><code>3</code></td><td>teto da janela</td></tr>
+<tr><td><code>x-ratelimit-remaining</code></td><td><code>0</code></td><td>quantas ainda cabem agora</td></tr>
+<tr><td><code>x-ratelimit-reset</code></td><td>segundos ou epoch</td><td>quando o contador zera</td></tr>
+<tr><td><code>content-type</code></td><td><code>application/json</code></td><td>o corpo do erro ser legível por programa</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: todo mundo bloqueado de uma vez</strong>
+<p>O contador usa o socket, atrás do nginx. O primeiro cliente a passar do limite ocupa o balde que é de
+todos:</p>
+<pre class="term">sem confiar: 127.0.0.1 | confiando: 198.51.100.7
+sem confiar: 127.0.0.1 | confiando: 198.51.100.8
+# o 429 é para 127.0.0.1 — e 127.0.0.1 é o proxy</pre>
+<p>Todas as requisições caem na mesma chave, e a loja inteira recebe <code>429</code>. O conserto é usar
+<code>x-forwarded-for</code> — mas só depois de garantir que a porta do Node não está exposta e que o proxy
+é a única origem possível.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o atacante inventa um IP por requisição</strong>
+<p>Confiando no cabeçalho sem checar a origem, quem ataca escolhe a própria chave:</p>
+<pre class="term">confiando: 198.51.100.7
+confiando: 198.51.100.8
+confiando: 198.51.100.9
+# cada requisição é "um cliente novo"</pre>
+<p>O limite existe, o código está certo e não barra ninguém. O conserto é a decisão explícita de confiança —
+e, para login, contar também por usuário tentado, que o atacante não escolhe.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>503</code> em vez de <code>429</code></strong>
+<p>O <code>limit_req</code> do nginx está ligado sem <code>limit_req_status</code>. O cliente recebe
+“serviço indisponível”, o monitoramento dispara alarme e o suporte procura um servidor caído que está
+perfeito:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/login | head -1
+HTTP/1.1 503 Service Temporarily Unavailable
+ana@192.0.2.10:~$ sudo tail -n 1 /var/log/nginx/error.log
+2024/11/30 10:24:10 [error] 912#912: *58 limiting requests, excess: 1.000 by zone "loja", client: 203.0.113.9, server: loja.test, request: "POST /login HTTP/1.1", host: "loja.test"</pre>
+<p>O <code>limiting requests</code> no log do nginx entrega o jogo. O conserto é uma linha:
+<code>limit_req_status 429;</code>. E vale revisar o monitoramento: <code>429</code> é rotina,
+<code>503</code> de limite é alarme falso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a memória cresce até o processo morrer</strong>
+<p>Cada virada de janela cria uma chave nova, e ninguém apaga a antiga. Um dia de tráfego, e o processo é
+morto pelo sistema:</p>
+<pre class="term">entradas antes da limpeza: 3
+entradas depois da limpeza: 0
+chaves restantes: (nenhuma)
+# sem essa varredura, o número de entradas só sobe</pre>
+<p>A varredura por <code>expira</code> da seção 4 é o mínimo. Junto com ela, um teto duro de chaves: ao
+passar do teto, limpar tudo é melhor do que ficar sem memória.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o limite dobrou sozinho</strong>
+<p>O serviço foi para dois processos e o teto efetivo virou o dobro. O log mostra o mesmo cliente sendo
+contado uma vez em cada processo:</p>
+<pre class="term">loja-0 | ip 203.0.113.9 usados 1 de 3
+loja-1 | ip 203.0.113.9 usados 1 de 3</pre>
+<p>Não há bug: há dois <code>Map</code>. Com mais de um processo, o contador precisa sair da memória local
+(Redis) ou ir para o proxy. Enquanto for um processo só, o <code>Map</code> continua sendo a resposta certa.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Peças do contador</caption>
+<thead>
+<tr><th>Peça</th><th>Papel</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Map</code></td><td>guarda o contador por chave</td><td>nada é contado</td></tr>
+<tr><td>chave = IP + janela</td><td>separa clientes e viradas</td><td>todo mundo no mesmo balde</td></tr>
+<tr><td><code>maximo</code></td><td>o teto combinado</td><td>não existe limite</td></tr>
+<tr><td><code>expira</code></td><td>permite limpar</td><td>memória crescendo sem parar</td></tr>
+<tr><td><code>429</code> + <code>retry-after</code></td><td>explica a recusa</td><td>cliente tentando em laço</td></tr>
+<tr><td><code>x-ratelimit-*</code></td><td>deixa o cliente se planejar</td><td>rajada desnecessária</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde contar, em ordem de preferência</caption>
+<thead>
+<tr><th>Lugar</th><th>Conta</th><th>Bom</th><th>Ruim</th></tr>
+</thead>
+<tbody>
+<tr><td>nginx <code>limit_req</code></td><td>IP, antes do Node</td><td>protege o processo e a banda</td><td>pouco flexível para regra por usuário</td></tr>
+<tr><td><code>Map</code> no Node</td><td>o que o código quiser</td><td>regra sob medida, sem dependência</td><td>não vale com dois processos</td></tr>
+<tr><td>Redis</td><td>todos os processos juntos</td><td>preciso e compartilhado</td><td>mais uma peça para cair</td></tr>
+<tr><td>provedor / CDN</td><td>antes da sua máquina</td><td>segura ataque volumétrico</td><td>pouco controle fino</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>todos os clientes com <code>429</code></td><td>contando pelo socket, atrás do proxy</td><td>usar <code>x-forwarded-for</code> com confiança explícita</td></tr>
+<tr><td>ninguém é barrado</td><td>contando pelo cabeçalho forjável</td><td>restringir a porta ao proxy</td></tr>
+<tr><td><code>503</code> em vez de <code>429</code></td><td><code>limit_req</code> sem <code>limit_req_status</code></td><td>declarar <code>limit_req_status 429;</code></td></tr>
+<tr><td>memória subindo</td><td>chaves antigas no <code>Map</code></td><td>varredura por <code>expira</code> e teto de chaves</td></tr>
+<tr><td>limite dobrado</td><td>dois processos contando separado</td><td>Redis ou <code>limit_req</code></td></tr>
+<tr><td>rajada passando no fim da janela</td><td>janela fixa</td><td>janela deslizante ou <code>burst</code> menor</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o status de “muitas requisições”:
+<code>res.writeHead(<input data-answer="429">, { 'retry-after': '60' });</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que diz quando tentar de novo:
+<code>'<input data-answer="retry-after">': '60'</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que a janela fixa deixa passar o dobro de requisições na virada?</p>
+<label><input type="radio" name="q1"> Porque o <code>Map</code> perde o contador quando vira</label>
+<label><input type="radio" name="q1"> Porque a janela zera de uma vez: quem chega no fim e no começo cai em dois baldes cheios</label>
+<label><input type="radio" name="q1"> Porque o relógio do servidor muda de fuso</label>
+<label><input type="radio" name="q1"> Porque o <code>429</code> só vale por 1 segundo</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Atrás do nginx, o contador por <code>req.socket.remoteAddress</code> bloqueia todos. Qual é a causa?</p>
+<label><input type="radio" name="q2"> O nginx não repassa o IP do cliente no socket</label>
+<label><input type="radio" name="q2"> O Node não tem permissão para ler o socket</label>
+<label><input type="radio" name="q2"> Todos os clientes aparecem com o IP do proxy, então compartilham a mesma chave</label>
+<label><input type="radio" name="q2"> O <code>Map</code> só aceita um IP por vez</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que acontece com o limite quando o serviço roda em dois processos Node?</p>
+<label><input type="radio" name="q3"> Cada processo conta sozinho e o limite efetivo dobra</label>
+<label><input type="radio" name="q3"> O Node sincroniza os <code>Map</code> automaticamente</label>
+<label><input type="radio" name="q3"> O limite cai pela metade</label>
+<label><input type="radio" name="q3"> Nada: o <code>Map</code> é compartilhado entre processos</label>
+</div>
+
+<h2>Missão final: o <code>429</code> que nunca chega</h2>
+<p>O servidor da caixa conta as requisições mas responde <code>200</code> sempre. Sua tarefa: quando
+<code>usados</code> passar de 3, responder <code>429</code> com <code>retry-after: 60</code> — a quarta
+requisição tem de sair com status <code>429</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:4ª: 429">
+<p class="try-task"><strong>Missão:</strong> acrescente a condição de recusa antes da resposta boa. A saída
+tem de terminar com <code>4ª: 429</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const limite = new Map();
+
+const servidor = http.createServer((req, res) =&gt; {
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+  const usados = (limite.get(ip) || 0) + 1;
+  limite.set(ip, usados);
+
+  res.writeHead(200, {
+    'x-ratelimit-limit': '3',
+    'x-ratelimit-remaining': String(Math.max(0, 3 - usados))
+  });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 4; i++) {
+    const r = await fetch('http://loja.test:3000/', {
+      headers: { 'x-forwarded-for': '203.0.113.9' }
+    });
+    console.log(i + 'ª:', r.status);
+    await r.text();
+  }
+  servidor.close();
+});
+</pre>
+<pre class="out">
+1ª: 200
+2ª: 200
+3ª: 200
+4ª: 200
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const limite = new Map();
+
+const servidor = http.createServer((req, res) =&gt; {
+  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+  const usados = (limite.get(ip) || 0) + 1;
+  limite.set(ip, usados);
+
+  if (usados &gt; 3) {
+    res.writeHead(429, {
+      'content-type': 'application/json; charset=utf-8',
+      'retry-after': '60',
+      'x-ratelimit-limit': '3',
+      'x-ratelimit-remaining': '0'
+    });
+    res.end('{"erro":"muitas requisicoes"}');
+    return;
+  }
+
+  res.writeHead(200, {
+    'x-ratelimit-limit': '3',
+    'x-ratelimit-remaining': String(3 - usados)
+  });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 4; i++) {
+    const r = await fetch('http://loja.test:3000/', {
+      headers: { 'x-forwarded-for': '203.0.113.9' }
+    });
+    console.log(i + 'ª:', r.status);
+    await r.text();
+  }
+  servidor.close();
+});
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:61s  fixa: ok | deslizante: 429">
+<p class="try-task"><strong>Missão:</strong> a janela deslizante da caixa não confere o tamanho antes de
+aceitar — ela deixa passar as seis requisições. Faça ela recusar quando já houver
+<code>maximo</code> marcas dentro da janela: a saída tem de mostrar
+<code>61s  fixa: ok | deslizante: 429</code>.</p>
+<pre class="net">
+let agora = 0;
+const fixo = new Map();
+const deslizante = new Map();
+
+function janelaFixa(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const inicio = Math.floor(agora / janelaMs) * janelaMs;
+  const chave = ip + ':' + inicio;
+  const usados = (fixo.get(chave) || 0) + 1;
+  fixo.set(chave, usados);
+  return usados &lt;= maximo;
+}
+
+function janelaDeslizante(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const marcas = (deslizante.get(ip) || []).filter((t) =&gt; agora - t &lt; janelaMs);
+  marcas.push(agora);
+  deslizante.set(ip, marcas);
+  return true;
+}
+
+for (const quando of [59000, 59000, 59000, 61000, 61000, 61000]) {
+  agora = quando;
+  const f = janelaFixa('ip', 3, 60) ? 'ok' : '429';
+  const d = janelaDeslizante('ip', 3, 60) ? 'ok' : '429';
+  console.log(quando / 1000 + 's  fixa:', f, '| deslizante:', d);
+}
+</pre>
+<pre class="out">
+59s  fixa: ok | deslizante: ok
+59s  fixa: ok | deslizante: ok
+59s  fixa: ok | deslizante: ok
+61s  fixa: ok | deslizante: ok
+61s  fixa: ok | deslizante: ok
+61s  fixa: ok | deslizante: ok
+</pre>
+<pre class="solucao">
+let agora = 0;
+const fixo = new Map();
+const deslizante = new Map();
+
+function janelaFixa(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const inicio = Math.floor(agora / janelaMs) * janelaMs;
+  const chave = ip + ':' + inicio;
+  const usados = (fixo.get(chave) || 0) + 1;
+  fixo.set(chave, usados);
+  return usados &lt;= maximo;
+}
+
+function janelaDeslizante(ip, maximo, janela) {
+  const janelaMs = janela * 1000;
+  const marcas = (deslizante.get(ip) || []).filter((t) =&gt; agora - t &lt; janelaMs);
+  if (marcas.length &gt;= maximo) {
+    deslizante.set(ip, marcas);
+    return false;
+  }
+  marcas.push(agora);
+  deslizante.set(ip, marcas);
+  return true;
+}
+
+for (const quando of [59000, 59000, 59000, 61000, 61000, 61000]) {
+  agora = quando;
+  const f = janelaFixa('ip', 3, 60) ? 'ok' : '429';
+  const d = janelaDeslizante('ip', 3, 60) ? 'ok' : '429';
+  console.log(quando / 1000 + 's  fixa:', f, '| deslizante:', d);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Rate limit é câmara de ar: impede que um cliente use o servidor inteiro, e não substitui autenticação.</li>
+  <li>O contador cabe num <code>Map</code>: chave = IP + janela, valor = quantas requisições já houve.</li>
+  <li>Recusou, responda <code>429</code> com <code>retry-after</code> e os <code>x-ratelimit-*</code> — inclusive nas respostas boas.</li>
+  <li>Janela fixa zera de uma vez e deixa passar rajada na virada; a deslizante olha a hora de cada requisição.</li>
+  <li>Chave antiga no <code>Map</code> é vazamento de memória: guarde <code>expira</code> e varra de tempos em tempos.</li>
+  <li>O IP do contador vem do <code>x-forwarded-for</code> só quando a conexão veio de um proxy confiável.</li>
+  <li>Com dois processos, cada um conta sozinho: o limite dobra, e o conserto é Redis ou o proxy contando.</li>
+  <li>No nginx, <code>limit_req</code> responde <code>503</code> por padrão — <code>limit_req_status 429;</code> corrige.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

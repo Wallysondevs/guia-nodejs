@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spread e rest | Guia Node.js</title>
+<meta name="description" content="Spread e rest no Node.js: copiar array e objeto sem apelido, juntar listas, espalhar argumentos, rest no parâmetro e na desestruturação — com a saída real e a cópia rasa.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Spread e <span class="hl">rest</span>: os três pontinhos</h1>
+<p class="intro">A Ana queria uma lista de vitrine igual à da prateleira, mais um brinde no fim. Escreveu
+<code>const vitrine = prateleira;</code>, deu <code>vitrine.push('Brinde')</code> e a prateleira ganhou o
+brinde também — o programa estava mexendo no <strong>mesmo</strong> array, com dois nomes. Depois ela quis
+separar o preço do resto do produto e escreveu <code>const [preco] = produto</code>, que deu
+<code>is not iterable</code>. Os dois problemas têm a mesma solução de três caracteres:
+<code>...</code>. Nesta aula você vai ver os dois papéis que ele tem — <strong>espalhar</strong> (spread) e
+<strong>ajuntar o resto</strong> (rest) — e por que a cópia que ele faz é rasa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>const b = a</code> não copia array nem objeto, e quando a cópia é o que você quer.</li>
+  <li>Spread em array: copiar, juntar e espalhar argumentos na chamada.</li>
+  <li>Spread em objeto: copiar, sobrescrever campo e montar padrão com <code>{ ...padrao, ...pedido }</code>.</li>
+  <li>Rest no parâmetro: <code>function total(...precos)</code>.</li>
+  <li>Rest na desestruturação: <code>[primeiro, ...outros]</code> e <code>{ nome, ...resto }</code>.</li>
+  <li>Os erros reais: <code>is not iterable</code>, <code>Rest parameter must be last</code> e o <code>NaN</code> do <code>Math.max(array)</code>.</li>
+  <li>Cópia rasa × profunda: quando <code>structuredClone</code> é necessário.</li>
+</ul>
+</div>
+
+<h2>A ideia: a fotocópia e a caixa de sobras</h2>
+<p>Quando a Ana escreve <code>const b = a</code>, ela não fez uma fotocópia da lista: colou um segundo
+<strong>apelido</strong> na mesma folha. Quem riscar pelo apelido <code>b</code> risca também em
+<code>a</code>, porque é a mesma folha. O <code>...</code> é a fotocopiadora: ele abre a lista, lê item por
+item e monta uma folha nova com os mesmos valores. Duas folhas iguais, independentes daí em diante.</p>
+<p>O mesmo sinal tem o papel contrário dentro de uma função. Em <code>function total(...precos)</code>, os
+três pontinhos não espalham nada: eles <strong>ajuntam</strong> todos os argumentos que chegaram num array
+chamado <code>precos</code>. É como a caixa de sobras no fim da feira: tudo o que não coube nos lugares
+marcados cai ali dentro, junto.</p>
+<p>Uma regra para não decorar duas: o <code>...</code> está sempre do lado de onde os itens saem ou entram.
+À direita do <code>=</code> (ou dentro de uma chamada), ele espalha o que já existe. À esquerda do
+<code>=</code> (ou na lista de parâmetros), ele ajunta o que chegou.</p>
+
+<h2>1. O problema: dois nomes, um mesmo array</h2>
+<p>O primeiro programa da Ana parece inofensivo: guardar a prateleira numa variável nova e acrescentar um
+item. A saída mostra que a prateleira mudou também.</p>
+<pre class="term">const prateleira = ['Caneca', 'Camiseta'];
+const vitrine = prateleira;
+
+vitrine.push('Chaveiro');
+console.log(prateleira);
+
+$ node apelido.js
+[ 'Caneca', 'Camiseta', 'Chaveiro' ]</pre>
+<p>Não é bug do <code>push</code>: <code>prateleira</code> e <code>vitrine</code> são duas variáveis apontando
+para o mesmo array, que existe num lugar só. Isso vale para array e para objeto; para número, texto e
+booleano, a atribuição copia o valor e não há esse efeito. É a primeira coisa que separa "tipo de valor" de
+"tipo de referência" em JavaScript.</p>
+<p>Se o objetivo é ter duas listas independentes, é preciso copiar de verdade. E aí entra o spread.</p>
+
+<h2>2. Copiar com <code>[...lista]</code></h2>
+<pre class="term">const prateleira = ['Caneca', 'Camiseta'];
+const vitrine = [...prateleira, 'Chaveiro'];
+
+console.log(prateleira);
+console.log(vitrine);
+
+$ node copia.js
+[ 'Caneca', 'Camiseta' ]
+[ 'Caneca', 'Camiseta', 'Chaveiro' ]</pre>
+<p>Agora são dois arrays. O <code>[...prateleira]</code> abriu o original, copiou cada item para um array
+novo e o <code>'Chaveiro'</code> entrou só no novo. Repare que a ordem dos elementos é a ordem em que eles
+aparecem entre colchetes: dá para colocar coisa antes, no meio e depois.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>[...]</code></dt>
+  <dd>Os colchetes de sempre, criando um array novo. Sem os pontinhos, <code>[prateleira]</code> seria um
+  array de um item só — o item sendo o array inteiro.</dd>
+  <dt data-n="2"><code>...prateleira</code></dt>
+  <dd>O spread: percorre o array (ou qualquer coisa iterável) e entrega cada item solto. É por isso que ele
+  funciona com array, string, <code>Map</code> e <code>Set</code>, e falha com objeto comum.</dd>
+  <dt data-n="3"><code>, 'Chaveiro'</code></dt>
+  <dd>Itens comuns depois do spread. Podem vir antes, no meio ou depois — e o array final não passa a
+  compartilhar nada com o original.</dd>
+</dl>
+<p>Como toda cópia de uma camada só, o spread copia os <strong>itens</strong>, não o que está dentro deles.
+Se os itens forem objetos, os dois arrays apontam para os mesmos objetos — o assunto da seção 7.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:caneca: 29.9;;texto:promo: 24.9">
+<p class="try-task"><strong>Missão:</strong> o desconto da promoção está mudando o preço da caneca original,
+porque <code>promo</code> é só outro nome do mesmo objeto. Faça uma cópia com spread e troque só o preço da
+promoção, para sair <code>caneca: 29.9</code> e <code>promo: 24.9</code>.</p>
+<pre class="net">
+const caneca = { nome: 'Caneca', preco: 29.9 };
+const promo = caneca;
+promo.preco = 24.9;
+
+console.log('caneca: ' + caneca.preco);
+console.log('promo: ' + promo.preco);
+</pre>
+<pre class="out">
+caneca: 24.9
+promo: 24.9
+</pre>
+<pre class="solucao">
+const caneca = { nome: 'Caneca', preco: 29.9 };
+const promo = { ...caneca, preco: 24.9 };
+
+console.log('caneca: ' + caneca.preco);
+console.log('promo: ' + promo.preco);
+</pre>
+</div>
+
+<h2>3. Juntar listas e espalhar argumentos</h2>
+<p>Com dois spreads na mesma linha, juntar arrays fica fácil e o resultado é sempre um array novo:</p>
+<pre class="term">const secos = ['Caneca', 'Chaveiro'];
+const roupas = ['Camiseta', 'Moletom'];
+const tudo = [...secos, ...roupas];
+
+console.log(tudo.join(', '));
+console.log(tudo.length);
+
+$ node juntar.js
+Caneca, Chaveiro, Camiseta, Moletom
+4</pre>
+<p>O outro uso é na <strong>chamada</strong> de função: o spread abre o array e entrega os itens como se
+fossem argumentos separados por vírgula. É o que resolve o caso clássico do maior número de uma lista.</p>
+<pre class="term">const notas = [7, 9, 8];
+
+console.log('maior nota: ' + Math.max(notas));
+console.log('maior nota: ' + Math.max(...notas));
+console.log(Math.max());
+
+$ node max.js
+maior nota: NaN
+maior nota: 9
+-Infinity</pre>
+<p>A primeira linha explica por que o spread existe: <code>Math.max</code> espera números separados por
+vírgula, e recebeu um array — a comparação com um array dá <code>NaN</code>, sem erro nenhum. A terceira
+linha é a pegadinha da função sem argumento: o maior de nada é <code>-Infinity</code>, não zero. Se a lista
+pode chegar vazia, trate antes.</p>
+
+<h2>4. Spread em objeto: copiar e sobrescrever</h2>
+<p>Com objeto a forma é chave, e o efeito é o mesmo: um objeto novo com as mesmas propriedades. A diferença
+é que dá para sobrescrever campo no meio da cópia — o que veio depois ganha.</p>
+<pre class="term">const caneca = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+const promo = { ...caneca, preco: 24.9 };
+
+console.log(promo);
+console.log(caneca.preco);
+
+$ node promo.js
+{ nome: 'Caneca', preco: 24.9, estoque: 12 }
+29.9</pre>
+<p>O <code>preco: 24.9</code> depois do spread venceu, e o <code>caneca.preco</code> continuou intacto. Essa
+é a forma de "mudar um campo sem mudar o objeto" — o padrão do React, e cada vez mais comum em Node.</p>
+<p>Com dois spreads, dá para montar um objeto completo a partir de um padrão mais os dados do pedido:</p>
+<pre class="term">const padrao = { cor: 'branca', ativo: true, estoque: 0 };
+const pedido = { nome: 'Caneca', cor: 'azul' };
+const completo = { ...padrao, ...pedido };
+
+console.log(completo);
+
+$ node padrao.js
+{ cor: 'azul', ativo: true, estoque: 0, nome: 'Caneca' }</pre>
+<p>Duas coisas para reparar. A primeira: <code>cor</code> ficou <code>'azul'</code> porque o pedido veio por
+último — a ordem é a regra. A segunda: <code>nome</code> aparece no <em>fim</em> do objeto, e não no começo;
+a posição da chave é a da primeira vez que ela apareceu. Nenhum dos dois objetos originais foi alterado.</p>
+
+<h2>5. Rest no parâmetro: <code>function total(...precos)</code></h2>
+<p>Agora o outro papel dos pontinhos. Quando eles aparecem na lista de parâmetros, eles <strong>juntam</strong>
+todos os argumentos que sobrarem num array:</p>
+<pre class="term">function total(...precos) {
+  return precos.reduce((soma, preco) =&gt; soma + preco, 0);
+}
+
+console.log(total(29.9, 59.9));
+console.log(total(9.9));
+console.log(total());
+
+$ node total.js
+89.8
+9.9
+0</pre>
+<p>A função aceita qualquer quantidade de argumentos, inclusive nenhum — e o <code>0</code> no fim do
+<code>reduce</code> é o que garante o zero em vez de erro quando o array vem vazio. Se houver parâmetros
+antes do rest, eles continuam valendo posicionalmente: <code>function etiqueta(nome, ...precos)</code> põe o
+primeiro argumento em <code>nome</code> e todo o resto em <code>precos</code>.</p>
+<p>O rest também muda o <code>.length</code> da função: <code>function comRest(a, ...resto)</code> tem
+<code>comRest.length === 1</code>, porque o rest não conta como parâmetro fixo. É um detalhe, mas explica por
+que bibliotecas às vezes "adivinham" quantos argumentos uma função espera.</p>
+
+<h2>6. Rest na desestruturação: pegar o que sobrou</h2>
+<p>O mesmo sinal funciona à esquerda de uma desestruturação, e aí ele guarda o resto em vez de espalhar:</p>
+<pre class="term">const [primeiro, ...outros] = ['Caneca', 'Camiseta', 'Chaveiro'];
+console.log(primeiro, outros.length);
+
+const { nome, ...resto } = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+console.log(nome, resto);
+
+$ node resto.js
+Caneca 2
+Caneca { preco: 29.9, estoque: 12 }</pre>
+<p>Em array, o rest pega todas as posições a partir da dele. Em objeto, pega todas as chaves que
+<strong>não</strong> foram nomeadas — e <code>resto</code> é um objeto novo, sem o <code>nome</code>. É uma
+forma limpa de separar o que interessa do que vai ser repassado adiante.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:99.7">
+<p class="try-task"><strong>Missão:</strong> a função <code>total</code> só soma os dois primeiros preços e
+ignora o terceiro. Use rest no parâmetro para somar <strong>todos</strong> os argumentos e imprimir
+<code>99.7</code>.</p>
+<pre class="net">
+function total(a, b) {
+  return a + b;
+}
+
+console.log(total(29.9, 59.9, 9.9));
+</pre>
+<pre class="out">
+89.8
+</pre>
+<pre class="solucao">
+function total(...precos) {
+  return precos.reduce((soma, preco) =&gt; soma + preco, 0);
+}
+
+console.log(total(29.9, 59.9, 9.9));
+</pre>
+</div>
+
+<h2>7. A cópia é rasa (e o que fazer quando não pode ser)</h2>
+<p>O spread copia um nível. Se um valor dentro do objeto for outro objeto, o que é copiado é a
+<strong>referência</strong> — e os dois lados continuam apontando para o mesmo interior.</p>
+<pre class="term">const caneca = { nome: 'Caneca', medidas: { altura: 9.5 } };
+const copia = { ...caneca };
+
+copia.medidas.altura = 10;
+console.log(caneca.medidas.altura);
+
+$ node rasa.js
+10</pre>
+<p>Mudar <code>copia.medidas.altura</code> mudou <code>caneca.medidas.altura</code>, porque
+<code>medidas</code> é o mesmo objeto nos dois. O spread protegeu o primeiro nível (mudar
+<code>copia.nome</code> não afetaria <code>caneca.nome</code>), mas não o segundo. Para copiar de verdade até
+o fim, o Node 20 tem <code>structuredClone</code>:</p>
+<pre class="term">const caneca = { nome: 'Caneca', medidas: { altura: 9.5 } };
+const funda = structuredClone(caneca);
+
+funda.medidas.altura = 10;
+console.log(caneca.medidas.altura, funda.medidas.altura);
+
+$ node profunda.js
+9.5 10</pre>
+<p>Outro caminho muito visto em código antigo é <code>JSON.parse(JSON.stringify(obj))</code>, que também
+copia fundo — mas perde <code>Date</code> (vira texto), <code>undefined</code> e função, como a <a href="json.html">aula de JSON</a>
+mostra. Para dado que veio de um arquivo <code>.json</code>, tanto faz; para objeto com
+<code>Date</code>, prefira <code>structuredClone</code>.</p>
+
+<h2>Formas diferentes de copiar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar para copiar</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Copia fundo?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>atribuição</td><td><code>const b = a</code></td><td>não copia nada</td><td>você quer mesmo o mesmo objeto</td></tr>
+<tr><td>spread em array</td><td><code>[...lista]</code></td><td>não</td><td>array de número, texto ou de objetos que não serão alterados</td></tr>
+<tr><td><code>slice</code></td><td><code>lista.slice()</code></td><td>não</td><td>código antigo, mesma coisa que <code>[...]</code></td></tr>
+<tr><td>spread em objeto</td><td><code>{ ...obj }</code></td><td>não</td><td>trocar um campo sem alterar o original</td></tr>
+<tr><td><code>Object.assign</code></td><td><code>Object.assign({}, obj)</code></td><td>não</td><td>juntar vários objetos (o spread faz melhor)</td></tr>
+<tr><td><code>structuredClone</code></td><td><code>structuredClone(obj)</code></td><td>sim</td><td>objeto aninhado que vai ser alterado</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha entre spread e <code>structuredClone</code> não é estilo: é saber se alguém vai
+<strong>escrever</strong> dentro do que foi copiado. Se só vai ler, a cópia rasa basta e é mais barata.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>TypeError: caneca is not iterable</code></strong>
+<p>Spread em array só funciona com o que pode ser percorrido. Objeto comum não é:</p>
+<pre class="term">const caneca = { nome: 'Caneca', preco: 29.9 };
+const lista = [...caneca];
+console.log(lista);
+
+$ node objeto.js
+TypeError: caneca is not iterable
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><em>Iterable</em> é array, string, <code>Map</code>, <code>Set</code> — coisas com posições. Para objeto
+usam-se chaves: <code>{ ...caneca }</code>. Note que <code>{ ...undefined }</code> <em>não</em> dá erro: vira
+<code>{}</code>. Já <code>[...undefined]</code> dá <code>TypeError: undefined is not iterable</code>. O
+tratamento das duas formas é diferente.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Spread syntax requires ...iterable[Symbol.iterator] to be a function</code></strong>
+<p>A Ana tentou abrir um objeto direto na chamada, esperando que os valores virassem argumentos:</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+function etiqueta(nome, preco) {
+  return nome + ' R$ ' + preco;
+}
+console.log(etiqueta(...produto));
+
+$ node chamada.js
+TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Na chamada, o spread exige iterável — e objeto não é. O conserto é <code>etiqueta(produto.nome,
+produto.preco)</code> ou desestruturar antes, em variáveis. A mensagem é comprida porque cita o símbolo
+interno que o JavaScript procura para saber se algo é iterável.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>SyntaxError: Rest parameter must be last formal parameter</code></strong>
+<p>O rest precisa ser o último da lista de parâmetros. A Ana tentou deixar o desconto depois dele:</p>
+<pre class="term">function total(...itens, desconto) {
+  return itens.length;
+}
+console.log(total(1, 2));
+
+$ node ultimo.js
+SyntaxError: Rest parameter must be last formal parameter
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é literal: parâmetro rest tem de ser o último. Se o desconto é opcional, ele vem
+<strong>antes</strong>: <code>function total(desconto = 0, ...itens)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>NaN</code> no lugar do maior número</strong>
+<p>Sem spread, <code>Math.max([7, 9, 8])</code> compara um array com os números e devolve
+<code>NaN</code>. Não há erro, há um resultado inválido seguindo o programa. Se aparecer <code>NaN</code> em
+conta que envolve <code>Math.max</code>, <code>Math.min</code> ou <code>Math.sumPrecise</code>, a primeira
+suspeita é array passado sem <code>...</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a cópia rasa que vaza alteração</strong>
+<p>O sintoma é o pior tipo: uma alteração feita num lugar aparece em outro, longe do código que a fez. Se o
+campo alterado é objeto ou array dentro do copiado, a cópia foi rasa. O conserto é
+<code>structuredClone</code> na hora de copiar, ou copiar também o nível de dentro:
+<code>{ ...caneca, medidas: { ...caneca.medidas } }</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Spread × rest</caption>
+<thead>
+<tr><th></th><th>Spread</th><th>Rest</th></tr>
+</thead>
+<tbody>
+<tr><td>Onde fica</td><td>à direita, dentro de array/objeto/chamada</td><td>à esquerda, no parâmetro ou na desestruturação</td></tr>
+<tr><td>O que faz</td><td>abre e entrega item por item</td><td>ajunta o que sobrou num array ou objeto</td></tr>
+<tr><td>Exemplo</td><td><code>[...lista]</code>, <code>{ ...obj }</code>, <code>f(...args)</code></td><td><code>function f(...args)</code>, <code>[a, ...resto]</code></td></tr>
+<tr><td>Precisa ser último?</td><td>não</td><td>sim</td></tr>
+<tr><td>Aceita objeto?</td><td>só dentro de <code>{ }</code></td><td>sim, em <code>{ a, ...resto }</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>… is not iterable</code></td><td>spread de objeto dentro de array ou de chamada</td><td>usar <code>{ ...obj }</code> ou desestruturar</td></tr>
+<tr><td><code>Rest parameter must be last</code></td><td>parâmetro depois do <code>...</code></td><td>passar o resto para o fim</td></tr>
+<tr><td><code>NaN</code> em <code>Math.max</code></td><td>array passado sem spread</td><td><code>Math.max(...lista)</code></td></tr>
+<tr><td>o original mudou junto</td><td>atribuição, não cópia</td><td><code>[...lista]</code> ou <code>{ ...obj }</code></td></tr>
+<tr><td>alteração aparece longe</td><td>cópia rasa com objeto dentro</td><td><code>structuredClone</code></td></tr>
+<tr><td><code>-Infinity</code> no maior valor</td><td><code>Math.max()</code> sem argumento</td><td>tratar lista vazia antes</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>const b = a;</code> faz quando <code>a</code> é um array?</p>
+<label><input type="radio" name="q1"> Cria um array novo com os mesmos itens</label>
+<label><input type="radio" name="q1"> Cria outro nome para o mesmo array</label>
+<label><input type="radio" name="q1"> Copia só os três primeiros itens</label>
+<label><input type="radio" name="q1"> Dá erro, porque array não pode ser atribuído</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Em <code>function total(...precos) {}</code>, o que é <code>precos</code>?</p>
+<label><input type="radio" name="q2"> O primeiro argumento recebido</label>
+<label><input type="radio" name="q2"> O número de argumentos</label>
+<label><input type="radio" name="q2"> Um array com todos os argumentos recebidos</label>
+<label><input type="radio" name="q2"> <code>undefined</code> se a função for chamada sem argumentos</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. <code>const copia = { ...caneca }</code> protege o quê?</p>
+<label><input type="radio" name="q3"> Só o primeiro nível: objeto dentro de objeto continua compartilhado</label>
+<label><input type="radio" name="q3"> Todos os níveis, até o fim</label>
+<label><input type="radio" name="q3"> Nada, porque é a mesma coisa que <code>const copia = caneca</code></label>
+<label><input type="radio" name="q3"> Só as funções dentro do objeto</label>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Junte as duas listas num array novo:
+<code>const tudo = [<input data-answer="...secos, ...roupas|...secos,...roupas">];</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Aceite qualquer quantidade de números e ajunte no array <code>precos</code>:
+<code>function total(<input data-answer="...precos">) { }</code></div>
+</div>
+
+<h2>Missão final: a lista da vitrine não pode sujar a prateleira</h2>
+<p>A Ana precisa de uma vitrine com um brinde no fim, e a prateleira tem de continuar com os três produtos
+dela. O programa abaixo está montando a vitrine em cima da prateleira.</p>
+<div class="trynode" data-modo="js" data-goal="texto:prateleira (3): Caneca, Camiseta, Chaveiro;;texto:vitrine (4): Caneca, Camiseta, Chaveiro, Brinde">
+<p class="try-task"><strong>Missão:</strong> faça a vitrine ser um array <strong>novo</strong> — a prateleira
+tem de continuar com <strong>3</strong> produtos (<code>Caneca, Camiseta, Chaveiro</code>) e a vitrine com os
+mesmos três mais o <code>Brinde</code> no fim.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const prateleira = produtos.map((p) =&gt; p.nome);
+const vitrine = prateleira;
+vitrine.push('Brinde');
+
+console.log('prateleira (' + prateleira.length + '): ' + prateleira.join(', '));
+console.log('vitrine (' + vitrine.length + '): ' + vitrine.join(', '));
+</pre>
+<pre class="out">
+prateleira (4): Caneca, Camiseta, Chaveiro, Brinde
+vitrine (4): Caneca, Camiseta, Chaveiro, Brinde
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const prateleira = produtos.map((p) =&gt; p.nome);
+const vitrine = [...prateleira, 'Brinde'];
+
+console.log('prateleira (' + prateleira.length + '): ' + prateleira.join(', '));
+console.log('vitrine (' + vitrine.length + '): ' + vitrine.join(', '));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>const b = a</code> não copia array nem objeto: cria um segundo nome para o mesmo valor.</li>
+  <li><code>[...lista]</code> devolve um array novo e independente; <code>{ ...obj }</code> faz o mesmo com objeto.</li>
+  <li>O spread também serve para juntar listas e para abrir um array na chamada: <code>Math.max(...notas)</code>.</li>
+  <li>Em objeto, a última chave escrita vence — é assim que se troca um campo sem alterar o original.</li>
+  <li>Na esquerda (parâmetro ou desestruturação) o <code>...</code> ajunta o resto num array ou objeto novo, e precisa ser o último.</li>
+  <li>Spread copia um nível: objeto dentro de objeto continua compartilhado, e <code>structuredClone</code> é o conserto.</li>
+  <li>Spread de objeto em array ou em chamada dá <code>is not iterable</code>; <code>Math.max(array)</code> dá <code>NaN</code> sem avisar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

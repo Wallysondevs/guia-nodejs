@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testes | Guia Node.js</title>
+<meta name="description" content="Testes no Node.js: um teste é um assert num arquivo, um runner de dez linhas com try/catch, node --test, o resumo ℹ pass e o node:test — com a saída real do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Testes: um programa que <span class="hl">confere</span> o programa</h1>
+<p class="intro">Na semana passada a Ana mudou duas linhas do cálculo de desconto para “deixar o código mais
+limpo”. O programa continuou rodando, a loja continuou vendendo, e três dias depois um cliente comprou
+com cupom de 150% e recebeu <strong>menos cinquenta reais</strong> de volta. Ninguém tinha testado a
+mudança, porque testar “na mão” significa abrir o programa, digitar cada caso e conferir o número na
+tela — e ninguém faz isso depois de cada alteração. Um teste é isso que faltou: um pedaço de programa que
+executa o seu programa com um caso conhecido e grita quando a resposta muda. Nesta aula você vai escrever
+os primeiros, rodá-los com o motor do Node e entender o resumo que ele imprime.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que “testar na mão” não protege nada.</li>
+  <li>Que um teste é <em>um <code>assert</code> dentro de um arquivo</em> — nada além disso.</li>
+  <li>Um runner de dez linhas com <code>try/catch</code>, que conta os que passaram.</li>
+  <li><code>node --test</code>: onde ele procura os testes e o que o resumo <code>ℹ</code> quer dizer.</li>
+  <li>Como testar o caminho de erro com <code>assert.throws</code>.</li>
+  <li>O que o <code>node:test</code> acrescenta — e o que a caixa desta aula não tem.</li>
+  <li>Onde guardar os testes e como rodá-los sempre com <code>npm test</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: a rede embaixo do trapezista</h2>
+<p>O trapezista não treina a queda: ele treina o número e confia na rede. A rede não impede o erro, ela
+impede que o erro chegue ao chão — e, para isso, precisa estar montada <em>antes</em> do espetáculo, no
+lugar certo, todas as noites.</p>
+<p>Um teste é a rede do programa. Ele não impede que alguém escreva um desconto errado; ele impede que o
+desconto errado chegue ao cliente, porque roda em dois segundos e avisa na hora em que a linha muda. A
+palavra importante é <strong>antes</strong>: teste escrito depois do defeito é relatório, não é rede.</p>
+<p>A boa notícia é que a rede é barata. Um teste não precisa de framework, de arquivo de configuração nem
+de uma pasta especial: precisa de uma função, de um valor esperado e de um <code>assert</code> que
+compare os dois — e o Node já traz o <code>assert</code> embutido. O resto desta aula é montar essa
+comparação num arquivo, fazer um laço rodar vários testes e ler o resultado.</p>
+
+<h2>1. O problema: o desconto que voltou negativo</h2>
+<p>Este é o cálculo que foi para a loja. A Ana conferiu na tela um caso — 100 com 10% dá 90 — e aprovou:</p>
+<pre class="term">function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+
+console.log(aplicarDesconto(100, 10));
+console.log(aplicarDesconto(100, 150));
+console.log(aplicarDesconto(100, -20));
+
+$ node desconto.js
+90
+-50
+120</pre>
+<p>A primeira linha está certa; as outras duas mostram o estrago. Um cupom de 150% devolve
+<code>-50</code> — preço negativo, que na nota vira crédito para o cliente. E uma porcentagem negativa,
+que devia ser recusada, vira <code>120</code>: um aumento de 20% disfarçado de desconto. As duas coisas
+acontecem em silêncio, porque a função faz exatamente o que foi escrita para fazer.</p>
+<p>Nenhum desses casos aparece quando alguém “testa na tela”: ninguém digita 150 num campo de desconto
+para ver o que acontece. É por isso que o teste precisa ficar <em>no código</em>: o caso 150 é chato de
+digitar à mão e trivial de escrever num arquivo.</p>
+
+<h2>2. Um teste é um <code>assert</code> dentro de um arquivo</h2>
+<p>Este é o teste do desconto, inteiro — e ele confere exatamente o caso que a Ana já tinha olhado na tela.
+Nenhuma magia: ele pede a função, chama com um valor conhecido e compara com o esperado.</p>
+<pre class="term">// desconto.test.js
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+assert.strictEqual(aplicarDesconto(100, 10), 90);
+
+$ node --test
+✔ desconto.test.js (1.2ms)
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.0000</pre>
+<p>Repare no que <em>não</em> existe: nenhum <code>if</code>, nenhum <code>console.log</code> de
+“passou”, nenhum contador. O teste é o próprio programa — se ele chega ao fim sem lançar erro, passou; se
+um <code>assert</code> lança, falhou. O <code>node --test</code> roda o arquivo e traduz isso numa linha
+com <code>✔</code> e num resumo.</p>
+<p>Passou — e é aí que mora o perigo. O teste verde diz “o caso de 10% continua certo”, e nada sobre o
+cupom de 150% que devolve <code>-50</code>. Um teste que só repete o que você já conferiu a olho nu é uma
+rede esticada num canto do picadeiro: dá a sensação de proteção sem cobrir o número. A próxima seção
+acrescenta o caso que falta — e ele vai falhar, como tem de falhar.</p>
+<p>O nome do arquivo não é enfeite: é por ele que o motor acha os testes. O <code>node --test</code>
+varre a pasta atual (e as pastas <code>test/</code> e <code>tests/</code>) procurando arquivos que
+terminem em <code>.test.js</code>. Um arquivo chamado <code>desconto_teste.js</code> é um programa
+perfeito que <strong>nunca roda</strong> — o motor não olha para ele.</p>
+
+<h2>3. O runner de dez linhas</h2>
+<p>O <code>node --test</code> trata cada <em>arquivo</em> como um teste só: um problema, um
+<code>✔</code>. Para separar os casos e ver o nome de cada um, basta um laço com <code>try/catch</code>.
+Estas dez linhas são um runner completo:</p>
+<pre class="term">const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    console.log(String(erro.message).split('\n').map((l) =&gt; '    ' + l).join('\n'));
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+
+teste('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+teste('nao deixa o preco negativo', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 150), 0);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+
+$ node runner.js
+ok  aplica 10% de desconto
+FALHOU  nao deixa o preco negativo
+    Expected values to be strictly equal:
+    
+    -50 !== 0
+1 passaram, 1 falharam</pre>
+<p>A saída já conta a história: o primeiro caso passou, o segundo não, e a mensagem do
+<code>assert</code> mostra os dois valores lado a lado — <code>-50 !== 0</code> — sem você precisar
+descobrir o que aconteceu. As duas linhas do meio vêm do próprio <code>assert</code>: o
+<code>erro.message</code> é multilinha, e o <code>split</code> só indenta cada linha para ela ficar
+debaixo do nome do teste.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>function teste(nome, fn)</code></dt>
+  <dd>O runner inteiro é uma função que recebe o <em>nome</em> do caso e a <em>função</em> que faz as
+  conferências. O nome é o que você lê na saída; a função é o teste.</dd>
+  <dt data-n="2"><code>try { fn(); … }</code></dt>
+  <dd>Chamar a função é rodar o teste. Se todos os <code>assert</code> passarem, a execução chega ao
+  <code>console.log('ok  ' + nome)</code>. É o caminho feliz.</dd>
+  <dt data-n="3"><code>catch (erro)</code></dt>
+  <dd>O <code>assert</code> que falha <em>lança</em>; o <code>catch</code> pega o erro, imprime
+  <code>FALHOU</code> e segue para o próximo teste. Sem esse <code>catch</code>, o primeiro erro
+  derrubaria a execução e os outros casos nem rodariam.</dd>
+  <dt data-n="4"><code>passaram++</code> e <code>falharam++</code></dt>
+  <dd>Dois contadores que viram a última linha. É o código de saída em forma de frase: no fim, o resumo
+  diz quantos casos cada lado tem.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:2 passaram, 0 falharam">
+<p class="try-task"><strong>Missão:</strong> o runner já está pronto; quem está errado é a função — ela
+devolve <code>-50</code> para 150% e o segundo teste falha. Conserte <code>aplicarDesconto</code> para o
+preço nunca ficar abaixo de zero e faça a última linha ser <code>2 passaram, 0 falharam</code>.</p>
+<pre class="net">
+const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+
+teste('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+teste('nao deixa o preco negativo', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 150), 0);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+</pre>
+<pre class="out">
+ok  aplica 10% de desconto
+FALHOU  nao deixa o preco negativo
+1 passaram, 1 falharam
+</pre>
+<pre class="solucao">
+const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  const desconto = (preco * porcentagem) / 100;
+  return Math.max(0, preco - desconto);
+}
+
+teste('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+teste('nao deixa o preco negativo', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 150), 0);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+</pre>
+</div>
+
+<h2>4. Testar o caminho de erro: <code>assert.throws</code></h2>
+<p>A metade do programa que quase ninguém testa é a que trata o caso ruim: a validação que recusa, o
+<code>throw</code> que protege. Um teste normal falharia ali, porque o erro sobe. Para esses casos existe
+o <code>assert.throws</code>, que passa quando a função lança o erro esperado:</p>
+<pre class="term">const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  if (porcentagem &lt; 0) throw new Error('porcentagem negativa');
+  return preco - (preco * porcentagem) / 100;
+}
+
+teste('recusa porcentagem negativa', () =&gt; {
+  assert.throws(() =&gt; aplicarDesconto(100, -20), /porcentagem negativa/);
+});
+
+teste('percentual valido derruba o teste', () =&gt; {
+  assert.throws(() =&gt; aplicarDesconto(100, 10), /porcentagem negativa/);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+
+$ node runner.js
+ok  recusa porcentagem negativa
+FALHOU  percentual valido derruba o teste
+1 passaram, 1 falharam</pre>
+<p>Os dois testes usam <code>assert.throws</code> e chegam a resultados opostos, o que é o ponto: o
+primeiro chama a função com um valor proibido e confirma que ela lança; o segundo chama com um valor
+válido e confirma que ela <em>não</em> lança — como ela devolve <code>90</code> em vez de estourar, o
+<code>assert.throws</code> reclama e o teste falha. Isso é o teste fazendo o trabalho dele: garantindo que
+a validação não fique frouxa demais.</p>
+<p>O segundo argumento do <code>assert.throws</code> aceita uma expressão regular e compara com a
+mensagem do erro. Sem ela, o teste passa com <em>qualquer</em> erro — inclusive um <code>TypeError</code>
+de digitação dentro da própria validação, que é justamente o defeito que o teste devia pegar. Escrever
+<code>/porcentagem negativa/</code> custa cinco segundos e fecha essa porta.</p>
+
+<h2>5. <code>node --test</code>: dois arquivos e o resumo</h2>
+<p>Na prática o projeto tem vários arquivos de teste: um para o desconto, outro para o frete, outro para o
+formato de data. O <code>node --test</code> roda todos e imprime um <code>✔</code> por arquivo. Este é o
+desconto separado em <code>desconto.js</code> (a função) e <code>desconto.test.js</code> (o teste):</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:ℹ pass 1">
+<p class="try-task"><strong>Missão:</strong> o teste confere o teto do desconto e o arquivo sai com
+<code>✖</code>, porque <code>aplicarDesconto</code> ainda devolve <code>-50</code>. Conserte a função em
+<code>desconto.js</code> — sem tocar no teste — e faça o resumo terminar com
+<code>ℹ pass 1</code>.</p>
+<pre class="net">
+cat &gt; desconto.js &lt;&lt; 'EOF'
+function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+module.exports = { aplicarDesconto };
+EOF
+cat &gt; desconto.test.js &lt;&lt; 'EOF'
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+assert.strictEqual(aplicarDesconto(100, 10), 90);
+assert.strictEqual(aplicarDesconto(100, 150), 0);
+EOF
+node --test
+</pre>
+<pre class="out">
+$ cat &gt; desconto.js &lt;&lt; 'EOF'
+$ cat &gt; desconto.test.js &lt;&lt; 'EOF'
+$ node --test
+✖ desconto.test.js (1.2ms)
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+-50 !== 0
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.0000
+</pre>
+<pre class="solucao">
+cat &gt; desconto.js &lt;&lt; 'EOF'
+function aplicarDesconto(preco, porcentagem) {
+  const desconto = (preco * porcentagem) / 100;
+  return Math.max(0, preco - desconto);
+}
+module.exports = { aplicarDesconto };
+EOF
+cat &gt; desconto.test.js &lt;&lt; 'EOF'
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+assert.strictEqual(aplicarDesconto(100, 10), 90);
+assert.strictEqual(aplicarDesconto(100, 150), 0);
+EOF
+node --test
+</pre>
+</div>
+<p>O mesmo <code>node --test</code> que roda um arquivo roda vinte, e o resumo é sempre a mesma tabela de
+contagens. Vale decorar o que cada linha significa, porque é por elas que você vai olhar no terminal do
+servidor:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O resumo do <code>node --test</code></caption>
+<thead>
+<tr><th>Linha</th><th>Significa</th><th>O que fazer quando está ruim</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ℹ tests 1</code></td><td>quantos arquivos de teste rodaram</td><td>se for 0, o nome ou a pasta estão errados</td></tr>
+<tr><td><code>ℹ pass 1</code></td><td>quantos terminaram sem erro</td><td>—</td></tr>
+<tr><td><code>ℹ fail 1</code></td><td>quantos terminaram com erro</td><td>ler a linha <code>✖</code> acima: ela traz a mensagem e o ponto</td></tr>
+<tr><td><code>ℹ duration_ms 41.0000</code></td><td>o tempo total, em milissegundos</td><td>se passar de alguns segundos, tem teste fazendo trabalho demais</td></tr>
+<tr><td><code>ℹ suites 0</code></td><td>quantos <code>describe</code> rodaram</td><td>—</td></tr>
+</tbody>
+</table>
+</div>
+<p>E o mais importante não está no texto: o <strong>código de saída</strong>. Zero quando todos passam, 1
+quando algum falha. É por isso que o <code>npm test</code> pode ser obrigatório antes de publicar — o
+servidor de integração não lê o resumo, ele lê o código de saída (a aula <a
+href="exit-codes.html">Códigos de saída</a> mostra como isso funciona por dentro).</p>
+
+<h2>6. <code>node:test</code>: o runner que vem dentro do Node</h2>
+<p>O runner de dez linhas funciona, mas cada projeto reescrevia o dele — e todos com os mesmos defeitos:
+um que não conta, outro que engole a mensagem, outro que para no primeiro erro. Desde o Node 18 o motor
+traz um pronto, o <code>node:test</code>, com o mesmo <code>assert</code> de antes e nomes por
+<code>test()</code>:</p>
+<pre class="term">// desconto.test.js
+const { test } = require('node:test');
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+test('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+test('nao deixa o preco negativo', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 150), 0);
+});
+
+$ node --test
+✔ aplica 10% de desconto (0.776162ms)
+✔ nao deixa o preco negativo (0.128535ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.686484
+    « as durações mudam a cada execução; o resto é estável</pre>
+<p><strong>Transcrição:</strong> este bloco saiu de um terminal com Node de verdade, não da caixa desta
+aula. A caixa é uma simulação enxuta e não carrega o módulo <code>node:test</code>; se você pedir, ela
+responde com a verdade:</p>
+<pre class="term">const { test } = require('node:test');
+
+console.log(typeof test);
+
+$ node app.js
+Error: Cannot find module 'node:test'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>É o mesmo erro de qualquer módulo que não existe — e é uma boa notícia, no fim: o runner do
+<code>node:test</code> é só uma conveniência. O que um teste tem de essencial é o <code>assert</code>, e
+esse está aqui dentro, funcionando. Por isso o resto desta aula usa o <code>assert</code> puro: tudo o que
+você escrever roda tanto na caixa quanto num Node completo.</p>
+<p>Num projeto de verdade, a diferença entre os dois runners aparece no relatório. O
+<code>node:test</code> conta cada <code>test()</code> separado — dois testes no arquivo viram
+<code>ℹ tests 2</code> e dois <code>✔</code>, com nome, em vez de um <code>✔</code> para o arquivo
+inteiro. É a mesma ideia do nosso <code>teste(nome, fn)</code>, com o relatório já pronto.</p>
+
+<h2>7. Onde os testes moram, e como rodá-los sempre</h2>
+<p>Duas perguntas de organização resolvem 90% dos projetos: onde guardar e como rodar sem lembrar do
+comando. As duas respostas são convenções que o <code>node --test</code> já conhece:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>node --test</code> procura, sem argumento</caption>
+<thead>
+<tr><th>Lugar</th><th>Nome do arquivo</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td>a pasta atual</td><td><code>desconto.test.js</code></td><td>projeto pequeno, um punhado de arquivos</td></tr>
+<tr><td><code>test/</code></td><td><code>desconto.test.js</code></td><td>o mais comum: código na raiz, testes na pasta</td></tr>
+<tr><td><code>tests/</code></td><td><code>desconto.test.js</code></td><td>mesma ideia, com o nome em inglês no plural</td></tr>
+<tr><td>qualquer pasta</td><td><code>desconto_teste.js</code></td><td>nenhum: esse arquivo nunca é encontrado</td></tr>
+</tbody>
+</table>
+</div>
+<p>O texto final é o <code>package.json</code>. Um campo <code>scripts</code> com
+<code>"test": "node --test"</code> faz o comando virar <code>npm test</code>, que é o que todo mundo
+digita — inclusive o servidor que roda os testes a cada envio. Com <code>npm test</code>, mudar o runner
+depois (para acrescentar cobertura, por exemplo) é editar uma linha do <code>package.json</code>, sem
+mexer na memória de ninguém.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o teste que passa com o valor errado</strong>
+<p>Alguém escreveu o teste com <code>assert.ok</code> — que só confere se o valor é “verdadeiro”.
+<code>-50</code> é verdadeiro, então o teste passa e o defeito continua lá:</p>
+<pre class="term">const assert = require('node:assert');
+
+function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+
+assert.ok(aplicarDesconto(100, 150));
+console.log('ok  nao deixa o preco negativo -&gt;', aplicarDesconto(100, 150));
+
+$ node teste-fraco.js
+ok  nao deixa o preco negativo -&gt; -50</pre>
+<p>O <code>ok</code> na tela e o <code>-50</code> ao lado, na mesma linha. <strong>Como consertar:</strong>
+comparar com o valor esperado — <code>assert.strictEqual(aplicarDesconto(100, 150), 0)</code>. Um teste
+que não falha com o programa quebrado não é um teste; é uma linha de <code>console.log</code> com nome
+bonito.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o arquivo de teste com o nome errado</strong>
+<p>O teste está escrito, correto e no lugar. Só o nome é <code>desconto_teste.js</code>, e o motor não
+olha para ele:</p>
+<pre class="term">// desconto_teste.js
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+assert.strictEqual(aplicarDesconto(100, 10), 90);
+
+$ node --test
+Could not find any test files matching pattern: **/*.test.{js,mjs,cjs}</pre>
+<p>A mensagem diz o padrão exato que ele procurou: qualquer arquivo terminado em
+<code>.test.js</code>, <code>.test.mjs</code> ou <code>.test.cjs</code>. <strong>Como consertar:</strong>
+renomear para <code>desconto.test.js</code>. A saída com código 1 nesse caso é proposital: “não achei
+teste nenhum” não é sucesso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o teste não acha o módulo</strong>
+<p>O arquivo de teste pede <code>'./desconto.js'</code>, mas o módulo não existe com esse nome — quem
+escreveu chamou o arquivo de <code>descontos.js</code>:</p>
+<pre class="term">// desconto.test.js
+const assert = require('node:assert');
+const { aplicarDesconto } = require('./desconto.js');
+
+assert.strictEqual(aplicarDesconto(100, 10), 90);
+
+$ node --test
+✖ desconto.test.js (1.2ms)
+Error: Cannot find module './desconto.js'
+Require stack:
+- /home/ana/loja/desconto.test.js
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+    « o resumo segue com cancelled, skipped, todo e duration_ms</pre>
+<p>Repare que foi só o <code>✖</code> e o começo da mensagem: o resumo corta a pilha para não encher a
+tela. <strong>Como consertar:</strong> rodar o arquivo direto — <code>node desconto.test.js</code> — para
+ver o erro inteiro, e acertar o caminho do <code>require</code> (a aula <a href="require.html">require</a>
+tem a regra dos nomes relativos).</p>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete o teste que confere o teto do desconto:
+<code>assert.<input data-answer="strictEqual">(aplicarDesconto(100, 150), 0);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete o resumo do runner:
+<code>console.log(passaram + ' passaram, ' + <input data-answer="falharam"> + ' falharam');</code></div>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que faz um teste ser reportado como <code>✖</code> pelo <code>node --test</code>?</p>
+<label><input type="radio" name="q1"> O arquivo terminar com um erro lançado — um <code>assert</code> que falhou, por exemplo</label>
+<label><input type="radio" name="q1"> O arquivo imprimir alguma coisa no terminal</label>
+<label><input type="radio" name="q1"> O teste demorar mais de um segundo</label>
+<label><input type="radio" name="q1"> O arquivo ter menos de dez linhas</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. Por que <code>assert.ok(valor)</code> é um teste fraco?</p>
+<label><input type="radio" name="q2"> Porque ele é mais lento que <code>strictEqual</code></label>
+<label><input type="radio" name="q2"> Porque ele só funciona com números</label>
+<label><input type="radio" name="q2"> Porque ele lança erro em todo valor diferente de zero</label>
+<label><input type="radio" name="q2"> Porque ele só confere se o valor é “verdadeiro” — <code>-50</code> passa</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">5. O que o código de saída do <code>node --test</code> diz ao <code>npm test</code>?</p>
+<label><input type="radio" name="q3"> Quantos testes existem no projeto</label>
+<label><input type="radio" name="q3"> Se todos passaram (0) ou se algum falhou (1)</label>
+<label><input type="radio" name="q3"> O tempo total da execução</label>
+<label><input type="radio" name="q3"> Qual arquivo rodou primeiro</label>
+</div>
+
+<h2>Missão final: o teste que pega o cupom de 150%</h2>
+<p>A loja ganhou um cupom novo e a Ana quer a rede montada antes de publicar. O teste abaixo confere só o
+caso de 10% e passa — mesmo com a função devolvendo <code>-50</code>. Acrescente o caso do teto e conserte
+a função até a linha final dizer <code>2 passaram, 0 falharam</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:2 passaram, 0 falharam">
+<p class="try-task"><strong>Missão:</strong> escreva um segundo <code>teste</code> que confira
+<code>aplicarDesconto(100, 150)</code> igual a <code>0</code> e ajuste a função para respeitar o piso de
+zero. A saída tem de terminar com <code>2 passaram, 0 falharam</code>.</p>
+<pre class="net">
+const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  return preco - (preco * porcentagem) / 100;
+}
+
+teste('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+</pre>
+<pre class="out">
+ok  aplica 10% de desconto
+1 passaram, 0 falharam
+</pre>
+<pre class="solucao">
+const assert = require('node:assert');
+let passaram = 0;
+let falharam = 0;
+
+function teste(nome, fn) {
+  try {
+    fn();
+    console.log('ok  ' + nome);
+    passaram++;
+  } catch (erro) {
+    console.log('FALHOU  ' + nome);
+    falharam++;
+  }
+}
+
+function aplicarDesconto(preco, porcentagem) {
+  const desconto = (preco * porcentagem) / 100;
+  return Math.max(0, preco - desconto);
+}
+
+teste('aplica 10% de desconto', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 10), 90);
+});
+
+teste('nao deixa o preco negativo', () =&gt; {
+  assert.strictEqual(aplicarDesconto(100, 150), 0);
+});
+
+console.log(passaram + ' passaram, ' + falharam + ' falharam');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Teste é rede: precisa estar montada antes do defeito chegar ao cliente, e rodar em segundos.</li>
+  <li>Um teste é um <code>assert</code> dentro de um arquivo: se o arquivo termina sem lançar, passou.</li>
+  <li>O runner de dez linhas é <code>teste(nome, fn)</code> com <code>try/catch</code> — e o <code>catch</code> é o que deixa os outros casos rodarem.</li>
+  <li><code>assert.throws(fn, /mensagem/)</code> testa o caminho de erro e garante que a validação não esteja frouxa.</li>
+  <li><code>node --test</code> procura <code>*.test.js</code> na pasta atual, em <code>test/</code> e em <code>tests/</code>; relata um <code>✔</code> por arquivo.</li>
+  <li>O resumo <code>ℹ tests / pass / fail</code> é o relatório; o código de saída (0 ou 1) é o que a automação lê.</li>
+  <li><code>node:test</code> é o runner embutido, com nome por teste — a caixa da aula não o tem, mas o <code>assert</code> é o mesmo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

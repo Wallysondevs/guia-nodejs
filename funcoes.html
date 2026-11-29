@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Funções | Guia Node.js</title>
+<meta name="description" content="Funções no Node.js: declarar e chamar, parâmetros e argumentos, return, valor padrão e função chamando função — com a saída real e o undefined que aparece sem return.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Funções</span>: a receita que se repete</h1>
+<p class="intro">A conta do desconto da Ana aparecia em quatro lugares do programa — no recibo, na etiqueta, no
+resumo do dia e no e-mail para o cliente — e cada lugar tinha a sua versão — duas delas com o <code>0.9</code> digitado à
+mão —, e uma ainda usava 15%, que ninguém sabia de onde vinha. Quando a política mudou, ela mudou três das
+quatro. Nesta aula a
+Ana escreve a conta <strong>uma vez</strong>, dá um nome a ela e chama esse nome em todo lugar — e aprende o que é
+<code>return</code>, por que a função sem ele devolve <code>undefined</code> e por que esquecer os parênteses não dá
+erro nenhum.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Declarar com <code>function nome(…) { … }</code> e chamar com <code>nome()</code> — e por que declarar não roda nada.</li>
+  <li>A diferença entre parâmetro (o nome na receita) e argumento (o valor que se passa na hora).</li>
+  <li>O que <code>return</code> faz: devolve o valor para quem chamou e encerra a função ali.</li>
+  <li>Por que a função sem <code>return</code> devolve <code>undefined</code>, e o <code>TypeError</code> que vem depois.</li>
+  <li>Valor padrão no parâmetro — <code>quantidade = 1</code> — e o <code>NaN</code> de quando falta argumento.</li>
+  <li>Uma função chamando outra, e a ordem dos argumentos que ninguém confere.</li>
+  <li>A diferença entre <code>console.log</code> dentro da função e <code>return</code>: um mostra, o outro entrega.</li>
+</ul>
+</div>
+
+<h2>A ideia: a receita no caderno da cozinha</h2>
+<p>A Ana guarda as receitas da loja num caderno: bolo de cenoura, pão de queijo, calda de chocolate. Cada receita
+tem um <strong>nome</strong>, uma lista de <strong>ingredientes</strong> e um <strong>modo de preparo</strong>. Duas
+coisas sobre o caderno mudam a vida de quem cozinha. A primeira: escrever a receita não faz bolo. Enquanto ninguém
+abrir o caderno e seguir o preparo, a cozinha fica vazia — e essa é a diferença entre <em>declarar</em> uma função e
+<em>chamar</em> a função. A segunda: a mesma receita serve para dez bolos, mudando só a quantidade de ingrediente; a
+receita não muda, o que entra nela muda.</p>
+<p>Numa função, o <strong>nome</strong> é o nome da receita, os <strong>parâmetros</strong> são os ingredientes
+(escritos na receita, entre parênteses) e os <strong>argumentos</strong> são o que você entrega na hora de fazer (os
+números daquela conta). O <strong>return</strong> é o prato pronto: é o que sai da cozinha para a mesa. Uma função
+que só <code>console.log</code> é uma receita que faz o bolo e come ele na cozinha — o cliente não recebe nada, e é
+por isso que o valor de retorno dela é <code>undefined</code>.</p>
+<p>Por que dar nome a uma conta? Pelo mesmo motivo que a Ana escreve as receitas: para que a regra exista num lugar
+só. No dia em que o desconto muda de 10% para 15%, ela muda a receita, e todos os pratos saem com a regra nova. Sem
+o caderno, cada cozinheiro guarda a sua versão de cabeça — e o quarto lugar continua com a regra de ontem.</p>
+
+<h2>1. O problema: a mesma conta em dois lugares</h2>
+<p>O recibo da Ana fazia a conta do desconto direto na linha, duas vezes:</p>
+<pre class="term">const caneca = 29.9;
+const camiseta = 59.9;
+
+console.log('Caneca com 10%: R$ ' + (caneca * 0.9).toFixed(2));
+console.log('Camiseta com 10%: R$ ' + (camiseta * 0.9).toFixed(2));
+
+$ node recibo.js
+Caneca com 10%: R$ 26.91
+Camiseta com 10%: R$ 53.91</pre>
+<p>Funciona — e continuaria funcionando se a regra nunca mudasse. Mas a regra é uma <em>decisão da loja</em>, não
+um detalhe do recibo: ela vale para a etiqueta, para o resumo do dia, para o e-mail. Escrita assim, ela existe em
+quatro cópias que ninguém lembra de atualizar junto. E repare no <code>0.9</code>: daqui a um mês, ninguém sabe se
+ele é "10% de desconto" ou "o preço com desconto". Nomear a conta resolve as duas coisas.</p>
+
+<h2>2. Declarar não é rodar; chamar é que é</h2>
+<p>A primeira surpresa de quem começa: escrever a função inteira não muda nada na tela. O programa roda, passa por
+ela e segue.</p>
+<pre class="term">function saudar() {
+  console.log('Bom dia!');
+}
+
+console.log('fim do arquivo');
+
+$ node sauda.js
+fim do arquivo</pre>
+<p>Saiu só <code>fim do arquivo</code>. A função <code>saudar</code> foi <em>declarada</em> — o Node guardou o
+corpo dela na memória, com o nome — e nunca foi <em>chamada</em>. Para executar o corpo, é preciso escrever o nome e
+os parênteses. Sem os parênteses, você está falando da receita; com eles, você está cozinhando:</p>
+<pre class="term">function saudar(nome) {
+  console.log('Bom dia, ' + nome + '!');
+}
+
+saudar('Ana');
+saudar('Bia');
+
+$ node sauda.js
+Bom dia, Ana!
+Bom dia, Bia!</pre>
+<p>Duas chamadas, duas linhas na tela — e o texto diferente em cada uma, porque o <em>argumento</em> mudou. A função
+é uma só, escrita uma vez. Essa é a economia que justifica tudo o resto.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>function saudar(nome)</code></dt>
+  <dd>A declaração. <code>function</code> diz que vem uma função; <code>saudar</code> é o nome (vai ser usado na
+  chamada, então não pode ter espaço nem hífen); <code>nome</code>, entre parênteses, é o <strong>parâmetro</strong>
+  — o ingrediente da receita, que só ganha valor quando alguém chama.</dd>
+  <dt data-n="2"><code>{ … }</code></dt>
+  <dd>O corpo: o que a função faz. Tudo que está entre as chaves roda na chamada, na ordem em que está escrito. As
+  variáveis declaradas aqui dentro existem só aqui — é o <em>escopo</em> da função.</dd>
+  <dt data-n="3"><code>saudar('Ana')</code></dt>
+  <dd>A chamada: nome mais parênteses, com o <strong>argumento</strong> dentro. O valor <code>'Ana'</code> entra no
+  parâmetro <code>nome</code> e o corpo roda com ele. Chamar sem parênteses não executa nada — o cenário 3 mostra o
+  que aparece na tela quando isso acontece.</dd>
+</dl>
+
+<h2>3. O que sai da função: <code>return</code></h2>
+<p>Para a conta do desconto, imprimir não serve: quem chama precisa do <em>número</em> para continuar a conta. Quem
+devolve o número é o <code>return</code>.</p>
+<pre class="term">function comDesconto(preco) {
+  return preco * 0.9;
+}
+
+console.log('Caneca com 10%: R$ ' + comDesconto(29.9).toFixed(2));
+console.log('Camiseta com 10%: R$ ' + comDesconto(59.9).toFixed(2));
+
+$ node recibo.js
+Caneca com 10%: R$ 26.91
+Camiseta com 10%: R$ 53.91</pre>
+<p>Agora a conta existe uma vez, dentro de <code>comDesconto</code>, e cada linha que precisa dela pede o valor e
+formata do seu jeito. O <code>return preco * 0.9</code> tem duas metades de significado: calcula o valor e
+<strong>entrega para quem chamou</strong>, encerrando a função ali. Quem chama recebe o número como se fosse
+qualquer outro — pode somar, comparar, passar para outra função, ou encadear <code>.toFixed(2)</code> direto, como
+na linha do recibo.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>comDesconto(29.9)</code></dt>
+  <dd>A chamada com argumento. O valor <code>29.9</code> entra no parâmetro <code>preco</code>; o corpo roda; o
+  <code>return</code> devolve <code>26.91</code> — e é esse número que o <code>.toFixed(2)</code> recebe.</dd>
+  <dt data-n="2"><code>return preco * 0.9</code></dt>
+  <dd>Devolve o resultado e <strong>sai da função na hora</strong>. Tudo o que estiver escrito depois do
+  <code>return</code>, na mesma execução, não roda. Uma função pode ter vários <code>return</code>, mas só um deles
+  é executado por chamada.</dd>
+  <dt data-n="3"><code>.toFixed(2)</code></dt>
+  <dd>Chamado no valor devolvido, não dentro da função. É formatação de quem mostra — a função devolve o número
+  cru, e cada tela formata como precisa. Essa separação é o que permite usar a mesma função no recibo e no
+  cálculo.</dd>
+</dl>
+
+<h2>4. Esqueceu o <code>return</code>: o valor é <code>undefined</code></h2>
+<p>O erro mais comum com funções não é de sintaxe: é a conta certa dentro da função, sem ninguém devolver o
+resultado.</p>
+<pre class="term">function comDesconto(preco) {
+  preco * 0.9;
+}
+
+const valor = comDesconto(100);
+console.log(valor);
+
+$ node desconto.js
+undefined</pre>
+<p>A conta foi feita — e jogada fora. O <code>90</code> existiu por um instante, dentro da função, e ninguém o
+recebeu, porque não houve <code>return</code>. Toda função do JavaScript devolve alguma coisa: sem
+<code>return</code>, devolve <code>undefined</code>. É por isso que o valor impresso foi
+<code>undefined</code>, e não <code>90</code>.</p>
+<p>O estrago cresce quando alguém chama um método no retorno: <code>comDesconto(100).toFixed(2)</code> termina em
+<code>TypeError: Cannot read properties of undefined (reading 'toFixed')</code> — o cenário 1 mostra a mensagem
+inteira. A regra prática: <strong>se a função calcula, ela devolve</strong>; se ela só mostra algo na tela, aí sim o
+<code>console.log</code> é o objetivo.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca: R$ 26.91">
+<p class="try-task"><strong>Missão:</strong> a função faz a conta e não devolve nada, e a etiqueta saiu com
+<code>undefined</code>. Conserte a função com <code>return</code> e formate o valor com
+<code>toFixed(2)</code> para sair <code>Caneca: R$ 26.91</code>.</p>
+<pre class="net">
+function comDesconto(preco) {
+  preco * 0.9;
+}
+
+console.log('Caneca: R$ ' + comDesconto(29.9));
+</pre>
+<pre class="out">
+Caneca: R$ undefined
+</pre>
+<pre class="solucao">
+function comDesconto(preco) {
+  return preco * 0.9;
+}
+
+console.log('Caneca: R$ ' + comDesconto(29.9).toFixed(2));
+</pre>
+</div>
+
+<h2>5. Valor padrão e o argumento que falta</h2>
+<p>Quando o cliente compra uma caneca, a quantidade é 1 — e é chato obrigar quem chama a repetir isso toda vez. O
+JavaScript permite escrever o valor padrão direto no parâmetro.</p>
+<pre class="term">function total(preco, quantidade = 1) {
+  return preco * quantidade;
+}
+
+console.log(total(29.9));
+console.log(total(29.9, 3));
+console.log(total(29.9, 0));
+
+$ node total.js
+29.9
+89.69999999999999
+0</pre>
+<p>Três chamadas, três respostas: sem o segundo argumento, <code>quantidade</code> vale <code>1</code> e o total é
+29,9; com <code>3</code>, a conta usa 3; e com <code>0</code>, usa zero — o valor padrão <strong>só vale quando o
+argumento não é passado</strong> (ou é <code>undefined</code>). Repare no segundo resultado,
+<code>89.69999999999999</code>: é a mesma conta de ponto flutuante de sempre, e o <code>.toFixed(2)</code> resolve na
+apresentação.</p>
+<p>Sem o valor padrão, o argumento que falta vira <code>undefined</code> e contamina a conta:</p>
+<pre class="term">function total(preco, quantidade) {
+  return preco * quantidade;
+}
+
+console.log(total(29.9));
+
+$ node total.js
+NaN</pre>
+<p><code>NaN</code> sem uma linha de erro: <code>29.9 * undefined</code> não é número. A ordem dos parâmetros é
+outra armadilha silenciosa — <code>total(3, 29.9)</code> devolve <code>89.69999999999999</code> também, mas pelo
+motivo errado. Quando a função tem dois números, vale escrever o nome no comentário ou usar um objeto como
+parâmetro; o guia volta ao assunto em <em>Desestruturação</em>.</p>
+
+<h2>6. Uma função chamando outra</h2>
+<p>A conta do carrinho precisa do desconto em cada item e da soma de todos. Duas responsabilidades, duas funções: uma
+resolve o item, a outra percorre a lista e usa a primeira.</p>
+<pre class="term">function comDesconto(preco, percentual) {
+  return preco * (1 - percentual / 100);
+}
+
+function totalDoCarrinho(precos) {
+  let total = 0;
+  for (const preco of precos) {
+    total = total + comDesconto(preco, 10);
+  }
+  return total;
+}
+
+console.log('Total: R$ ' + totalDoCarrinho([29.9, 59.9, 9.9]).toFixed(2));
+
+$ node carrinho.js
+Total: R$ 89.73</pre>
+<p>O <code>totalDoCarrinho</code> não sabe como o desconto é calculado: ele chama <code>comDesconto</code> e usa o
+que vier. Se a política mudar para 15%, muda-se uma linha — a do percentual — ou o valor dentro de
+<code>totalDoCarrinho</code>, e os dois continuam certos. Essa é a divisão que escala: funções pequenas, com um
+assunto cada, chamando umas às outras.</p>
+<p>E o <code>return</code> no fim de <code>totalDoCarrinho</code> é o que faz a diferença: sem ele, o
+<code>toFixed(2)</code> da última linha receberia <code>undefined</code>. Função que orquestra também precisa
+devolver.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 99.70">
+<p class="try-task"><strong>Missão:</strong> a função soma os preços e esquece de devolver o total. Faça o
+<code>console.log</code> da última linha imprimir <code>Total: R$ 99.70</code>.</p>
+<pre class="net">
+function totalDoCarrinho(precos) {
+  let total = 0;
+  for (const preco of precos) {
+    total = total + preco;
+  }
+}
+
+console.log('Total: R$ ' + totalDoCarrinho([29.9, 59.9, 9.9]));
+</pre>
+<pre class="out">
+Total: R$ undefined
+</pre>
+<pre class="solucao">
+function totalDoCarrinho(precos) {
+  let total = 0;
+  for (const preco of precos) {
+    total = total + preco;
+  }
+  return total;
+}
+
+console.log('Total: R$ ' + totalDoCarrinho([29.9, 59.9, 9.9]).toFixed(2));
+</pre>
+</div>
+
+<h2>7. O <code>return</code> encerra a função</h2>
+<p>Uma função pode ter mais de um caminho de saída, e o <code>return</code> é o que escolhe qual deles termina a
+execução. É assim que se escreve decisão dentro de função sem aninhar <code>if</code> dentro de <code>if</code>.</p>
+<pre class="term">function classificar(estoque) {
+  if (estoque === 0) {
+    return 'sem estoque';
+  }
+  return 'disponível';
+}
+
+console.log(classificar(0));
+console.log(classificar(12));
+
+$ node estoque.js
+sem estoque
+disponível</pre>
+<p>A primeira chamada entra no <code>if</code> e sai da função com <code>'sem estoque'</code>: a linha do
+<code>return 'disponível'</code> nem chega a rodar. A segunda não entra no <code>if</code>, cai no
+<code>return</code> do fim e devolve <code>'disponível'</code>. O efeito prático é que o corpo da função pode ser
+lido de cima para baixo, sem guardar condições na cabeça.</p>
+<p>Esse estilo tem nome — <em>retorno antecipado</em> — e resolve o caso clássico de validação: verificar o que está
+errado no começo e sair; o resto do corpo fica reto, no nível de indentação de sempre.</p>
+
+<h2>Formas diferentes de declarar uma função</h2>
+<p>O JavaScript tem três formas de escrever a mesma função. A diferença aparece no momento em que a função é criada
+e em como ela se comporta dentro de um objeto.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três declarações</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Pode ser chamada antes da linha?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>declaração</td><td><code>function somar(a, b) { return a + b; }</code></td><td>sim, o Node "sobe" o nome</td><td>o padrão do guia: função com nome, usada em qualquer lugar do arquivo</td></tr>
+<tr><td>expressão</td><td><code>const somar = function (a, b) { return a + b; };</code></td><td>não</td><td>quando a função é um valor guardado, passado como argumento</td></tr>
+<tr><td>arrow function</td><td><code>const somar = (a, b) =&gt; a + b;</code></td><td>não</td><td>função curta passada para outra função (aula <em>Arrow e this</em>)</td></tr>
+</tbody>
+</table>
+</div>
+<p>A primeira linha da tabela explica um comportamento que confunde: a declaração pode ser chamada antes de
+aparecer no arquivo, porque o Node lê o arquivo inteiro e registra os nomes antes de rodar. As outras duas não —
+elas só passam a existir na linha em que são atribuídas. O guia usa a declaração por padrão, e arrow quando a
+função é pequena e vai direto como argumento de outra (o <code>sort((a, b) =&gt; a - b)</code> de
+<a href="arrays.html">Arrays</a> é exatamente isso).</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O vocabulário, em uma tabela</caption>
+<thead>
+<tr><th>Termo</th><th>O que é</th><th>No exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>declaração</td><td>escrever a função, sem executar</td><td><code>function comDesconto(preco) { … }</code></td></tr>
+<tr><td>chamada</td><td>executar o corpo</td><td><code>comDesconto(29.9)</code></td></tr>
+<tr><td>parâmetro</td><td>o nome que a função usa por dentro</td><td><code>preco</code></td></tr>
+<tr><td>argumento</td><td>o valor entregue na chamada</td><td><code>29.9</code></td></tr>
+<tr><td>retorno</td><td>o valor que sai da função</td><td><code>26.91</code></td></tr>
+<tr><td>escopo</td><td>onde uma variável existe</td><td><code>total</code> só existe dentro de <code>totalDoCarrinho</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário 1: o método chamado no retorno de uma função sem <code>return</code></strong>
+<p>A função calcula e não devolve; a linha seguinte pede <code>toFixed</code> no retorno:</p>
+<pre class="term">function comDesconto(preco) {
+  preco * 0.9;
+}
+
+console.log(comDesconto(100).toFixed(2));
+
+$ node desconto.js
+TypeError: Cannot read properties of undefined (reading 'toFixed')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:29)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia de trás para frente: <code>reading 'toFixed'</code> é o método; <code>Cannot read properties of
+undefined</code> é o que estava antes do ponto. E o que estava antes era <code>comDesconto(100)</code>, que devolveu
+<code>undefined</code> por falta de <code>return</code>. Note que o erro não acusa a função: ele acusa a
+<em>chamada</em>, na linha de quem chamou. O defeito está dentro da função, não na linha que o Node apontou.</p>
+<p><strong>Como consertar:</strong> ponha <code>return</code> na conta. Quando o erro é esse e envolve uma função,
+a primeira coisa a conferir é se ela devolve alguma coisa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2: chamar o que não é função</strong>
+<p>O nome era de uma constante numérica, e o código tentou chamá-la:</p>
+<pre class="term">const desconto = 0.9;
+
+console.log(desconto(29.9));
+
+$ node desconto.js
+TypeError: desconto is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>desconto is not a function</code>: existe o nome <code>desconto</code>, mas ele vale
+<code>0.9</code> — número não se chama com parênteses. Diferente de <code>is not defined</code>, que é nome
+inexistente: aqui o nome existe e o valor é que não é uma função.</p>
+<p><strong>Como consertar:</strong> conferir o que está guardado no nome —
+<code>console.log(typeof desconto)</code> responde <code>'number'</code> quando falta a função e
+<code>'function'</code> quando ela está lá.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3: os parênteses que faltaram</strong>
+<p>Este é o erro que não dá erro. A linha tem o nome da função e nada acontece:</p>
+<pre class="term">function saudar() {
+  console.log('Bom dia!');
+}
+
+saudar;
+console.log(saudar);
+
+$ node sauda.js
+[Function: saudar]   « a linha 5 não chamou nada; a 6 imprimiu a própria função</pre>
+<p>A linha <code>saudar;</code> avaliou a função e descartou o resultado: nenhuma saída, nenhum aviso. A linha
+seguinte, <code>console.log(saudar)</code>, mostra o que o nome guarda — <code>[Function: saudar]</code>, que é como
+o Node imprime o valor de uma função. É a prova de que a função existe e está pronta; faltou só o par
+de parênteses para executá-la.</p>
+<p><strong>Como consertar:</strong> <code>saudar();</code>. E, quando a saída de um programa não aparece, desconfie
+disso antes de qualquer outra coisa: procure chamadas sem parênteses.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 4: os argumentos na ordem trocada</strong>
+<p>A função espera valor e percentual; a chamada passou percentual e valor:</p>
+<pre class="term">function comDesconto(valor, percentual) {
+  return valor * (1 - percentual / 100);
+}
+
+console.log(comDesconto(29.9, 10));
+console.log(comDesconto(10, 29.9));
+
+$ node desconto.js
+26.91
+7.010000000000001</pre>
+<p>A primeira linha está certa: 29,90 com 10% de desconto dá 26,91. A segunda rodou sem erro e devolveu
+<code>7.010000000000001</code> — 10 reais com 29,9% de desconto, que é uma conta válida e uma intenção errada. O
+Node não tem como saber que os números estavam trocados; ele faz o que foi pedido.</p>
+<p><strong>Como consertar:</strong> nomear bem os parâmetros (<code>valor</code>, <code>percentual</code>) e, quando
+a função tem dois números parecidos, passar um objeto: <code>comDesconto({ valor: 10, percentual: 29.9 })</code>
+deixa a ordem explícita.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 5: <code>console.log</code> no lugar de <code>return</code></strong>
+<p>A função mostra o valor na tela e o programa seguinte recebe <code>undefined</code>:</p>
+<pre class="term">function comDesconto(preco) {
+  console.log(preco * 0.9);
+}
+
+const valor = comDesconto(100);
+console.log('Valor: ' + valor);
+
+$ node desconto.js
+90   « o log de dentro da função
+Valor: undefined   « a função não devolveu nada</pre>
+<p>Duas linhas de saída contam a história inteira: <code>90</code> apareceu porque o <code>console.log</code>
+<em>dentro</em> da função imprimiu; <code>Valor: undefined</code> apareceu porque a função não devolveu nada. Mostrar
+e devolver são coisas diferentes, e só o <code>return</code> entrega o valor para quem chamou.</p>
+<p><strong>Como consertar:</strong> trocar o <code>console.log</code> por <code>return</code> dentro da função e
+deixar a impressão para quem chama — que é quem sabe o formato que a tela precisa.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada parte faz</caption>
+<thead>
+<tr><th>Escrevo</th><th>Acontece</th><th>Devolve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>function f() { … }</code></td><td>declara; não roda</td><td>nada (a função fica guardada)</td></tr>
+<tr><td><code>f()</code></td><td>chama o corpo</td><td>o que o <code>return</code> mandar, ou <code>undefined</code></td></tr>
+<tr><td><code>f</code></td><td>só avalia o nome</td><td>a própria função (<code>[Function: f]</code>)</td></tr>
+<tr><td><code>return x;</code></td><td>devolve <code>x</code> e encerra a execução</td><td><code>x</code></td></tr>
+<tr><td><code>return;</code></td><td>encerra a execução sem valor</td><td><code>undefined</code></td></tr>
+<tr><td><code>return a + b;</code></td><td>devolve a conta pronta</td><td>o resultado</td></tr>
+<tr><td><code>function f(a, b = 1)</code></td><td>valor padrão para <code>b</code></td><td>—</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> onde devia ter resultado</td><td>a função não tem <code>return</code>, ou o <code>return</code> está depois de um <code>if</code> que saiu antes</td><td>devolver o valor em todos os caminhos</td></tr>
+<tr><td><code>Cannot read properties of undefined (reading 'x')</code></td><td>método chamado no retorno de uma função que devolveu <code>undefined</code></td><td>pôr <code>return</code> na função</td></tr>
+<tr><td><code>X is not a function</code></td><td>o nome existe, mas guarda número, texto ou objeto</td><td><code>typeof X</code> para conferir</td></tr>
+<tr><td>nada aparece na tela</td><td>função declarada e nunca chamada, ou chamada sem parênteses</td><td>escrever <code>f()</code></td></tr>
+<tr><td><code>NaN</code> no resultado</td><td>faltou argumento, ou veio texto no lugar de número</td><td>valor padrão no parâmetro e <code>Number</code></td></tr>
+<tr><td>número plausível e errado</td><td>argumentos na ordem trocada</td><td>nomear parâmetros ou passar um objeto</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Missão final: a regra do frete</h2>
+<p>A loja dá frete grátis acima de R$ 100. A caixa abaixo tem a regra escrita, mas o primeiro caminho não devolve
+nada: as duas compras saem com frete cobrado. Sua tarefa: fazer <code>frete(129.9)</code> devolver
+<code>frete gratis</code> e <code>frete(49.9)</code> devolver <code>frete R$ 9.90</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:frete gratis;;texto:frete R$ 9.90">
+<p class="try-task"><strong>Missão:</strong> acrescente o <code>return</code> que falta dentro do <code>if</code>,
+sem mexer no resto da função.</p>
+<pre class="net">
+function frete(total) {
+  if (total &gt;= 100) {
+    'frete gratis';
+  }
+  return 'frete R$ 9.90';
+}
+
+console.log(frete(129.9));
+console.log(frete(49.9));
+</pre>
+<pre class="out">
+frete R$ 9.90
+frete R$ 9.90
+</pre>
+<pre class="solucao">
+function frete(total) {
+  if (total &gt;= 100) {
+    return 'frete gratis';
+  }
+  return 'frete R$ 9.90';
+}
+
+console.log(frete(129.9));
+console.log(frete(49.9));
+</pre>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para a função devolver a conta:
+<code>function comDesconto(preco) { <input data-answer="return"> preco * 0.9; }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Quantos argumentos a chamada abaixo precisa passar?
+<code>function total(preco, quantidade) { … }</code> — resposta: <input data-answer="2"></code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que acontece ao rodar <code>saudar;</code> (sem parênteses)?</p>
+<label><input type="radio" name="q3"> O corpo da função roda uma vez</label>
+<label><input type="radio" name="q3"> Dá <code>TypeError</code>, porque falta a chamada</label>
+<label><input type="radio" name="q3"> Nada: a função é avaliada e o resultado é descartado</label>
+<label><input type="radio" name="q3"> O Node chama a função com <code>undefined</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. O que uma função devolve quando não tem <code>return</code>?</p>
+<label><input type="radio" name="q4"> O último valor calculado dentro dela</label>
+<label><input type="radio" name="q4"> <code>undefined</code></label>
+<label><input type="radio" name="q4"> <code>null</code></label>
+<label><input type="radio" name="q4"> O texto que ela imprimiu com <code>console.log</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Para que serve <code>quantidade = 1</code> na declaração <code>function total(preco, quantidade = 1)</code>?</p>
+<label><input type="radio" name="q5"> Para <code>quantidade</code> valer 1 quando o argumento não for passado</label>
+<label><input type="radio" name="q5"> Para impedir que alguém passe outro valor em <code>quantidade</code></label>
+<label><input type="radio" name="q5"> Para somar 1 ao valor recebido</label>
+<label><input type="radio" name="q5"> Para declarar que a função devolve 1</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>function nome(parâmetros) { … }</code> declara; <code>nome(argumentos)</code> chama — e declarar não roda nada.</li>
+  <li>Parâmetro é o nome dentro da função; argumento é o valor entregue na chamada, e a ordem deles importa.</li>
+  <li><code>return</code> devolve o valor para quem chamou e encerra a função ali; o que vem depois não roda.</li>
+  <li>Função sem <code>return</code> devolve <code>undefined</code>, e o método chamado nesse retorno termina em <code>TypeError</code>.</li>
+  <li>Valor padrão no parâmetro cobre o argumento que falta; sem ele, a conta vira <code>NaN</code> em silêncio.</li>
+  <li>Uma função pode chamar outra: cada uma com um assunto, e a de cima devolve o resultado da soma.</li>
+  <li><code>console.log</code> mostra na tela e <code>return</code> entrega o valor — são coisas diferentes, e só o segundo serve para continuar a conta.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

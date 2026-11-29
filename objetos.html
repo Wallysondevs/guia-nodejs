@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Objetos | Guia Node.js</title>
+<meta name="description" content="Objetos no Node.js: chave e valor, acesso com ponto e colchete, chave que devolve undefined, alterar e apagar, Object.keys e objetos dentro de objetos — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Objetos</span>: a ficha do produto</h1>
+<p class="intro">O catálogo da Ana guardava o nome numa lista e o preço em outra, na mesma ordem — e funcionou
+enquanto ninguém acrescentou nada. No dia em que ela pôs o copo na lista de nomes e esqueceu a lista de preços, o
+programa passou a dizer que o copo custava <code>undefined</code>. O problema não era o <code>push</code>: era
+guardar um produto em pedaços separados. Nesta aula a Ana junta tudo numa <strong>ficha</strong> só — o objeto — e
+aprende a ler, alterar, acrescentar e percorrer os campos dela, com a saída real embaixo e os
+<code>TypeError</code> que aparecem quando a chave não existe.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Criar um objeto com <code>{ nome: 'Caneca', preco: 29.9 }</code> e ler os campos com ponto.</li>
+  <li>Por que a chave errada devolve <code>undefined</code> em vez de dar erro — e como descobrir as chaves certas com <code>Object.keys</code>.</li>
+  <li>A diferença entre <code>produto.preco = 31.9</code> (permitido num <code>const</code>) e <code>produto = {…}</code> (<code>TypeError</code>).</li>
+  <li>Acrescentar campos, apagar com <code>delete</code> e testar com <code>'preco' in produto</code>.</li>
+  <li>Percorrer com <code>Object.keys</code>, <code>Object.values</code> e <code>Object.entries</code>.</li>
+  <li>Objeto dentro de objeto: <code>produto.medidas.largura</code>, e onde o erro aparece quando o meio não existe.</li>
+  <li>Lista de objetos — o formato exato de <code>dados/produtos.json</code> — e como somar o carrinho.</li>
+</ul>
+</div>
+
+<h2>A ideia: a ficha de papelão na gaveta</h2>
+<p>Cada produto da Ana tem uma <strong>ficha de papelão</strong> na gaveta, com campos impressos e preenchidos à
+mão: <em>nome</em>, <em>preço</em>, <em>estoque</em>. Ninguém precisa lembrar a ordem dos campos, porque cada um
+tem o rótulo na frente; para saber o preço, procura-se o rótulo "preço", não "o segundo campo". Se a ficha não tem
+o campo "cor", a resposta não é um erro: é "não tem" — e é exatamente assim que o objeto se comporta.</p>
+<p>Array e objeto resolvem problemas diferentes, e a diferença é o que está no comando: array é uma
+<strong>sequência</strong> — "o primeiro, o segundo, o próximo" —, objeto é um <strong>conjunto de campos com
+nome</strong>. O catálogo da loja é uma sequência de fichas, então o catálogo é array; cada produto, por dentro, é
+um conjunto de campos, então cada produto é objeto. Um array de objetos é as duas coisas ao mesmo tempo, e é a
+forma de quase todo dado que o Node lê de um arquivo.</p>
+<p>A ficha tem ainda uma vantagem que decide projetos: ela é <strong>uma coisa só</strong>. Passar um produto para
+uma função é passar um valor, não três; acrescentar "cor" ao produto é acrescentar um campo, não uma quarta lista
+paralela que alguém vai esquecer de atualizar. Todo o resto desta aula é o preço dessa organização — as poucas
+regras que a ficha cobra em troca.</p>
+
+<h2>1. O problema: duas listas que precisam andar juntas</h2>
+<p>O catálogo da Ana eram duas listas na mesma ordem: nomes e preços. Quando entrou o copo, ele entrou só na
+primeira:</p>
+<pre class="term">const nomes = ['Caneca', 'Camiseta', 'Chaveiro'];
+const precos = [29.9, 59.9, 9.9];
+
+nomes.push('Copo');
+
+for (let i = 0; i &lt; nomes.length; i++) {
+  console.log(nomes[i] + ': R$ ' + precos[i]);
+}
+
+$ node catalogo.js
+Caneca: R$ 29.9
+Camiseta: R$ 59.9
+Chaveiro: R$ 9.9
+Copo: R$ undefined</pre>
+<p>A quarta linha é o defeito: <code>Copo: R$ undefined</code>. O laço percorreu <code>nomes</code>, que tem quatro
+itens, e pediu <code>precos[3]</code>, que não existe. Nada quebrou, nada avisou — o programa só passou a mentir. E
+o problema não é o <code>push</code> esquecido: é que <strong>nome e preço moram em lugares diferentes</strong> e
+precisam ser lembrados juntos. Enquanto isso valer, cada lista nova é uma chance nova de desalinhar.</p>
+
+<h2>2. A ficha: chave e valor</h2>
+<p>Um objeto se escreve com chaves, e cada campo é um par: o nome do campo (a <strong>chave</strong>) e o valor.
+Para ler, ponto e o nome da chave.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log(produto);
+console.log(produto.nome);
+console.log(produto.preco * produto.estoque);
+
+$ node produto.js
+{ nome: 'Caneca', preco: 29.9, estoque: 12 }
+Caneca
+358.79999999999995</pre>
+<p>A primeira linha mostra como o <code>console.log</code> desenha um objeto: chaves, nome do campo, dois-pontos e
+valor — sem aspas no nome do campo, e com aspas no texto. A segunda mostra a leitura de um campo; a terceira, uma
+conta com dois campos do mesmo objeto, sem nenhuma coordenação externa. Se o produto ganhar "cor", ganha dentro da
+ficha, e nenhuma outra lista precisa saber.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>{ … }</code></dt>
+  <dd>As chaves que abrem e fecham o objeto. Dentro, pares separados por vírgula. Objeto vazio é
+  <code>{}</code>; é o valor inicial certo para começar a preencher depois.</dd>
+  <dt data-n="2"><code>nome: 'Caneca'</code></dt>
+  <dd>Um par chave-valor. O nome da chave é o rótulo da ficha; o valor é o que está escrito nela, e pode ser
+  qualquer coisa: texto, número, boolean, array ou outro objeto.</dd>
+  <dt data-n="3"><code>produto.nome</code></dt>
+  <dd>O acesso. O ponto não é decoração: ele diz "pegue, dentro de <code>produto</code>, o campo chamado
+  <code>nome</code>". Sem o ponto, o programa estaria falando de uma variável chamada <code>nome</code>, e o Node
+  responderia <code>nome is not defined</code>.</dd>
+</dl>
+
+<h2>3. A chave que não existe: <code>undefined</code> e <code>Object.keys</code></h2>
+<p>Aqui está a diferença que mais engana quem vem de array. Pedir uma posição fora da lista devolve
+<code>undefined</code>; pedir uma <strong>chave</strong> que o objeto não tem também — e sem erro nenhum.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+
+console.log(produto.estoque);
+console.log(produto['estoque']);
+console.log(Object.keys(produto));
+console.log(Object.keys(produto).length);
+
+$ node produto.js
+undefined
+undefined
+[ 'nome', 'preco' ]
+2</pre>
+<p>Duas formas de pedir a mesma coisa — <code>produto.estoque</code> e <code>produto['estoque']</code> — e as duas
+devolveram <code>undefined</code>, porque o objeto foi criado só com nome e preço. A terceira linha é a ferramenta
+de investigação: <code>Object.keys</code> devolve a lista das chaves que <em>existem</em>, e aí o erro de digitação
+aparece na hora. A quarta mostra que essa lista também tem <code>length</code> — são dois campos.</p>
+<p>O hábito que economiza tempo: quando um campo aparece <code>undefined</code>, imprima
+<code>Object.keys(objeto)</code> antes de mexer em qualquer outra coisa. Na maioria das vezes o campo está escrito
+com um acento, uma letra a mais ou um <code>-</code> no lugar do <code>_</code>.</p>
+
+<h2>4. Alterar, acrescentar e apagar campos</h2>
+<p>A ficha é de papel, mas é de papel <em>editável</em>: dá para trocar o valor de um campo, acrescentar um campo
+novo e apagar um que não serve mais.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+produto.preco = 31.9;
+console.log(produto);
+
+delete produto.estoque;
+console.log(produto);
+
+$ node alterar.js
+{ nome: 'Caneca', preco: 31.9, estoque: 12 }
+{ nome: 'Caneca', preco: 31.9 }</pre>
+<p>Repare no <code>const</code>: ele impediu a variável de receber <em>outro objeto</em>, mas não impede que
+<strong>o conteúdo do objeto</strong> mude. É a diferença entre a etiqueta e a ficha — o <code>const</code> cola a
+etiqueta <code>produto</code> nessa ficha, e mudar o que está escrito na ficha é outra operação. Quem precisa da
+ficha congelada de verdade usa <code>Object.freeze(produto)</code>, e quem tentar escrever nela continua sem erro
+(nem a mudança nem o aviso aparecem — é uma das armadilhas do JavaScript).</p>
+<p><code>delete produto.estoque</code> remove o campo, e o objeto volta a ter duas chaves. Para perguntar antes de
+usar, <code>'estoque' in produto</code> devolve <code>false</code>; <code>produto.estoque !== undefined</code> faz
+quase o mesmo, mas erra quando o campo existe e vale <code>undefined</code>.</p>
+
+<h2>5. Percorrer os campos: <code>Object.keys</code>, <code>values</code> e <code>entries</code></h2>
+<p>Objeto não tem <code>for...of</code>: percorrer um objeto direto com <code>for...of</code> dá
+<code>TypeError: produto is not iterable</code> (o cenário 3 de <a href="arrays.html">Arrays</a> mostra o
+primo dele). O caminho é pedir as chaves, os valores ou os pares e percorrer <em>essa lista</em>.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+for (const chave of Object.keys(produto)) {
+  console.log(chave);
+}
+
+for (const par of Object.entries(produto)) {
+  console.log(par[0] + ': ' + par[1]);
+}
+
+$ node percorrer.js
+nome
+preco
+estoque
+nome: Caneca
+preco: 29.9
+estoque: 12</pre>
+<p><code>Object.keys(produto)</code> devolve <code>['nome', 'preco', 'estoque']</code>, e o <code>for...of</code>
+percorre um por um. <code>Object.entries(produto)</code> devolve uma lista de pares —
+<code>[['nome', 'Caneca'], …]</code> —, e cada <code>par</code> é um array de dois: <code>par[0]</code> é a chave,
+<code>par[1]</code> é o valor. É o formato que faz um objeto virar tabela, linha por linha.</p>
+<p>Há também <code>Object.values(produto)</code>, que devolve só os valores — útil quando o que importa é o valor,
+não o nome do campo. E a ordem das chaves é a ordem de criação, com uma exceção: chaves que parecem
+número inteiro vêm primeiro. Para a loja não muda nada, mas é bom saber que <em>a ordem não é uma promessa</em> do
+JavaScript.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca custa R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o produto tem o campo <code>preco</code>, e a Ana escreveu
+<code>preço</code> com cedilha. Conserte a chave e formate o valor para sair <code>Caneca custa R$ 29.90</code>.</p>
+<pre class="net">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log(produto.nome + ' custa R$ ' + produto.preço);
+</pre>
+<pre class="out">
+Caneca custa R$ undefined
+</pre>
+<pre class="solucao">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log(produto.nome + ' custa R$ ' + produto.preco.toFixed(2));
+</pre>
+</div>
+
+<h2>6. Ficha dentro de ficha</h2>
+<p>O fornecedor manda as medidas da caneca junto com o produto, e medidas são um conjunto de campos — ou seja, um
+objeto dentro do outro. O acesso continua sendo ponto, um atrás do outro.</p>
+<pre class="term">const produto = {
+  nome: 'Caneca',
+  preco: 29.9,
+  medidas: { largura: 8, altura: 10 }
+};
+
+console.log(produto.medidas.largura);
+console.log(produto.medidas.largura * produto.medidas.altura);
+
+produto.medidas.peso = 350;
+console.log(produto);
+
+$ node medidas.js
+8
+80
+{ nome: 'Caneca', preco: 29.9, medidas: { largura: 8, altura: 10, peso: 350 } }</pre>
+<p><code>produto.medidas</code> devolve o objeto interno; <code>produto.medidas.largura</code> entra nele e pega o
+campo. A conta do segundo resultado usa dois campos internos e dá 80 — a área da base, em centímetros quadrados.
+Depois, <code>produto.medidas.peso = 350</code> acrescentou um campo na ficha interna, e o <code>console.log</code>
+do objeto inteiro mostra a aninhagem com as chaves de dentro.</p>
+<p>Essa é a forma de quase todo dado real: um pedido tem itens, cada item tem produto, cada produto tem preço;
+um endereço tem rua e número; uma resposta de API tem <code>dados</code> e <code>erro</code>. Quando o caminho
+tem três pontos, vale ir por partes no <code>console.log</code> em vez de escrever a cadeia inteira de uma vez —
+o erro fica mais fácil de achar.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:preco: 31.9;;nao:estoque">
+<p class="try-task"><strong>Missão:</strong> o produto saiu de linha e o campo <code>estoque</code> não deve mais
+aparecer. Atualize o preço para 31.9, apague o <code>estoque</code> e imprima <code>preco: 31.9</code> — sem a
+palavra <code>estoque</code> em lugar nenhum da saída.</p>
+<pre class="net">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+produto.preco = 31.9;
+console.log(produto.preco);
+console.log(Object.keys(produto));
+</pre>
+<pre class="out">
+31.9
+[ 'nome', 'preco', 'estoque' ]
+</pre>
+<pre class="solucao">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+produto.preco = 31.9;
+delete produto.estoque;
+console.log('preco: ' + produto.preco);
+console.log(Object.keys(produto));
+</pre>
+</div>
+
+<h2>7. Lista de fichas: o catálogo de verdade</h2>
+<p>Agora as duas ideias juntas, que é como o dado aparece no mundo real: um array de objetos. Cada ficha é um
+produto completo, e a lista não depende de duas listas estarem alinhadas — cada item carrega tudo o que precisa.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+let total = 0;
+for (const p of produtos) {
+  total = total + p.preco;
+  console.log(`${p.nome}: R$ ${p.preco.toFixed(2)}`);
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+
+$ node carrinho.js
+Caneca: R$ 29.90
+Camiseta: R$ 59.90
+Chaveiro: R$ 9.90
+Total: R$ 99.70</pre>
+<p>O <code>for...of</code> entrega um objeto por vez, e cada um é lido pelo nome do campo, não pela posição. Se
+amanhã a Ana acrescentar um quarto produto com um campo novo, o laço continua certo. Essa estrutura —
+<code>[ { "id": 1, "nome": "Caneca", "preco": 29.9, "estoque": 12 }, … ]</code> — é exatamente a de
+<code>dados/produtos.json</code>, o arquivo que a loja lê em <a href="ler-arquivo.html">Ler um arquivo</a>.</p>
+
+<h2>Formas diferentes de ler um campo</h2>
+<p>Existem duas formas de chegar ao valor de um campo, e a escolha depende de o nome da chave ser fixo no código ou
+vir de fora.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ponto ou colchete</caption>
+<thead>
+<tr><th>Forma</th><th>Exemplo</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>ponto</td><td><code>produto.nome</code></td><td>o nome da chave é fixo e válido como identificador — o padrão</td></tr>
+<tr><td>colchete com texto</td><td><code>produto['nome']</code></td><td>o nome da chave tem acento, espaço ou hífen: <code>produto['preço']</code></td></tr>
+<tr><td>colchete com variável</td><td><code>produto[campo]</code></td><td>o nome da chave está numa variável, vindo de fora (formulário, laço)</td></tr>
+<tr><td>colchete com número</td><td><code>produto[0]</code></td><td>o objeto é um array disfarçado; quase nunca</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença prática: <code>produto.nome</code> é lido em tempo de escrita — se a chave não existir, devolve
+<code>undefined</code>; <code>produto[campo]</code> é lido em tempo de execução, e é o único jeito quando o nome da
+chave está numa variável. Confundir os dois produz um erro que não é erro: <code>produto[campo]</code> com
+<code>campo</code> valendo <code>undefined</code> pede a chave <code>'undefined'</code> e devolve
+<code>undefined</code>.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ferramentas de inspeção</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Exemplo com <code>{ nome: 'Caneca', preco: 29.9 }</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>Object.keys(o)</code></td><td>array de chaves</td><td><code>[ 'nome', 'preco' ]</code></td></tr>
+<tr><td><code>Object.values(o)</code></td><td>array de valores</td><td><code>[ 'Caneca', 29.9 ]</code></td></tr>
+<tr><td><code>Object.entries(o)</code></td><td>array de pares</td><td><code>[ [ 'nome', 'Caneca' ], [ 'preco', 29.9 ] ]</code></td></tr>
+<tr><td><code>'preco' in o</code></td><td>boolean</td><td><code>true</code></td></tr>
+<tr><td><code>typeof o</code></td><td>string</td><td><code>'object'</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário 1: o ponto depois de um campo que não existe</strong>
+<p>A Ana quis a largura do produto, mas a ficha da caneca não tem <code>medidas</code>:</p>
+<pre class="term">const produto = { nome: 'Caneca' };
+console.log(produto.medidas.largura);
+
+$ node medidas.js
+TypeError: Cannot read properties of undefined (reading 'largura')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:29)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A leitura é da direita para a esquerda: <code>reading 'largura'</code> é o campo que se tentou ler;
+<code>Cannot read properties of undefined</code> é o valor de <code>produto.medidas</code>, que é
+<code>undefined</code>. O erro não está em <code>largura</code>: está no meio do caminho, porque a ficha da caneca
+foi criada só com <code>nome</code>. O <code>app.js:4:29</code> aponta a coluna onde a cadeia foi lida.</p>
+<p><strong>Como consertar:</strong> confira o caminho por partes —
+<code>console.log(produto.medidas)</code> antes de entrar nele — e, quando o dado vem de fora, use
+<code>produto.medidas?.largura</code> (o encadeamento opcional devolve <code>undefined</code> em vez de
+explodir).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2: trocar a ficha inteira de lugar</strong>
+<p>O <code>const</code> não impede mudar campo, mas impede trocar o objeto:</p>
+<pre class="term">const produto = { nome: 'Caneca' };
+produto = { nome: 'Camiseta' };
+
+$ node troca.js
+TypeError: Assignment to constant variable.
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:9)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Assignment to constant variable</code>, a mesma mensagem de <a href="variaveis-e-tipos.html">Variáveis e
+tipos</a>, agora com um objeto. A linha tentou pôr <em>outro</em> objeto na variável <code>produto</code>, e a
+etiqueta é colada: o <code>const</code> proíbe a troca, não a edição do conteúdo.</p>
+<p><strong>Como consertar:</strong> para trocar o conteúdo, edite campo por campo
+(<code>produto.nome = 'Camiseta'</code>); para trocar o objeto, declare com <code>let</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3: <code>toFixed</code> num preço que veio texto</strong>
+<p>O preço chegou do formulário como texto e o código pediu o formato de número:</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: '29.90' };
+console.log(produto.preco.toFixed(2));
+
+$ node preco.js
+TypeError: produto.preco.toFixed is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:27)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>produto.preco.toFixed is not a function</code>: o campo existe, o valor é <code>'29.90'</code> — texto —,
+e texto não tem <code>toFixed</code>. Note que a mensagem traz o caminho completo
+(<code>produto.preco.toFixed</code>), o que localiza o problema sem você procurar.</p>
+<p><strong>Como consertar:</strong> converta antes: <code>Number(produto.preco).toFixed(2)</code>. E, se o dado vem
+de fora, é aqui que o <code>JSON.parse</code> ou a validação de entrada entram.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 4: o acento na chave</strong>
+<p>O campo é <code>preco</code>, sem cedilha; o código pediu <code>preço</code>:</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+
+console.log(produto.preço);
+console.log('Total: R$ ' + produto.preço * 3);
+
+$ node acento.js
+undefined
+Total: R$ NaN</pre>
+<p><code>undefined</code> e <code>NaN</code>, sem uma linha de erro. Para o JavaScript, <code>preço</code> e
+<code>preco</code> são chaves diferentes — e a que ele procurou não existe. É o mesmo tipo de defeito silencioso que
+<a href="variaveis-e-tipos.html">Variáveis e tipos</a> mostra no <code>undefined</code> usado numa conta: nada
+quebra, e o resultado sai errado.</p>
+<p><strong>Como consertar:</strong> <code>Object.keys(produto)</code> mostra a grafia certa na hora. Em código novo,
+prefira chaves sem acento: <code>preco</code>, <code>endereco</code>, <code>descricao</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 5: <code>[object Object]</code> na tela</strong>
+<p>A Ana juntou o produto numa frase com <code>+</code> e o recibo saiu assim:</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+
+console.log(String(produto));
+console.log('Produto: ' + produto);
+console.log(typeof produto);
+
+$ node texto.js
+[object Object]
+Produto: [object Object]
+object</pre>
+<p><code>[object Object]</code> é o que o objeto responde quando alguém pede que ele vire texto: o JavaScript não
+adivinha qual campo você queria, então usa o nome genérico do tipo. Não é erro, não é bug do Node — é a conversão
+padrão. Quando o programa roda no terminal e você imprime o objeto sozinho,
+<code>console.log(produto)</code>, o Node mostra a estrutura bonita; mas dentro de uma frase, com <code>+</code>,
+só sai <code>[object Object]</code>.</p>
+<p><strong>Como consertar:</strong> monte a frase com os campos — <code>`${produto.nome}: R$ ${produto.preco}`</code>
+— ou converta o objeto inteiro para JSON com <code>JSON.stringify(produto)</code>, que devolve o texto com as
+chaves e os valores.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que fazer com um objeto</caption>
+<thead>
+<tr><th>Quero</th><th>Código</th><th>Devolve</th></tr>
+</thead>
+<tbody>
+<tr><td>ler um campo</td><td><code>produto.nome</code></td><td>o valor, ou <code>undefined</code> se não existir</td></tr>
+<tr><td>ler com chave variável</td><td><code>produto[campo]</code></td><td>o valor da chave guardada em <code>campo</code></td></tr>
+<tr><td>alterar um campo</td><td><code>produto.preco = 31.9</code></td><td>nada; o objeto muda</td></tr>
+<tr><td>acrescentar</td><td><code>produto.cor = 'azul'</code></td><td>nada; o campo passa a existir</td></tr>
+<tr><td>apagar</td><td><code>delete produto.estoque</code></td><td><code>true</code></td></tr>
+<tr><td>saber as chaves</td><td><code>Object.keys(produto)</code></td><td>array com os nomes</td></tr>
+<tr><td>saber os valores</td><td><code>Object.values(produto)</code></td><td>array com os valores</td></tr>
+<tr><td>percorrer chave e valor</td><td><code>Object.entries(produto)</code></td><td>array de pares <code>[chave, valor]</code></td></tr>
+<tr><td>testar se existe</td><td><code>'preco' in produto</code></td><td><code>true</code> ou <code>false</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot read properties of undefined (reading 'x')</code></td><td>o objeto do meio do caminho não existe</td><td>conferir por partes; usar <code>?.</code></td></tr>
+<tr><td><code>undefined</code> onde devia ter valor</td><td>chave com outra grafia (acento, maiúscula, hífen)</td><td><code>Object.keys</code> para ver as chaves reais</td></tr>
+<tr><td><code>Assignment to constant variable.</code></td><td>tentou trocar o objeto inteiro de um <code>const</code></td><td>editar campo por campo, ou usar <code>let</code></td></tr>
+<tr><td><code>X.toFixed is not a function</code></td><td>o campo é texto, não número</td><td><code>Number(valor)</code> antes</td></tr>
+<tr><td><code>[object Object]</code> na frase</td><td>objeto concatenado com <code>+</code></td><td>usar os campos, ou <code>JSON.stringify</code></td></tr>
+<tr><td><code>X is not iterable</code> com <code>for...of</code></td><td>objeto não é lista</td><td>percorrer <code>Object.keys</code> / <code>entries</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Missão final: o carrinho do cliente</h2>
+<p>O carrinho é uma lista de fichas, e cada ficha tem preço e quantidade. A caixa abaixo mostra a estrutura crua.
+Sua tarefa: imprimir uma linha por item — <code>Caneca x2: R$ 59.80</code> — e o total
+<code>Total: R$ 69.70</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Caneca x2: R$ 59.80;;texto:Total: R$ 69.70">
+<p class="try-task"><strong>Missão:</strong> percorra <code>carrinho</code> com <code>for...of</code>, calcule
+<code>preco * quantidade</code> em cada ficha e acumule em <code>total</code>.</p>
+<pre class="net">
+const carrinho = [
+  { nome: 'Caneca', preco: 29.9, quantidade: 2 },
+  { nome: 'Chaveiro', preco: 9.9, quantidade: 1 }
+];
+
+console.log(carrinho);
+</pre>
+<pre class="out">
+[
+  { nome: 'Caneca', preco: 29.9, quantidade: 2 },
+  { nome: 'Chaveiro', preco: 9.9, quantidade: 1 }
+]
+</pre>
+<pre class="solucao">
+const carrinho = [
+  { nome: 'Caneca', preco: 29.9, quantidade: 2 },
+  { nome: 'Chaveiro', preco: 9.9, quantidade: 1 }
+];
+
+let total = 0;
+for (const item of carrinho) {
+  const subtotal = item.preco * item.quantidade;
+  total = total + subtotal;
+  console.log(`${item.nome} x${item.quantidade}: R$ ${subtotal.toFixed(2)}`);
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para ver os nomes dos campos do objeto:
+<code>console.log(Object.<input data-answer="keys">(produto));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para apagar o campo <code>estoque</code>:
+<code><input data-answer="delete"> produto.estoque;</code></div>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que acontece com <code>const produto = { nome: 'Caneca' }; produto.preco = 29.9;</code>?</p>
+<label><input type="radio" name="q3"> Funciona: o <code>const</code> protege a variável, não o conteúdo do objeto</label>
+<label><input type="radio" name="q3"> Dá <code>TypeError</code>: <code>const</code> não aceita campo novo</label>
+<label><input type="radio" name="q3"> O campo é criado, mas só vale dentro daquele bloco</label>
+<label><input type="radio" name="q3"> O campo é criado como <code>undefined</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. O que <code>produto.estoque</code> devolve quando a chave não existe?</p>
+<label><input type="radio" name="q4"> Um <code>TypeError</code></label>
+<label><input type="radio" name="q4"> <code>null</code></label>
+<label><input type="radio" name="q4"> <code>undefined</code>, sem erro</label>
+<label><input type="radio" name="q4"> <code>0</code>, porque o valor é vazio</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">5. Por que <code>'Produto: ' + produto</code> imprime <code>Produto: [object Object]</code>?</p>
+<label><input type="radio" name="q5"> Porque o objeto está vazio</label>
+<label><input type="radio" name="q5"> Porque o objeto não sabe virar texto de forma útil e usa o nome do tipo</label>
+<label><input type="radio" name="q5"> Porque o <code>console.log</code> do Node não aceita objetos</label>
+<label><input type="radio" name="q5"> Porque falta o <code>JSON.parse</code></label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Objeto é uma ficha de campos com nome: <code>{ nome: 'Caneca', preco: 29.9 }</code>, e cada par é chave e valor.</li>
+  <li>O acesso é por ponto — <code>produto.nome</code> — ou por colchete com texto ou variável, quando a chave não é fixa.</li>
+  <li>Chave que não existe devolve <code>undefined</code> sem erro; <code>Object.keys</code> mostra a grafia das chaves que existem.</li>
+  <li><code>const</code> impede trocar o objeto, não impede alterar, acrescentar ou apagar campos dele.</li>
+  <li><code>Object.keys</code>, <code>Object.values</code> e <code>Object.entries</code> transformam o objeto em lista para o <code>for...of</code>.</li>
+  <li>Objeto dentro de objeto se lê com pontos em sequência, e o erro aponta o ponto onde o caminho quebrou.</li>
+  <li>Lista de objetos é o formato de <code>dados/produtos.json</code>: cada item leva tudo o que precisa, e nenhuma lista paralela pode desalinhar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Argumentos | Guia Node.js</title>
+<meta name="description" content="process.argv no Node.js: onde começa a sua parte da linha de comando, como ler --nome e --preco, por que o preço chega como texto e o que fazer quando o argumento não vem.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Os <span class="hl">argumentos</span></h1>
+<p class="intro">A Ana imprimia a etiqueta de preço abrindo o <code>etiqueta.js</code> no editor e trocando o
+nome do produto na primeira linha — com três produtos por semana eram três edições, e uma delas sempre saía
+com o preço da semana passada. Ela queria digitar <code>node etiqueta.js --nome Caneca --preco 29.9</code>
+e ver a etiqueta pronta, sem abrir o editor. Na primeira tentativa, <code>process.argv[1]</code> devolveu o
+caminho do próprio arquivo; na segunda, somar um ao preço deu <code>29.91</code>. Nesta aula você vai
+descobrir por que as duas coisas aconteceram e como ler a linha de comando sem depender de sorte.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <code>process.argv</code> e por que ele é um array de strings.</li>
+  <li>Por que os dois primeiros itens não são seus — e por que o primeiro gesto é <code>slice(2)</code>.</li>
+  <li>Como transformar <code>--nome Caneca</code> em <code>{ nome: 'Caneca' }</code> com um laço de sete linhas.</li>
+  <li>Por que todo argumento chega como texto, e o que <code>Number</code> conserta (e o que <code>parseInt</code> estraga).</li>
+  <li>Como dar um valor padrão quando o cliente digita só <code>node etiqueta.js</code>.</li>
+  <li>Como recusar um argumento desconhecido com mensagem de uso e código de saída.</li>
+  <li>Quando vale trocar o laço pelo <code>parseArgs</code> da biblioteca padrão.</li>
+</ul>
+</div>
+
+<h2>A ideia: o pedido anotado no balcão</h2>
+<p>O balcão da Ana não tem interfone. O cliente escreve o pedido num papel e entrega; ela lê o papel em voz
+alta e o ajudante monta a sacola. O papel é uma lista de palavras na ordem em que foram escritas: primeiro
+o que é o pedido, depois o que o cliente quer — <code>--nome Caneca</code>, <code>--preco 29.9</code>.</p>
+<p>Quem já atendeu balcão conhece dois detalhes desse papel. O primeiro: as duas primeiras palavras não são
+do cliente, são do formulário da loja — o cabeçalho <code>pedido</code> e o campo <code>balcão</code>. Se o
+ajudante começar a ler do começo, ele vai tentar embrulhar o cabeçalho. O segundo: o papel é escrito à mão,
+então o número 3 é a <em>palavra</em> "3", não a quantidade três. Somar "3" com 1 dá "31", não 4.</p>
+<p><code>process.argv</code> é esse papel. É um array com a linha de comando inteira, na ordem, entregue ao
+programa antes de a primeira linha rodar. O resto da aula são as três perguntas de sempre: onde começa a
+parte que é minha, como transformar palavras em valores e o que fazer quando o cliente esquece de
+escrever.</p>
+
+<h2>1. O problema: o nome do produto está dentro do código</h2>
+<p>O primeiro programa da Ana não tinha argumento nenhum: o produto e o preço estavam escritos no código.</p>
+<pre class="term">const nome = 'Caneca';
+const preco = 29.9;
+
+console.log('Etiqueta: ' + nome);
+console.log('Preço: R$ ' + preco.toFixed(2));
+
+$ node etiqueta.js
+Etiqueta: Caneca
+Preço: R$ 29.90</pre>
+<p>Funciona para a caneca e para mais nada. Para a camiseta é editar a linha 1; para o chaveiro, editar de
+novo. E o preço tem o mesmo defeito do arquivo da aula <a href="ler-arquivo.html">Ler um arquivo</a>: o
+fornecedor manda a planilha, a Ana digita no código, e as duas versões divergem na terceira semana. A
+etiqueta precisa receber o produto de fora — do mesmo lugar de onde vem o comando.</p>
+
+<h2>2. <code>process.argv</code>: a linha de comando em pedaços</h2>
+<p>Em vez de adivinhar, o programa pode perguntar. O Node guarda a linha de comando inteira em
+<code>process.argv</code>, um array de strings que já existe quando o arquivo começa a rodar:</p>
+<pre class="term">console.log(process.argv);
+
+$ node etiqueta.js --nome Ana --preco 29.9
+[
+  '/usr/bin/node',
+  '/home/ana/loja/etiqueta.js',
+  '--nome',
+  'Ana',
+  '--preco',
+  '29.9'
+]</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>process.argv</code></dt>
+  <dd>O array. <code>process</code> é o objeto global do processo atual — não precisa de
+  <code>require</code> nem de <code>import</code>; ele está lá em qualquer arquivo.</dd>
+  <dt data-n="2"><code>'/usr/bin/node'</code></dt>
+  <dd>O primeiro item é o programa que está rodando o seu arquivo. No Linux é o caminho do binário do
+  Node; no Windows, o caminho do <code>node.exe</code>. Você quase nunca olha para ele.</dd>
+  <dt data-n="3"><code>'/home/ana/loja/etiqueta.js'</code></dt>
+  <dd>O segundo é o seu arquivo, com o caminho completo. Útil para mensagens de erro e para o
+  <code>--help</code>; inútil como dado do cliente.</dd>
+  <dt data-n="4"><code>'--nome', 'Ana'</code></dt>
+  <dd>Do terceiro em diante, tudo o que foi digitado depois do nome do arquivo, na ordem, sem
+  interpretação — aqui, o par <code>--nome</code> e <code>Ana</code> e, depois dele, <code>--preco</code> e
+  <code>29.9</code>. O Node não sabe o que é <code>--nome</code>: para ele é só mais uma string.</dd>
+</dl>
+<p>Repare no último item: <code>'29.9'</code>, com aspas. Para o sistema operacional, a linha de comando é
+texto do começo ao fim; quem decide que aquele texto é um número é o seu programa — e é aí que a maioria
+dos erros começa.</p>
+
+<h2>3. Os dois primeiros lugares não são seus</h2>
+<p>Como o nome do arquivo vem sempre no segundo lugar, contar posições na mão é pedir para errar. O primeiro
+gesto de qualquer programa de linha de comando é cortar fora os dois primeiros itens:</p>
+<pre class="term">const args = process.argv.slice(2);
+console.log(args);
+
+$ node etiqueta.js --nome Ana --preco 29.9
+[ '--nome', 'Ana', '--preco', '29.9' ]</pre>
+<p><code>slice(2)</code> devolve um array novo a partir do índice 2 — o terceiro item — e não mexe no
+original. Agora o array só tem o que o cliente digitou. O nome <code>args</code> é curto e é o que você vai
+ver em quase todo programa de Node publicado por aí.</p>
+
+<h2>4. Do array ao valor: um laço pequeno</h2>
+<p>Ter <code>['--nome', 'Caneca', '--preco', '29.9']</code> ainda não é ter o nome da caneca. Falta ensinar
+o programa a ler o par: a palavra que começa com <code>--</code> é o nome do campo, e a palavra seguinte é
+o valor.</p>
+<pre class="term">const args = process.argv.slice(2);
+const valores = {};
+
+for (let i = 0; i &lt; args.length; i++) {
+  if (args[i].startsWith('--')) {
+    valores[args[i].slice(2)] = args[i + 1];
+    i++;
+  }
+}
+
+console.log(valores);
+
+$ node etiqueta.js --nome Caneca --preco 29.9
+{ nome: 'Caneca', preco: '29.9' }
+
+$ node etiqueta.js --nome Caneca
+{ nome: 'Caneca' }</pre>
+<p>O <code>i++</code> de dentro do <code>if</code> é a linha que faz o par funcionar: depois de guardar
+<code>valores.nome = 'Caneca'</code>, o laço pula para o item seguinte ao valor, e não tenta interpretar
+<code>'Caneca'</code> como se fosse uma opção. Sem esse pulo, um valor que começasse com <code>--</code>
+seria lido como uma opção, e o programa criaria uma chave que ninguém pediu.</p>
+<p>A segunda execução mostra o que o laço faz quando o par não vem completo: o objeto fica com o que
+existe. Nada de erro, nada de aviso — e é justamente esse silêncio que a seção 6 vai resolver.</p>
+
+<h2>5. O preço chega como texto</h2>
+<p>Toda a linha de comando é texto. Se o programa soma 1 ao preço sem converter, o <code>+</code> faz o que
+sabe fazer com duas strings: junta.</p>
+<pre class="term">const preco = process.argv[2];
+
+console.log('sem Number:', preco + 1);
+console.log('com Number:', Number(preco) + 1);
+
+$ node soma.js 29.9
+sem Number: 29.91   « o + juntou as duas strings
+com Number: 30.9   « agora somou de verdade</pre>
+<p><code>Number('29.9')</code> devolve o número <code>29.9</code>; <code>parseFloat</code> faz o mesmo.
+<code>parseInt</code> é outra função e devolve <code>29</code> — ela corta a parte decimal, o que num preço
+é um desconto de 90 centavos que ninguém pediu. Para dinheiro, converta com <code>Number</code> e formate
+com <code>toFixed(2)</code> na hora de imprimir.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 59.80">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo tenta usar o preço que veio da linha de
+comando, mas a caixa roda sem argumento nenhum e o total sai <code>NaN</code>. Dê o padrão
+<code>29.9</code> ao preço, converta para número e imprima o total de duas unidades com duas casas:
+<code>Total: R$ 59.80</code>.</p>
+<pre class="net">
+const preco = process.argv[2];
+const total = preco * 2;
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+<pre class="out">
+Total: R$ NaN
+</pre>
+<pre class="solucao">
+const preco = Number(process.argv[2]) || 29.9;
+const total = preco * 2;
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>6. Quando o argumento não vem: o padrão</h2>
+<p>O cliente pode digitar só <code>node etiqueta.js</code>, sem nome e sem preço. Aí
+<code>valores.nome</code> é <code>undefined</code>, e a etiqueta sai escrita "undefined" — feio e
+mentiroso. O conserto é uma linha por campo: o valor que veio ou o padrão da loja.</p>
+<pre class="term">const args = process.argv.slice(2);
+const valores = {};
+for (let i = 0; i &lt; args.length; i++) {
+  if (args[i].startsWith('--')) { valores[args[i].slice(2)] = args[i + 1]; i++; }
+}
+
+const nome = valores.nome || 'cliente';
+const preco = Number(valores.preco) || 0;
+console.log('Etiqueta: ' + nome);
+console.log('Preço: R$ ' + preco.toFixed(2));
+
+$ node etiqueta.js
+Etiqueta: cliente
+Preço: R$ 0.00
+
+$ node etiqueta.js --nome Caneca --preco 29.9
+Etiqueta: Caneca
+Preço: R$ 29.90</pre>
+<p>O <code>||</code> devolve o lado direito quando o esquerdo é <code>undefined</code>, <code>null</code>
+ou vazio. Para o preço, ele combina com a conversão: <code>Number(undefined)</code> é <code>NaN</code>, e
+<code>NaN || 0</code> é <code>0</code>. Cuidado com o <code>||</code> quando o zero for resposta legítima
+— o total de uma venda vazia é <code>0</code>, e o <code>||</code> trocaria por um padrão. Nesse caso o
+certo é <code>??</code>, que só troca <code>null</code> e <code>undefined</code>.</p>
+
+<h2>7. Argumento desconhecido: uso e código de saída</h2>
+<p>O laço da seção 4 aceita qualquer coisa que comece com <code>--</code>. Quem digitar
+<code>--nonme</code> não recebe erro: recebe uma etiqueta sem nome, porque o programa guardou o valor numa
+chave que ninguém lê. Programa de linha de comando precisa de uma lista do que existe e de uma saída
+honesta para o resto:</p>
+<pre class="term">const conhecidas = ['--nome', '--preco'];
+const args = process.argv.slice(2);
+const valores = {};
+
+for (let i = 0; i &lt; args.length; i++) {
+  if (!conhecidas.includes(args[i])) {
+    console.error('uso: node etiqueta.js --nome &lt;produto&gt; --preco &lt;valor&gt;');
+    process.exit(2);
+  }
+  valores[args[i].slice(2)] = args[i + 1];
+  i++;
+}
+
+console.log(valores);
+
+$ node etiqueta.js --nonme Ana
+uso: node etiqueta.js --nome &lt;produto&gt; --preco &lt;valor&gt;   « vai para o canal de erro</pre>
+<p><code>console.error</code> escreve no canal de erro, que é o que o terminal mostra em vermelho e o que
+continua aparecendo mesmo quando alguém redireciona a saída para um arquivo. <code>process.exit(2)</code>
+termina o programa ali, com o código 2 — o número que o shell lê para saber que algo deu errado. O
+<code>2</code> é convenção para "uso errado"; <code>1</code> fica para "tentei e falhei". A aula
+<a href="exit-codes.html">Código de saída</a> explica o resto.</p>
+
+<h2>Formas diferentes de ler os argumentos</h2>
+<p>Existem três caminhos, e a escolha depende de quantas opções o programa tem e de quanto você quer
+escrever.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três leituras da linha de comando</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Devolve</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>na mão</td><td><code>process.argv.slice(2)</code></td><td>array de strings</td><td>duas ou três opções e nenhuma dependência</td></tr>
+<tr><td><code>util.parseArgs</code></td><td><code>parseArgs({ options })</code></td><td><code>{ values, positionals }</code></td><td>quer tipo declarado e <code>--nome=Ana</code> sem escrever o laço</td></tr>
+<tr><td>pacote externo</td><td><code>require('yargs')</code></td><td>objeto pronto</td><td>muitos comandos, ajuda automática, subcomandos</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>parseArgs</code> vem na biblioteca padrão desde o Node 18 e resolve o laço da seção 4 com uma
+declaração:</p>
+<pre class="term">const { parseArgs } = require('node:util');
+
+const { values } = parseArgs({
+  options: {
+    nome: { type: 'string' },
+    preco: { type: 'string' }
+  }
+});
+
+console.log(values);
+
+$ node etiqueta.js --nome Caneca --preco 29.9
+{ nome: 'Caneca', preco: '29.9' }</pre>
+<p>O tipo declarado é o que separa <code>--preco 29.9</code> de <code>--debug</code>: com
+<code>type: 'string'</code> o valor seguinte é obrigatório; com <code>boolean</code>, a presença já basta.
+O que ele não faz é converter texto em número — <code>values.preco</code> continua sendo
+<code>'29.9'</code>, e o <code>Number</code> da seção 5 continua sendo seu.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o caminho do arquivo virou o nome do produto</strong>
+<p>A Ana usou <code>process.argv[1]</code> achando que era o primeiro argumento. O que saiu foi o caminho
+do próprio programa:</p>
+<pre class="term">console.log('nome:', process.argv[1]);
+
+$ node etiqueta.js --nome Ana
+nome: /home/ana/loja/etiqueta.js   « o arquivo, não o produto</pre>
+<p>A posição 1 é o arquivo; a parte do cliente começa na 2. <strong>Como consertar:</strong> use
+<code>slice(2)</code> e leia a partir do índice 0 do array cortado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a opção chegou sem valor</strong>
+<p>O cliente digitou <code>--nome</code> e apertou Enter, sem escrever o nome. O laço guardou
+<code>undefined</code> e o programa seguiu até estourar no primeiro método de string:</p>
+<pre class="term">const args = process.argv.slice(2);
+const valores = {};
+for (let i = 0; i &lt; args.length; i++) {
+  if (args[i].startsWith('--')) { valores[args[i].slice(2)] = args[i + 1]; i++; }
+}
+
+console.log('Etiqueta: ' + valores.nome.toUpperCase());
+
+$ node etiqueta.js --nome
+TypeError: Cannot read properties of undefined (reading 'toUpperCase')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/etiqueta.js:9:41)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem diz o essencial: <code>Cannot read properties of undefined (reading 'toUpperCase')</code> —
+leia "não tem como ler a propriedade de algo que é <code>undefined</code>", e o <code>'toUpperCase'</code>
+diz qual propriedade. <strong>Como consertar:</strong> valide o par antes de usar
+(<code>if (!valores.nome) …</code>) e imprima o uso, como na seção 7.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>NaN</code> na etiqueta</strong>
+<p>O cliente digitou <code>tres</code> no lugar da quantidade. <code>Number('tres')</code> não lança erro:
+devolve <code>NaN</code>, e a conta inteira vira <code>NaN</code>.</p>
+<pre class="term">const qtd = Number(process.argv[2]);
+console.log('Total: R$ ' + (29.9 * qtd).toFixed(2));
+
+$ node soma.js tres
+Total: R$ NaN</pre>
+<p><code>NaN</code> é o jeito do JavaScript de dizer "isto não é um número", e ele contamina qualquer conta
+em que entra. <strong>Como consertar:</strong> teste com <code>Number.isNaN(qtd)</code> antes de calcular e
+pare com uma mensagem — ou use uma meta de teste, como na aula <a href="exit-codes.html">Código de
+saída</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome com espaço, sem aspas</strong>
+<p>"Caneca Azul" é um nome só, mas o shell não sabe disso: ele separa por espaço, e o programa recebe dois
+itens.</p>
+<pre class="term">console.log(process.argv.slice(2));
+
+$ node etiqueta.js --nome Caneca Azul
+[ '--nome', 'Caneca', 'Azul' ]</pre>
+<p>O laço guarda <code>'Caneca'</code> e joga <code>'Azul'</code> fora, porque ele não começa com
+<code>--</code>. <strong>Como consertar:</strong> no terminal, escreva <code>"Caneca Azul"</code> entre
+aspas — quem junta as palavras é o shell, antes de o Node ver a linha.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As posições de <code>process.argv</code></caption>
+<thead>
+<tr><th>Índice</th><th>O que tem</th><th>Exemplo em <code>node etiqueta.js --nome Ana</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>[0]</code></td><td>o programa que roda o arquivo</td><td><code>/usr/bin/node</code></td></tr>
+<tr><td><code>[1]</code></td><td>o seu arquivo, com caminho completo</td><td><code>/home/ana/loja/etiqueta.js</code></td></tr>
+<tr><td><code>[2]</code></td><td>o primeiro argumento</td><td><code>--nome</code></td></tr>
+<tr><td><code>[3]</code></td><td>o segundo</td><td><code>Ana</code></td></tr>
+<tr><td><code>slice(2)</code></td><td>só os argumentos</td><td><code>['--nome', 'Ana']</code></td></tr>
+<tr><td><code>.length</code></td><td>quantos itens a linha tem</td><td><code>4</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>De onde vem cada entrada do programa</caption>
+<thead>
+<tr><th>Entrada</th><th>Como chega</th><th>Tipo</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td>argumentos</td><td><code>process.argv.slice(2)</code></td><td>array de strings</td><td>esta página</td></tr>
+<tr><td>configuração</td><td><code>process.env.PORT</code></td><td>string ou <code>undefined</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td>o que foi digitado</td><td><code>process.stdin</code></td><td>pedaços de texto (eventos)</td><td><a href="stdin-stdout.html">Entrada e saída</a></td></tr>
+<tr><td>dados grandes</td><td><code>fs.readFileSync</code></td><td>string ou <code>Buffer</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o caminho do arquivo no lugar do dado</td><td>leu <code>argv[0]</code> ou <code>argv[1]</code></td><td><code>slice(2)</code></td></tr>
+<tr><td><code>undefined</code> no meio da frase</td><td>o argumento não veio</td><td>valor padrão com <code>||</code></td></tr>
+<tr><td><code>29.91</code> ao somar 1</td><td>o argumento é string</td><td><code>Number(...)</code></td></tr>
+<tr><td><code>NaN</code> na conta</td><td>o texto não era número</td><td><code>Number.isNaN</code> e mensagem</td></tr>
+<tr><td>a opção "não existe" e o programa segue</td><td>faltou validar o nome da opção</td><td>lista de opções + <code>process.exit(2)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para ficar só com os argumentos, sem o Node e sem o arquivo:
+<code>const args = process.argv.<input data-answer="slice(2)|slice">;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para transformar o preço em número antes da conta:
+<code>const preco = <input data-answer="Number|parseFloat">(args[1]);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Num programa chamado com <code>node app.js --nome Ana</code>, o que há em
+<code>process.argv[0]</code>?</p>
+<label><input type="radio" name="q1"> O primeiro argumento, <code>'--nome'</code></label>
+<label><input type="radio" name="q1"> O caminho do binário do Node</label>
+<label><input type="radio" name="q1"> O nome do arquivo, <code>'app.js'</code></label>
+<label><input type="radio" name="q1"> O nome do usuário do sistema</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">2. O que <code>process.argv[3]</code> devolve em <code>node app.js --nome Ana</code>?</p>
+<label><input type="radio" name="q2"> <code>'--nome'</code></label>
+<label><input type="radio" name="q2"> <code>'app.js'</code></label>
+<label><input type="radio" name="q2"> <code>'Ana --nome'</code></label>
+<label><input type="radio" name="q2"> <code>undefined</code>, porque só há índices 0 a 2</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. Por que <code>'29.9' + 1</code> resulta em <code>'29.91'</code>?</p>
+<label><input type="radio" name="q3"> Porque o Node converte texto em número automaticamente</label>
+<label><input type="radio" name="q3"> Porque a vírgula decimal foi perdida na linha de comando</label>
+<label><input type="radio" name="q3"> Porque o <code>+</code> entre string e número concatena texto</label>
+<label><input type="radio" name="q3"> Porque <code>process.argv</code> devolve números arredondados</label>
+</div>
+
+<h2>Missão final: a etiqueta de dois campos</h2>
+<p>Agora junte as duas metades da aula. A caixa roda sem argumento nenhum, então os valores padrão são os
+responsáveis pela saída: a etiqueta tem de sair com <strong>Ana</strong> e <strong>R$ 29.90</strong>. No seu
+terminal, <code>node etiqueta.js --nome Caneca --preco 24.9</code> tem de vencer os padrões.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Etiqueta: Ana;;texto:Preço: R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o laço já está pronto, mas nada foi feito para quando o par não
+vem. Dê os padrões <code>Ana</code> e <code>29.9</code> e imprima as duas linhas:
+<code>Etiqueta: Ana</code> e <code>Preço: R$ 29.90</code>.</p>
+<pre class="net">
+const args = process.argv.slice(2);
+const valores = {};
+for (let i = 0; i &lt; args.length; i++) {
+  if (args[i].startsWith('--')) { valores[args[i].slice(2)] = args[i + 1]; i++; }
+}
+
+const nome = valores.nome;
+const preco = Number(valores.preco);
+console.log('Etiqueta: ' + nome);
+console.log('Preço: R$ ' + preco.toFixed(2));
+</pre>
+<pre class="out">
+Etiqueta: undefined
+Preço: R$ NaN
+</pre>
+<pre class="solucao">
+const args = process.argv.slice(2);
+const valores = {};
+for (let i = 0; i &lt; args.length; i++) {
+  if (args[i].startsWith('--')) { valores[args[i].slice(2)] = args[i + 1]; i++; }
+}
+
+const nome = valores.nome || 'Ana';
+const preco = Number(valores.preco) || 29.9;
+console.log('Etiqueta: ' + nome);
+console.log('Preço: R$ ' + preco.toFixed(2));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>process.argv</code> é a linha de comando inteira em um array de strings, na ordem em que foi digitada.</li>
+  <li>Os dois primeiros itens são o binário do Node e o caminho do seu arquivo; a parte do cliente começa no índice 2.</li>
+  <li><code>slice(2)</code> devolve só os argumentos, e um laço curto transforma os pares <code>--chave valor</code> em um objeto.</li>
+  <li>Todo argumento chega como texto: <code>'29.9' + 1</code> é <code>'29.91'</code>, e <code>Number</code> é quem converte de verdade.</li>
+  <li>Valor que pode faltar precisa de padrão, e <code>||</code> só é seguro quando zero não é resposta legítima.</li>
+  <li>Opção desconhecida se responde com mensagem de uso em <code>console.error</code> e <code>process.exit(2)</code>.</li>
+  <li><code>util.parseArgs</code> troca o laço por uma declaração de tipos, mas não converte número por você.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

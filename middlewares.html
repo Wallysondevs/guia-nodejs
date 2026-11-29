@@ -1,0 +1,931 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Middlewares | Guia Node.js</title>
+<meta name="description" content="Middlewares no Node.js sem framework: a pilha de funções, o next, a ordem, quem responde encerra a cadeia, o erro com quatro parâmetros e o 404 no fim — com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Middlewares</span></h1>
+<p class="intro">O servidor da Ana cresceu e virou uma colcha de retalhos. A rota da home define o
+<code>content-type</code>, registra o pedido no console e responde; a de produtos define o
+<code>content-type</code>, registra o pedido e responde; a do admin registra, confere a chave e responde —
+mas esqueceu de registrar. Quando ela quis acrescentar o tempo de resposta em todas as rotas, teve de
+editar seis lugares. Pior: o 404 do fim nunca foi escrito, e um endereço errado deixou a aba do navegador
+girando. O que falta para a Ana é uma <strong>esteira</strong>: cada função faz uma coisa e passa o pedido
+adiante. No Node puro essa esteira não vem pronta — ela se chama <em>middleware</em>, e nesta aula você
+vai montar a sua, com <code>next</code>, ordem, erro e o fim da linha.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um middleware e por que ele resolve o código repetido entre rotas.</li>
+  <li>A pilha de funções e o <code>next()</code>: quem chama quem, e em que ordem.</li>
+  <li>O que um middleware faz e o próximo herda: cabeçalho, validação, dado no <code>req</code>.</li>
+  <li>Quem responde encerra a cadeia: por que o <code>next</code> não vem depois do <code>res.end</code>.</li>
+  <li>O caminho do erro: <code>next(erro)</code> e o middleware de erro com quatro parâmetros.</li>
+  <li>O fim da cadeia como o lugar do <code>404</code> — e do <code>500</code> quando nada tratou.</li>
+  <li>Como isso vira um framework: a mesma ideia por trás do Express e do Fastify.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira com estações</h2>
+<p>Numa linha de montagem, a peça passa por estações. Cada estação faz <em>uma</em> coisa — lixa, pinta,
+cola a etiqueta — e empurra a peça para a seguinte. Nenhuma estação faz o serviço da outra, e nenhuma
+precisa saber quantas existem: ela recebe a peça, faz o seu, e manda adiante. Se uma estação descobre um
+defeito, ela tira a peça da esteira e chama o setor de reparo, em vez de continuar.</p>
+<p>No servidor é igual. Cada middleware recebe <code>(req, res, next)</code>, faz o seu pedaço e chama
+<code>next()</code> para a peça seguir. O <em>logger</em> anota a hora, o de cabeçalho põe o
+<code>content-type</code>, o de autenticação confere a chave, o de validação confere o corpo, e a rota — que
+é só mais um middleware — responde e encerra. O que a Ana repetia em seis lugares vira uma função em um
+lugar.</p>
+<p>A analogia tem duas partes que explicam os defeitos da aula. Primeiro: a esteira <strong>não anda
+sozinha</strong>. Se uma estação esquece de empurrar a peça (o <code>next</code>), ela fica parada ali para
+sempre — e é exatamente isso que o cliente vê como “carregando”. Segundo: a ordem das estações é o
+programa. Pintar antes de lixar dá um serviço ruim, e um <code>404</code> colocado antes da rota responde
+“não achei” para tudo.</p>
+
+<h2>1. O problema: o mesmo código em toda rota</h2>
+<p>Este é o servidor da Ana antes da esteira. Cada rota repete o registro no console, o
+<code>content-type</code> e, no admin, a conferência da chave — cada uma do seu jeito:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url === '/') {
+    console.log('GET /');
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end('&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+    return;
+  }
+  if (req.url === '/produtos') {
+    console.log('GET /produtos');
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(produtos));
+    return;
+  }
+  if (req.url === '/admin') {
+    if (req.headers['x-chave'] !== 'loja') {
+      res.statusCode = 401;
+      res.end('sem chave');
+      return;
+    }
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ estoque: 57 }));
+    return;
+  }
+  res.statusCode = 404;
+  res.end('não achei');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/produtos', '/admin']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', r.headers.get('content-type'));
+  }
+  servidor.close();
+});
+
+$ node antes.js
+GET /
+/ → 200 | text/html; charset=utf-8
+GET /produtos
+/produtos → 200 | application/json; charset=utf-8
+/admin → 401 | null</pre>
+<p>Repare na última requisição: <code>/admin</code> não registrou nada. A rota do admin esqueceu o
+<code>console.log</code> — e é assim que a repetição cobra o preço: cada cópia é uma chance de esquecer uma
+linha. O <code>content-type</code> do 401 saiu <code>null</code> porque o ramo do erro no admin nunca
+definiu o cabeçalho — mais uma linha que a repetição deixou de fora.</p>
+<p>Quando a Ana quis acrescentar “tempo de resposta” em todas as rotas, teve de editar seis lugares e
+ainda esqueceu o sétimo. O conserto não é disciplina: é parar de repetir.</p>
+
+<h2>2. A cadeia: <code>usar</code> e <code>next</code></h2>
+<p>A esteira é uma lista e um laço. <code>usar</code> empilha funções; <code>executar</code> chama a
+primeira, que chama <code>next</code>, que chama a segunda — até a lista acabar:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.method, req.url);
+  next();
+});
+
+usar((req, res) =&gt; {
+  console.log('2. rota');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node esteira.js
+1. logger: GET /
+2. rota
+/ → 200 | Loja da Ana</pre>
+<p>A ordem da saída é a lição: <code>1. logger</code> apareceu antes de <code>2. rota</code> porque o
+logger chamou <code>next()</code>. Se ele não chamasse, o programa imprimiria só a primeira linha e o
+<code>fetch</code> ficaria esperando — o defeito mais comum de middleware, e o assunto de <em>Quando dá
+errado</em>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>const pilha = []</code></dt>
+  <dd>A ordem das funções é a ordem em que foram empilhadas. Trocar duas de lugar troca o comportamento —
+  e não é sutil: um middleware que responde antes da rota responde <em>no lugar</em> dela.</dd>
+  <dt data-n="2"><code>let i = 0</code> e <code>pilha[i++]</code></dt>
+  <dd>O índice vive <em>por pedido</em>, dentro de <code>executar</code>. Se fosse global, o segundo
+  cliente começaria do meio da lista. Cada requisição precisa da sua própria caminhada.</dd>
+  <dt data-n="3"><code>mw(req, res, proximo)</code></dt>
+  <dd>Toda função recebe os mesmos três objetos. <code>proximo</code> é a “passagem para a próxima
+  estação”, e é a função que o middleware chama quando termina o seu pedaço.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:1. logger: GET /;;texto:/ → 200 | Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> a esteira tem só a rota e responde certo, mas ninguém registra
+o pedido. Acrescente um middleware <em>antes</em> da rota que imprima
+<code>1. logger: GET /</code> e chame <code>next()</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/ → 200 | Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.method, req.url);
+  next();
+});
+
+usar((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>3. O que um faz, o próximo herda</h2>
+<p>Agora o <code>content-type</code> sai das rotas e vira uma estação. Ela mexe no <code>res</code> e chama
+<code>next</code>; a rota responde sem repetir o cabeçalho:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.method, req.url);
+  next();
+});
+
+usar((req, res, next) =&gt; {
+  console.log('2. content-type JSON');
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  next();
+});
+
+usar((req, res) =&gt; {
+  console.log('3. rota');
+  res.end(JSON.stringify({ loja: 'Loja da Ana' }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', r.headers.get('content-type'), '|', await r.text());
+  servidor.close();
+});
+
+$ node heranca.js
+1. logger: GET /
+2. content-type JSON
+3. rota
+/ → 200 | application/json; charset=utf-8 | {"loja":"Loja da Ana"}</pre>
+<p>As três linhas do console são três estações. O <code>res</code> é o mesmo objeto o caminho inteiro, e é
+por isso que o cabeçalho definido na estação 2 chega vivo na resposta escrita na estação 3. A rota não sabe
+que o cabeçalho veio de cima — só se beneficia disso.</p>
+<p>A mesma herança serve para o <code>req</code>. Um middleware de validação pode ler o caminho, converter
+o id e pendurar o resultado no pedido; a rota só usa. É o que a seção 5 faz com
+<code>req.id = id</code>: a rota imprime <code>produto 7</code> sem saber de onde o número veio.</p>
+<p>Criar propriedade no <code>req</code> é legítimo e é o que todo framework faz por baixo. O cuidado é o
+nome: use um prefixo claro (<code>req.id</code>, <code>req.produtos</code>, <code>req.usuario</code>) e
+evite sobrescrever o que já existe, como <code>req.url</code>.</p>
+
+<h2>4. Quem responde encerra a cadeia</h2>
+<p>Um middleware pode terminar o pedido <em>sem</em> chamar <code>next</code>. É o que a autenticação faz:
+se a chave não veio, responde <code>401</code> e para. A rota nem é executada:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.method, req.url);
+  next();
+});
+
+usar((req, res, next) =&gt; {
+  if (req.headers['x-chave'] !== 'loja') {
+    console.log('2. sem chave: parando aqui');
+    res.statusCode = 401;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ erro: 'chave ausente' }));
+    return;
+  }
+  console.log('2. chave ok');
+  next();
+});
+
+usar((req, res) =&gt; {
+  console.log('3. rota do admin');
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ estoque: 57 }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  for (const [alvo, opcoes] of [['/admin', {}], ['/admin', { headers: { 'x-chave': 'loja' } }]]) {
+    const r = await fetch('http://loja.test:3000' + alvo, opcoes);
+    console.log(alvo, opcoes.headers ? '(com chave)' : '(sem chave)', '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node porteiro.js
+1. logger: GET /admin
+2. sem chave: parando aqui
+/admin (sem chave) → 401 | {"erro":"chave ausente"}
+1. logger: GET /admin
+2. chave ok
+3. rota do admin
+/admin (com chave) → 200 | {"estoque":57}</pre>
+<p>Dois pedidos, dois caminhos. No primeiro, a estação 3 nunca rodou — dá para ver pela ausência do
+“3. rota do admin”. No segundo, ela rodou. Essa é a regra de ouro do middleware: <strong>responder e
+chamar <code>next</code> são alternativas, não etapas</strong>. Quem já respondeu não passa adiante.</p>
+
+<h2>5. O erro também anda na cadeia</h2>
+<p>Quando um middleware descobre um problema, ele não responde sozinho: chama
+<code>next(erro)</code> e deixa o tratamento para uma estação especializada. Para isso, o
+<code>executar</code> ganha o parâmetro de erro, e a pilha reconhece o middleware de erro pelo número de
+parâmetros — <strong>quatro</strong>, sendo o primeiro o erro:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo(erro) {
+    const mw = pilha[i++];
+
+    if (!mw) {
+      if (erro) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        res.end('erro não tratado: ' + erro.message);
+      }
+      return;
+    }
+    if (erro) {
+      if (mw.length === 4) return mw(erro, req, res, proximo);
+      return proximo(erro);
+    }
+    if (mw.length === 4) return proximo();
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. validação');
+  const id = Number(req.url.split('/').pop());
+  if (!Number.isInteger(id)) {
+    next(new Error('id inválido'));
+    return;
+  }
+  req.id = id;
+  next();
+});
+
+usar((req, res) =&gt; {
+  console.log('2. rota: produto', req.id);
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('produto ' + req.id);
+});
+
+usar((erro, req, res, next) =&gt; {
+  console.log('erro:', erro.message);
+  res.statusCode = 400;
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ erro: erro.message }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/produtos/7', '/produtos/abc']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node erroNaCadeia.js
+1. validação
+2. rota: produto 7
+/produtos/7 → 200 | produto 7
+1. validação
+erro: id inválido
+/produtos/abc → 400 | {"erro":"id inválido"}</pre>
+<p>A primeira requisição passou reta: validação, rota, <code>200</code>. A segunda encontrou o problema e
+pulou direto para a estação de erro, que respondeu <code>400</code> com JSON. Repare no que
+<strong>não</strong> apareceu: “2. rota” não foi impresso, porque quando há erro o
+<code>proximo</code> pula todos os middlewares normais e só chama os de quatro parâmetros.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>mw.length === 4</code></dt>
+  <dd>O <code>length</code> de uma função é o número de parâmetros declarados. É assim que o Express
+  distingue middleware de erro de middleware normal — não há marcação, há aridade.</dd>
+  <dt data-n="2"><code>if (erro) return proximo(erro)</code></dt>
+  <dd>Num middleware normal, o erro só atravessa. Quem trata é o de quatro parâmetros, mais adiante na
+  pilha. A ordem importa: um middleware de erro colocado antes do que falha nunca vê o erro.</dd>
+  <dt data-n="3"><code>if (mw.length === 4) return proximo()</code></dt>
+  <dd>No caminho feliz, o middleware de erro é pulado. Sem essa linha, ele rodaria com
+  <code>erro</code> valendo <code>req</code> — e o código de tratamento faria coisas sem sentido.</dd>
+</dl>
+
+<h2>6. O fim da cadeia é o <code>404</code></h2>
+<p>Quando a pilha acaba sem que ninguém tenha respondido, é o último lugar onde dá para decidir o que o
+cliente vê. É o lugar natural do <code>404</code> — e do <code>500</code>, se chegou um erro que ninguém
+tratou:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo(erro) {
+    const mw = pilha[i++];
+
+    if (!mw) {
+      res.statusCode = erro ? 500 : 404;
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ erro: erro ? 'erro interno' : 'rota não encontrada', caminho: req.url }));
+      return;
+    }
+    if (erro) {
+      if (mw.length === 4) return mw(erro, req, res, proximo);
+      return proximo(erro);
+    }
+    if (mw.length === 4) return proximo();
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.url);
+  next();
+});
+
+usar((req, res, next) =&gt; {
+  if (req.url !== '/produtos') {
+    next();
+    return;
+  }
+  console.log('2. rota /produtos');
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ produtos: ['Caneca', 'Camiseta'] }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/produtos', '/contato']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node fimDaCadeia.js
+1. logger: /produtos
+2. rota /produtos
+/produtos → 200 | {"produtos":["Caneca","Camiseta"]}
+1. logger: /contato
+/contato → 404 | {"erro":"rota não encontrada","caminho":"/contato"}</pre>
+<p>O <code>/contato</code> atravessou o logger, atravessou a rota (que fez <code>next()</code> porque o
+caminho não era dela) e caiu no fim da pilha, onde o status virou <code>404</code> com um JSON que diz o
+caminho tentado. Nenhuma rota precisou saber que o 404 existe — ele é o fim da esteira, não uma estação no
+meio.</p>
+
+<h2>Formas diferentes de montar a cadeia</h2>
+<p>A ideia é sempre a mesma — lista de funções, <code>next</code>, ordem —, mas a implementação muda de
+tamanho conforme o projeto cresce.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de rodar a mesma esteira</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td>laço com índice</td><td><code>pilha[i++]</code> dentro de <code>proximo</code></td><td>estudo, script pequeno: dá para ver cada passo</td></tr>
+<tr><td><code>reduceRight</code></td><td><code>pilha.reduceRight((next, mw) =&gt; () =&gt; mw(req, res, next), fim)</code></td><td>quando você quer a cadeia montada como funções aninhadas</td></tr>
+<tr><td>lista de rotas + middleware</td><td><code>{ metodo, caminho, funcoes: [...] }</code></td><td>servidor que já tem rotas e quer middlewares por rota</td></tr>
+<tr><td>framework</td><td><code>app.use(fn)</code>, <code>app.get('/x', fn)</code></td><td>projeto de verdade: Express, Fastify, Koa fazem isso por baixo</td></tr>
+</tbody>
+</table>
+</div>
+<p>O jeito com <code>reduceRight</code> vale a leitura porque mostra o que a pilha <em>é</em> — uma função
+que envolve a próxima:</p>
+<pre class="term">const http = require('node:http');
+
+function compor(pilha, fim) {
+  return pilha.reduceRight(
+    (proximo, mw) =&gt; (req, res) =&gt; mw(req, res, () =&gt; proximo(req, res)),
+    fim
+  );
+}
+
+const app = compor([
+  (req, res, next) =&gt; { console.log('1. logger'); next(); },
+  (req, res, next) =&gt; { console.log('2. content-type'); res.setHeader('content-type', 'text/plain; charset=utf-8'); next(); },
+  (req, res) =&gt; { console.log('3. rota'); res.end('ok'); }
+], (req, res) =&gt; { res.statusCode = 404; res.end('fim'); });
+
+const servidor = http.createServer(app);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node composta.js
+1. logger
+2. content-type
+3. rota
+/ → 200 | ok</pre>
+<p>A versão com <code>reduceRight</code> não aceita <code>next(erro)</code> sem mais trabalho: para o erro
+andar, cada camada precisa repassar o parâmetro. É por isso que framework de verdade tem o seu próprio
+laço, com tratamento de erro embutido — e é por isso que, no projeto da Ana, o laço explícito ganhou.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>next</code></strong>
+<p>O logger registra o pedido e não chama <code>next</code>. A esteira para, o cliente espera:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. logger:', req.method, req.url);
+  // esqueceu o next()
+});
+
+usar((req, res) =&gt; {
+  console.log('2. rota');
+  res.end('Loja da Ana');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node semNext.js
+1. logger: GET /</pre>
+<p>Uma linha só, e nada mais: a resposta nunca sai, o <code>fetch</code> nunca resolve e, no navegador, a
+aba gira até dar tempo esgotado. No Node de verdade a conexão fica aberta até o cliente desistir. Esse é o
+defeito número um de middleware, e ele não dá erro nenhum — só silêncio. Se a função não responde, ela
+precisa chamar <code>next()</code>; não existe terceira opção.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: respondeu e chamou <code>next</code> de todo jeito</strong>
+<p>O primeiro middleware responde e passa adiante; o segundo responde de novo:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  console.log('1. primeiro respondeu');
+  res.end('primeiro');
+  next();
+});
+
+usar((req, res) =&gt; {
+  console.log('2. segundo respondeu');
+  res.end('segundo');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node respondeDuasVezes.js
+1. primeiro respondeu
+2. segundo respondeu
+/ → 200 | primeiro</pre>
+<p>As duas funções rodaram, e o cliente recebeu <strong>só</strong> o primeiro corpo: a resposta já tinha
+ido. No Node de verdade, o segundo <code>res.end</code> lança um erro de “escrever depois do fim” e, sem
+tratamento, derruba o processo. O conserto é o <code>return</code> depois do <code>res.end</code>, ou
+simplesmente não chamar <code>next</code> depois de responder.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>next(erro)</code> sem middleware de erro</strong>
+<p>Alguém chamou <code>next(erro)</code> e ninguém tratou:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo(erro) {
+    const mw = pilha[i++];
+    if (!mw) {
+      if (erro) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        res.end('erro não tratado: ' + erro.message);
+      }
+      return;
+    }
+    if (erro) {
+      if (mw.length === 4) return mw(erro, req, res, proximo);
+      return proximo(erro);
+    }
+    if (mw.length === 4) return proximo();
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  next(new Error('estoque indisponível'));
+});
+
+usar((req, res) =&gt; {
+  res.end('rota');
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node semTratamento.js
+/ → 500 | erro não tratado: estoque indisponível</pre>
+<p>O fim da cadeia respondeu <code>500</code> porque o erro chegou até lá. Sem esse último tratamento — que
+muitos servidores esquecem —, o cliente ficaria esperando para sempre, e o erro não apareceria em lugar
+nenhum. O fim da esteira tem de saber o que fazer com um erro que ninguém pegou.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: middleware registrado depois da rota</strong>
+<p>O logger foi empilhado depois da rota. Como a rota responde e não chama <code>next</code>, o logger
+nunca roda:</p>
+<pre class="term">const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res) =&gt; {
+  res.end('Loja da Ana');
+});
+
+usar((req, res, next) =&gt; {
+  console.log('logger rodou');
+  next();
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/', '→', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node ordemErrada.js
+/ → 200 | Loja da Ana</pre>
+<p>“logger rodou” não apareceu — e nenhum erro foi dado. A ordem da pilha é o programa: middleware que
+precisa ver todo pedido vai antes das rotas; middleware de erro, depois de tudo; o 404, no fim. Quando o
+registro do log “desaparece”, o primeiro lugar para olhar é a posição do <code>usar</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Anatomia de um middleware</caption>
+<thead>
+<tr><th>Assinatura</th><th>Quando é chamado</th><th>O que faz</th></tr>
+</thead>
+<tbody>
+<tr><td><code>(req, res, next)</code></td><td>no caminho normal</td><td>faz o seu pedaço e chama <code>next()</code>, ou responde e encerra</td></tr>
+<tr><td><code>(erro, req, res, next)</code></td><td>quando alguém chama <code>next(erro)</code></td><td>traduz o erro em resposta; só roda se houver erro</td></tr>
+<tr><td><code>(req, res)</code></td><td>no fim, sem <code>next</code></td><td>rota que responde e encerra a cadeia</td></tr>
+<tr><td><code>(req, res, next)</code> async</td><td>no caminho normal</td><td>com <code>await</code> dentro; erro precisa de <code>try/catch</code> e <code>next(erro)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ordem que funciona</caption>
+<thead>
+<tr><th>Posição</th><th>Middleware</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>1º</td><td>logger / tempo de resposta</td><td>precisa ver todo pedido, até os que vão falhar</td></tr>
+<tr><td>2º</td><td>cabeçalhos comuns</td><td>define o que as rotas herdam</td></tr>
+<tr><td>3º</td><td>autenticação</td><td>barra antes de gastar trabalho com o corpo</td></tr>
+<tr><td>4º</td><td>leitura e validação do corpo</td><td>só roda para quem passou</td></tr>
+<tr><td>5º</td><td>rotas</td><td>respondem quando o caminho é delas</td></tr>
+<tr><td>6º</td><td>middleware de erro (4 parâmetros)</td><td>recebe o que as anteriores lançaram</td></tr>
+<tr><td>7º</td><td>fim da pilha: <code>404</code> / <code>500</code></td><td>último recurso, nunca deixa pendurado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>pedido fica “carregando” para sempre</td><td>faltou <code>next()</code> num middleware</td><td>chamar <code>next</code> ou responder</td></tr>
+<tr><td>só o primeiro corpo chega</td><td>duas respostas: respondeu e chamou <code>next</code></td><td><code>return</code> depois do <code>res.end</code></td></tr>
+<tr><td>o middleware de erro nunca roda</td><td>tem 3 parâmetros, ou está antes do que falha</td><td>declarar <code>(erro, req, res, next)</code> e pôr no fim</td></tr>
+<tr><td>o log não aparece</td><td>middleware empilhado depois da rota</td><td>mover o <code>usar</code> para cima</td></tr>
+<tr><td>cabeçalho ausente na resposta</td><td>a rota respondeu antes do middleware de cabeçalho</td><td>definir o cabeçalho antes, ou no início da cadeia</td></tr>
+<tr><td><code>500</code> em toda rota</td><td>erro não tratado chegando ao fim da pilha</td><td>middleware de erro com quatro parâmetros</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a chamada que passa o pedido para o próximo middleware:
+<code>function logger(req, res, <input data-answer="next">) { console.log(req.url); next(); }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a assinatura do middleware de erro:
+<code>function tratar(<input data-answer="erro">, req, res, next) { … }</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Um middleware registra o pedido e não chama <code>next</code> nem responde. O que acontece?</p>
+<label><input type="radio" name="q1"> O Node chama a próxima função sozinho</label>
+<label><input type="radio" name="q1"> O pedido fica pendurado até o cliente desistir</label>
+<label><input type="radio" name="q1"> O servidor responde <code>204</code> automaticamente</label>
+<label><input type="radio" name="q1"> O processo cai na hora</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Como o laço reconhece um middleware de erro?</p>
+<label><input type="radio" name="q2"> Pelo nome da função começar com “erro”</label>
+<label><input type="radio" name="q2"> Por estar registrado com <code>usarErro</code></label>
+<label><input type="radio" name="q2"> Pelo número de parâmetros: quatro, com o erro primeiro</label>
+<label><input type="radio" name="q2"> Pelo status <code>500</code> na resposta anterior</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Onde entra o middleware de autenticação na pilha?</p>
+<label><input type="radio" name="q3"> Antes das rotas, e depois do logger</label>
+<label><input type="radio" name="q3"> No fim, junto com o 404</label>
+<label><input type="radio" name="q3"> Depois da rota que ele protege</label>
+<label><input type="radio" name="q3"> Em qualquer lugar: a ordem não importa</label>
+</div>
+
+<h2>Missão final: o cabeçalho que veio de cima</h2>
+<p>A rota da caixa responde o JSON da loja sem definir o <code>content-type</code>. Sua tarefa: acrescentar
+um middleware <em>antes</em> dela que defina <code>application/json</code> e chame <code>next()</code> — sem
+tocar na resposta da rota.</p>
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:application/json;;texto:Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> empilhe o middleware de cabeçalho antes da rota. O painel
+mostra a resposta crua: o <code>Content-Type</code> tem de aparecer com
+<code>application/json</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res) =&gt; {
+  res.end(JSON.stringify({ loja: 'Loja da Ana' }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Length: 22
+
+{"loja":"Loja da Ana"}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const pilha = [];
+const usar = (fn) =&gt; pilha.push(fn);
+
+function executar(req, res) {
+  let i = 0;
+  function proximo() {
+    const mw = pilha[i++];
+    if (!mw) return;
+    mw(req, res, proximo);
+  }
+  proximo();
+}
+
+usar((req, res, next) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  next();
+});
+
+usar((req, res) =&gt; {
+  res.end(JSON.stringify({ loja: 'Loja da Ana' }));
+});
+
+const servidor = http.createServer(executar);
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Middleware é uma função <code>(req, res, next)</code> que faz uma coisa e passa o pedido adiante — o que acaba com o código repetido em cada rota.</li>
+  <li>A pilha é uma lista e um índice por pedido: <code>pilha[i++]</code> dentro de <code>proximo</code>, nunca um índice global.</li>
+  <li>Quem responde encerra a cadeia: <code>res.end</code> e <code>next()</code> são alternativas, não etapas.</li>
+  <li>O que um middleware faz no <code>req</code> ou no <code>res</code> o próximo herda, porque é o mesmo objeto até o fim.</li>
+  <li>Erro anda por <code>next(erro)</code> e só é atendido por middleware de quatro parâmetros: <code>(erro, req, res, next)</code>.</li>
+  <li>A ordem é o programa: logger, cabeçalhos, autenticação, validação, rotas, tratamento de erro e, no fim, <code>404</code> ou <code>500</code>.</li>
+  <li>Framework não inventa nada disso: <code>app.use</code> é a mesma pilha com o mesmo <code>next</code> — e a sua versão de 30 linhas funciona para a loja da Ana.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

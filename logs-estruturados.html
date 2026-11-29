@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logs estruturados | Guia Node.js</title>
+<meta name="description" content="Logs estruturados no Node.js: uma linha JSON por evento, request-id, níveis em stderr, mascarar segredo e ler o log com Node e jq, com saída real do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Logs estruturados</span></h1>
+<p class="intro">Às 9h16 a loja da Ana começou a recusar pagamentos. Ela abriu o log e encontrou quatro mil
+linhas como esta: <code>erro no pagamento do pedido 7 - cartao recusado</code>. Qual dos quatro mil pedidos
+falhou? De qual cliente? Quanto tempo durou? A resposta estava na linha — só que dentro de uma frase, no
+meio de texto livre, impossível de contar ou filtrar. Log estruturado resolve isso mudando o formato: em vez
+de frase, <strong>um objeto por linha</strong>. A frase é para humano ler uma vez; o objeto é para o
+programa ler mil vezes.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>console.log('pedido', id, 'criado')</code> não serve para produção.</li>
+  <li>O formato de uma linha JSON por evento, e os campos que sempre existem.</li>
+  <li><code>request-id</code> com <code>crypto.randomUUID</code> para amarrar a história de uma requisição.</li>
+  <li>Como separar nível: <code>console.log</code> no stdout e <code>console.error</code> no stderr.</li>
+  <li>O que nunca pode aparecer no log: senha, token, cartão.</li>
+  <li>Ler o próprio log com Node — filtrar, contar e agrupar.</li>
+  <li>Como o journald e o <code>jq</code> entram nessa história.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno de ocorrências e a planilha</h2>
+<p>Toda loja tem um caderno de ocorrências. Alguém escreve à mão: “cliente reclamou do pedido 7, era cartão
+recusado, resolvido às 9h30”. Funciona para uma loja pequena e para uma leitura. Numa rede com quatro mil
+lojas, ninguém consegue responder “quantos cartões foram recusados ontem?” lendo cadernos.</p>
+<p>A planilha resolve o outro lado: cada linha tem colunas fixas — data, loja, pedido, motivo. Qualquer
+pessoa soma a coluna “motivo” e responde a pergunta em segundos. Log estruturado é a planilha do servidor. A
+linha continua legível por gente, mas cada pedaço de informação tem <strong>nome</strong>, e é o nome que
+permite filtrar e contar sem adivinhar onde a frase começa.</p>
+<p>O formato universal é JSON, uma linha por evento, terminada em <code>\n</code>. Uma linha por evento é a
+regra de ouro: se o seu log escreve um objeto de várias linhas, qualquer ferramenta que leia linha a linha
+quebra.</p>
+
+<h2>1. O <code>console.log</code> solto</h2>
+<p>O log que a Ana tinha era feito de frases montadas na hora. Ele funciona até você precisar contar:</p>
+<pre class="term">const pedido = { id: 7, total: 42.5 };
+console.log('pedido', pedido.id, 'criado');
+console.log('erro no pagamento do pedido', pedido.id, '-', 'cartao recusado');
+
+$ node solto.js
+pedido 7 criado
+erro no pagamento do pedido 7 - cartao recusado</pre>
+<p>Para o olho humano, está ótimo. Para o programa, é um desastre silencioso: onde termina o texto e começa o
+dado? O <code>7</code> está no meio da frase, sem nome; o motivo, depois de um hífen. Para contar erros de
+pagamento, você escreve uma expressão regular que depende do texto exato — e ela quebra no dia em que alguém
+muda uma palavra da mensagem.</p>
+<p>Tem mais. Uma frase de log não registra <em>quando</em> aconteceu (a menos que o journal carimbe), nem
+qual requisição era, nem qual versão do código respondeu. Sem esses três, o log vira arqueologia: você
+encontra a linha e não consegue ligá-la a nada.</p>
+
+<h2>2. Uma linha JSON por evento</h2>
+<p>A mudança é de formato. Em vez de frase, um objeto com campos nomeados, serializado com
+<code>JSON.stringify</code>:</p>
+<pre class="term">function log(nivel, evento, dados) {
+  console.log(JSON.stringify({ quando: new Date().toISOString(), nivel, evento, ...dados }));
+}
+
+log('info', 'pedido.criado', { id: 7, total: 42.5 });
+log('erro', 'pagamento.falhou', { id: 7, motivo: 'cartao recusado' });
+
+$ node estruturado.js
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"info","evento":"pedido.criado","id":7,"total":42.5}
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"erro","evento":"pagamento.falhou","id":7,"motivo":"cartao recusado"}</pre>
+<p>Agora cada informação tem nome, e o número é número (sem aspas). Contar “quantos pagamentos falharam” é
+filtrar por <code>nivel === 'erro'</code>; agrupar por motivo é agrupar por uma chave. Nenhuma expressão
+regular, nenhuma dependência do texto da mensagem.</p>
+<p>Repare na data: <code>2024-11-29T03:13:20.000Z</code> é o ISO 8601 em UTC, e é o resultado de
+<code>new Date().toISOString()</code>. Na caixa o relógio é congelado de propósito, então todas as linhas
+têm o mesmo instante; no servidor, cada linha traz o seu — e o <code>Z</code> no fim avisa que o fuso é UTC,
+o que evita a confusão de comparar logs de máquinas com fusos diferentes.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>nivel</code></dt>
+  <dd><code>info</code>, <code>aviso</code>, <code>erro</code>. Valor fixo e curto, porque é a primeira coisa
+  que qualquer filtro usa.</dd>
+  <dt data-n="2"><code>evento</code></dt>
+  <dd>Um nome estável, com ponto separando assunto e ação: <code>pedido.criado</code>,
+  <code>pagamento.falhou</code>. Nunca uma frase — o texto pode variar, o nome não.</dd>
+  <dt data-n="3"><code>...dados</code></dt>
+  <dd>Os campos específicos do evento entram no mesmo objeto. Ordem e quantidade variam; o que não pode
+  variar são os três primeiros campos.</dd>
+</dl>
+
+<h2>3. O <code>request-id</code>: amarrando a história</h2>
+<p>Uma requisição gera várias linhas: recebida, consulta feita, respondida. Sem um identificador comum, você
+não consegue dizer quais linhas são da mesma requisição quando chegam cinco ao mesmo tempo. O
+<code>crypto.randomUUID()</code> resolve com um identificador único por requisição:</p>
+<pre class="term">const http = require('node:http');
+const crypto = require('node:crypto');
+
+function log(nivel, evento, dados) {
+  const linha = JSON.stringify({ quando: new Date().toISOString(), nivel, evento, ...dados });
+  if (nivel === 'erro') console.error(linha);
+  else console.log(linha);
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const requestId = crypto.randomUUID();
+  res.setHeader('x-request-id', requestId);
+  log('info', 'requisicao.recebida', { requestId, metodo: req.method, rota: req.url });
+
+  if (req.url === '/pedidos') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end('[]');
+    log('info', 'requisicao.respondida', { requestId, status: 200 });
+    return;
+  }
+
+  res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+  res.end('{"erro":"nao encontrado"}');
+  log('erro', 'requisicao.falhou', { requestId, status: 404, rota: req.url });
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const rota of ['/pedidos', '/nao-existe']) {
+    const r = await fetch('http://loja.test:3000' + rota);
+    await r.text();
+  }
+  servidor.close();
+});
+
+$ node servidorLog.js
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"info","evento":"requisicao.recebida","requestId":"19cf53c6-6a55-4f5b-a026-ac09ac4c9e74","metodo":"GET","rota":"/pedidos"}
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"info","evento":"requisicao.respondida","requestId":"19cf53c6-6a55-4f5b-a026-ac09ac4c9e74","status":200}
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"info","evento":"requisicao.recebida","requestId":"19483a5c-2f29-4e15-a126-56341788d3f9","metodo":"GET","rota":"/nao-existe"}
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"erro","evento":"requisicao.falhou","requestId":"19483a5c-2f29-4e15-a126-56341788d3f9","status":404,"rota":"/nao-existe"}</pre>
+<p>Quatro linhas, dois <code>requestId</code>. Filtrar por aquele valor devolve exatamente a história de uma
+requisição: o que chegou, o que foi respondido e com qual status. E o identificador também vai na resposta,
+no cabeçalho <code>x-request-id</code> — quando o cliente reclama, ele manda esse valor e você acha a linha
+sem procurar por horário aproximado.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>crypto.randomUUID()</code></dt>
+  <dd>Um identificador de 36 caracteres, praticamente sem chance de repetir. Vem do módulo nativo — não
+  precisa de pacote.</dd>
+  <dt data-n="2"><code>res.setHeader('x-request-id', …)</code></dt>
+  <dd>Devolve o mesmo id para o cliente. Sem isso, o suporte não tem como citar a requisição que falhou.</dd>
+  <dt data-n="3"><code>nivel === 'erro' ? console.error</code></dt>
+  <dd>Erro vai para o stderr; o resto, para o stdout. São dois canais, e a separação é o que permite
+  monitorar erro sem afogar em linha de rotina.</dd>
+</dl>
+
+<h2>4. stdout, stderr e o journal</h2>
+<p>Todo processo tem dois canais de saída. O <code>console.log</code> escreve no stdout; o
+<code>console.error</code>, no stderr. No terminal, os dois aparecem misturados na tela, na ordem em que
+foram escritos — e é por isso que a saída acima parece uma lista só. No servidor, eles são separados: o
+journald grava cada um e marca o stderr com prioridade de erro.</p>
+<p>Essa separação vale ouro em produção, por três motivos. Primeiro, você pode descartar o stdout
+(<code>node app.js &gt; /dev/null</code>) e continuar vendo erro no terminal. Segundo, o systemd mostra só os
+erros com <code>journalctl -u loja -p err</code>. Terceiro, qualquer coletor de log sério usa o canal como
+sinal de severidade quando o registro não tem campo.</p>
+<p>Mesmo assim, o campo <code>nivel</code> continua sendo a fonte principal: ele viaja com a linha, mesmo
+quando o log é copiado, agregado ou enviado para outro serviço — o canal, não.</p>
+
+<h2>5. O que nunca pode ir para o log</h2>
+<p>Log é o lugar mais fácil de vazar segredo do mundo, porque é escrito por reflexo. Uma linha como
+<code>{ email, senha }</code> dentro de um objeto de depuração coloca a senha em texto puro num arquivo que
+muita gente lê. A regra prática: <strong>liste os campos que vão</strong>, em vez de despejar o objeto
+inteiro — e mascare o que precisa aparecer:</p>
+<pre class="term">function mascarar(valor) {
+  const texto = String(valor);
+  if (texto.length &lt;= 4) return '***';
+  return texto.slice(0, 2) + '*'.repeat(texto.length - 4) + texto.slice(-2);
+}
+
+console.log(JSON.stringify({
+  evento: 'login.tentativa',
+  email: mascarar('ana@loja.test'),
+  cartao: mascarar('4111111111111111'),
+  senha: '***'
+}));
+
+$ node mascara.js
+{"evento":"login.tentativa","email":"an*********st","cartao":"41************11","senha":"***"}</pre>
+<p>A máscara deixa o suficiente para reconhecer o dado (“é o cartão terminado em 11”) e tira o suficiente
+para não servir a quem invadir o arquivo. Para senha e token, nem isso: <code>'***'</code> e pronto — não há
+motivo para guardar nem o começo.</p>
+<p>Três campos que quase sempre escapam: o corpo inteiro da requisição (que pode ter senha), os cabeçalhos
+<code>authorization</code> e <code>cookie</code>, e a URL, que às vezes carrega token de recuperação na query
+string. Se você loga a URL, logue o caminho — não a query.</p>
+
+<h2>6. Ler o log com Node</h2>
+<p>Log estruturado existe para ser lido por programa, e o primeiro programa que lê é o seu. Estas quatro
+linhas, viradas em array de strings, mostram como contar e agrupar sem regex:</p>
+<pre class="term">const linhas = [
+  '{"nivel":"info","evento":"pedido.criado","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":8}',
+  '{"nivel":"info","evento":"pedido.criado","id":8}'
+];
+
+const eventos = linhas.map((linha) =&gt; JSON.parse(linha));
+console.log('total:', eventos.length);
+console.log('erros:', eventos.filter((e) =&gt; e.nivel === 'erro').length);
+
+const porEvento = new Map();
+for (const e of eventos) {
+  porEvento.set(e.evento, (porEvento.get(e.evento) || 0) + 1);
+}
+
+for (const [evento, quantos] of porEvento) {
+  console.log(evento + ':', quantos);
+}
+
+$ node contar.js
+total: 4
+erros: 2
+pedido.criado: 2
+pagamento.falhou: 2</pre>
+<p>O <code>JSON.parse</code> é a única parte que pode falhar, e falha de forma barulhenta: uma linha de texto
+livre no meio do arquivo derruba o programa inteiro. Num leitor de log de verdade, envolva cada
+<code>parse</code> num <code>try</code> e conte as linhas inválidas como métrica — se elas existirem, alguma
+coisa escreveu fora do formato.</p>
+<pre class="term">try {
+  JSON.parse('pedido 7 criado');
+} catch (erro) {
+  console.log(erro.name + ': ' + erro.message);
+}
+
+$ node lerLinha.js
+SyntaxError: Unexpected token 'p', "pedido 7 criado" is not valid JSON</pre>
+<p>Esse é o erro que você vai encontrar ao apontar o leitor para um log antigo, feito de frases. A mensagem
+aponta o primeiro caractere suspeito — e é um bom argumento para a migração: enquanto houver linha de texto
+livre, nenhuma ferramenta consegue garantir o que está lendo.</p>
+
+<h2>7. O journald e o <code>jq</code> no servidor</h2>
+<p>No servidor, o stdout e o stderr do serviço viram entradas do journal (o mesmo que o <a href="systemd.html">systemd</a>
+coleta). Com <code>-o cat</code>, você vê
+exatamente a linha que o Node escreveu, sem o carimbo do systemd na frente — e aí ferramentas de linha de
+comando voltam a funcionar:</p>
+<pre class="term">ana@192.0.2.10:~$ journalctl -u loja -o cat | tail -n 1
+{"quando":"2024-11-29T03:13:20.000Z","nivel":"erro","evento":"requisicao.falhou","requestId":"19483a5c-2f29-4e15-a126-56341788d3f9","status":404,"rota":"/nao-existe"}
+ana@192.0.2.10:~$ journalctl -u loja -o cat --since "10 min ago" | jq -r 'select(.nivel=="erro") | .evento' | sort | uniq -c
+      3 requisicao.falhou
+      2 pagamento.falhou</pre>
+<p>A caixa desta aula não roda <code>journalctl</code> nem <code>jq</code>: o bloco acima é transcrição de um
+servidor. O que importa é o encadeamento: <code>jq -r</code> lê cada linha como JSON, <code>select</code>
+filtra pelo campo <code>nivel</code>, <code>.evento</code> extrai o nome, e <code>sort | uniq -c</code>
+conta. Nenhuma expressão regular, e o resultado é uma tabela.</p>
+<p>Para investigar um caso específico, o caminho é o contrário: pegue o <code>requestId</code> que o cliente
+mandou e filtre por ele. <code>journalctl -u loja -o cat | jq -c 'select(.requestId=="…")'</code> devolve a
+história inteira daquela requisição, na ordem, mesmo que ela tenha acontecido no meio de mil outras.</p>
+
+<h2>8. O log do proxy e o seu, com o mesmo id</h2>
+<p>O nginx também escreve log — uma linha por requisição, no formato que ele chama de <em>access log</em>.
+Essa linha e a do Node contam a mesma história por ângulos diferentes: o proxy sabe o IP do cliente e o tempo
+total; o Node sabe o que a aplicação fez. Sem um id comum, juntar as duas é adivinhação por horário.</p>
+<p>O nginx tem uma variável pronta para isso: <code>$request_id</code>. Ela entra no formato do log e vai
+também como cabeçalho para o Node — a transcrição é de um servidor, porque a caixa desta aula não roda
+nginx:</p>
+<pre class="term">ana@192.0.2.10:~$ cat /etc/nginx/conf.d/log.conf
+log_format loja '$remote_addr "$request_id" $status $request_time "$request"';
+access_log /var/log/nginx/loja.log loja;
+ana@192.0.2.10:~$ tail -n 1 /var/log/nginx/loja.log
+203.0.113.9 "3f9a1c2b7d4e4a51" 404 0.002 "GET /nao-existe HTTP/1.1"</pre>
+<p>Do lado do proxy, basta repassar o valor: <code>proxy_set_header X-Request-Id $request_id;</code> dentro
+do <code>location</code>, como qualquer outro cabeçalho de <a href="reverse-proxy.html">Reverse proxy</a>. Do
+lado do Node, a mudança é uma linha: usar o id que chegou, e gerar um só quando não veio nenhum.</p>
+<pre class="term">const http = require('node:http');
+const crypto = require('node:crypto');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const requestId = req.headers['x-request-id'] || crypto.randomUUID();
+  console.log(JSON.stringify({ evento: 'requisicao.recebida', requestId }));
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await (await fetch('http://loja.test:3000/', { headers: { 'x-request-id': 'abc123' } })).text();
+  await (await fetch('http://loja.test:3000/')).text();
+  servidor.close();
+});
+
+$ node reusaId.js
+{"evento":"requisicao.recebida","requestId":"abc123"}
+{"evento":"requisicao.recebida","requestId":"19cf53c6-6a55-4f5b-a026-ac09ac4c9e74"}</pre>
+<p>A primeira linha reaproveita o id do proxy; a segunda gerou um, porque não veio cabeçalho. A partir daí,
+procurar <code>"abc123"</code> nos dois arquivos devolve a linha do nginx <strong>e</strong> a linha do Node da
+mesma requisição — o que resolve o caso clássico de “o cliente diz que deu erro e o log da aplicação não tem
+nada”: se a linha só existe no nginx, a requisição não chegou no Node, e o problema é antes dele.</p>
+
+<h2>Formas diferentes de escrever log</h2>
+<p>O destino é o mesmo — uma linha por evento —, e o que muda é quem monta o JSON e o que já vem pronto.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Opções para logar</caption>
+<thead>
+<tr><th>Forma</th><th>Como fica</th><th>Vantagem</th><th>Custo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log</code> + <code>JSON.stringify</code></td><td>função de dez linhas, como a da seção 2</td><td>zero dependência, transparente</td><td>você cuida de nível, data e máscara</td></tr>
+<tr><td><code>pino</code></td><td><code>pino().info({ id }, 'pedido.criado')</code></td><td>rápido, níveis prontos, integração com transporte</td><td>mais uma dependência</td></tr>
+<tr><td><code>winston</code></td><td>transports e formatos configuráveis</td><td>flexível, muitos destinos</td><td>configuração maior</td></tr>
+<tr><td>plataforma / coletor</td><td>o provedor lê o stdout</td><td>busca, gráfico e alerta prontos</td><td>dependência de serviço externo</td></tr>
+</tbody>
+</table>
+</div>
+<p>Biblioteca de log não é obrigatória, e começar com a função de dez linhas é uma escolha defensável: o
+formato é seu, e migrar para <code>pino</code> depois é trocar a função, não reescrever as chamadas — desde
+que você tenha mantido a assinatura <code>(nivel, evento, dados)</code>.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: JSON com duas camadas de <code>stringify</code></strong>
+<p>Alguém serializou o objeto duas vezes — uma ao montar, outra ao gravar. A linha é JSON válido, mas o
+conteúdo é uma string, e o <code>jq</code> não acha campo nenhum:</p>
+<pre class="term">const duplo = JSON.stringify(JSON.stringify({ nivel: 'info' }));
+
+console.log('duplo:', duplo);
+console.log('tipo depois do parse:', typeof JSON.parse(duplo));
+
+$ node duplo.js
+duplo: "{\"nivel\":\"info\"}"
+tipo depois do parse: string</pre>
+<p>O sintoma é um filtro que nunca casa: <code>.nivel</code> não existe no nível de cima. O conserto é
+remover o <code>stringify</code> sobrando — a linha inteira já é serializada uma vez só.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: linha de texto livre no meio do JSON</strong>
+<p>Um <code>console.log('chegou aqui')</code> esquecido no meio do código quebra o leitor de log:</p>
+<pre class="term">SyntaxError: Unexpected token 'p', "pedido 7 criado" is not valid JSON</pre>
+<p>Um <code>parse</code> sem <code>try</code> derruba o programa inteiro por causa dessa linha. A defesa é
+dupla: ler com <code>try</code>/<code>catch</code> e contar as inválidas, e revisar o código para que todo
+log passe pela função de log — nunca por <code>console.log</code> direto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a senha no log</strong>
+<p>Um objeto de depuração foi logado inteiro “só para ver o que chegou”:</p>
+<pre class="term">{"evento":"login.tentativa","email":"ana@loja.test","senha":"s3nh4-secreta"}</pre>
+<p>A linha fica no journal, no arquivo de log e em todo backup do servidor. O conserto é imediato (mascarar),
+mas o passado continua lá: trate o segredo como comprometido e troque. Vale a regra: log liste campos, não
+despeje objeto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: sem <code>requestId</code>, sem história</strong>
+<p>Cinco requisições ao mesmo tempo e só a mensagem no log. Não há como saber quais linhas andam juntas:</p>
+<pre class="term">{"nivel":"erro","evento":"pagamento.falhou"}
+{"nivel":"erro","evento":"pagamento.falhou"}
+{"nivel":"erro","evento":"pagamento.falhou"}</pre>
+<p>São três clientes diferentes ou o mesmo cliente três vezes? A resposta não está no log — e inventar
+significa olhar o horário e torcer. Com <code>requestId</code> por requisição, cada tripla vira um caso
+separado, identificável no suporte.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o log que enche o disco</strong>
+<p>Sem rotação, o arquivo cresce até o disco acabar — e aí a loja cai por um motivo que não tem nada a ver
+com a loja:</p>
+<pre class="term">ana@192.0.2.10:~$ df -h /var/log | tail -1
+/dev/sda1        20G   20G     0 100% /
+ana@192.0.2.10:~$ sudo du -sh /var/log/loja.log
+18G	/var/log/loja.log</pre>
+<p>Com systemd, isso não acontece por padrão: o journal tem limite próprio e roda limpeza sozinho
+(<code>journalctl --vacuum-size=500M</code> ajusta). Já log escrito em arquivo pela aplicação precisa de
+<code>logrotate</code> — e de alguém lembrando que ele existe.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos de um evento</caption>
+<thead>
+<tr><th>Campo</th><th>Exemplo</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td><code>quando</code></td><td><code>2024-11-29T03:13:20.000Z</code></td><td>ISO 8601 em UTC: comparável entre máquinas</td></tr>
+<tr><td><code>nivel</code></td><td><code>info</code> / <code>erro</code></td><td>primeiro filtro de qualquer leitor</td></tr>
+<tr><td><code>evento</code></td><td><code>pagamento.falhou</code></td><td>nome estável, nunca frase</td></tr>
+<tr><td><code>requestId</code></td><td><code>19cf53c6-…</code></td><td>liga as linhas da mesma requisição</td></tr>
+<tr><td>dados do evento</td><td><code>id</code>, <code>motivo</code></td><td>o que se quer contar ou filtrar</td></tr>
+<tr><td>versão do código</td><td><code>1.0.0</code></td><td>saber qual deploy gerou a linha</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Comandos para ler o log no servidor</caption>
+<thead>
+<tr><th>Comando</th><th>Devolve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>journalctl -u loja -o cat</code></td><td>a linha crua, sem carimbo do systemd</td></tr>
+<tr><td><code>journalctl -u loja -p err</code></td><td>só o que foi para o stderr</td></tr>
+<tr><td><code>journalctl -u loja --since "10 min ago"</code></td><td>recorte por tempo</td></tr>
+<tr><td><code>jq -r 'select(.nivel=="erro") | .evento'</code></td><td>só o nome dos eventos de erro</td></tr>
+<tr><td><code>jq -c 'select(.requestId=="…")'</code></td><td>a história de uma requisição</td></tr>
+<tr><td><code>sort | uniq -c</code></td><td>contagem por valor</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Unexpected token</code> ao ler o log</td><td>linha de texto livre no meio</td><td>logar só pela função e usar <code>try</code></td></tr>
+<tr><td><code>jq</code> não acha os campos</td><td><code>stringify</code> duplicado</td><td>serializar uma vez só</td></tr>
+<tr><td>senha em texto no log</td><td>objeto logado inteiro</td><td>listar campos e mascarar</td></tr>
+<tr><td>não dá para seguir uma requisição</td><td>falta <code>requestId</code></td><td>gerar por requisição e devolver no cabeçalho</td></tr>
+<tr><td>disco cheio</td><td>log em arquivo sem rotação</td><td><code>logrotate</code> ou journal com limite</td></tr>
+<tr><td>log de erro perdido no meio</td><td>tudo em stdout</td><td><code>console.error</code> para erro</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a chamada que gera o identificador único da requisição:
+<code>const requestId = crypto.<input data-answer="randomUUID">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a serialização de uma linha por evento:
+<code>console.log(<input data-answer="JSON.stringify">(registro));</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que uma linha JSON por evento é melhor que uma frase?</p>
+<label><input type="radio" name="q1"> Porque ocupa menos espaço em disco</label>
+<label><input type="radio" name="q1"> Porque cada informação tem nome, e o programa filtra e conta sem adivinhar o texto</label>
+<label><input type="radio" name="q1"> Porque o navegador exibe melhor</label>
+<label><input type="radio" name="q1"> Porque JSON é obrigatório no HTTP</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para que serve o <code>requestId</code> em cada linha?</p>
+<label><input type="radio" name="q2"> Para deixar o log mais bonito</label>
+<label><input type="radio" name="q2"> Para substituir o campo <code>nivel</code></label>
+<label><input type="radio" name="q2"> Para ligar todas as linhas de uma mesma requisição, mesmo com tráfego simultâneo</label>
+<label><input type="radio" name="q2"> Para o Node saber qual processo respondeu</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um campo <code>senha</code> apareceu no log em texto. Qual é a providência certa?</p>
+<label><input type="radio" name="q3"> Mascarar daqui para frente e tratar a senha como comprometida, trocando-a</label>
+<label><input type="radio" name="q3"> Apagar a linha do arquivo e seguir</label>
+<label><input type="radio" name="q3"> Diminuir o nível de log para <code>erro</code></label>
+<label><input type="radio" name="q3"> Nada: log é interno</label>
+</div>
+
+<h2>Missão final: a linha solta que virou evento</h2>
+<p>O log da caixa escreve uma frase por linha, sem campo nenhum. Sua tarefa: trocar por um registro
+estruturado com <code>nivel</code>, <code>evento</code> e os dados — a saída não pode mais ter a frase
+<code>pedido 7 criado</code> e tem de mostrar o evento <code>pedido.criado</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:pedido.criado;;nao:pedido 7 criado">
+<p class="try-task"><strong>Missão:</strong> use <code>JSON.stringify</code> dentro de uma função
+<code>log(nivel, evento, dados)</code> e registre o evento <code>pedido.criado</code> com
+<code>{ id: 7, total: 42.5 }</code>.</p>
+<pre class="net">
+const pedido = { id: 7, total: 42.5 };
+console.log('pedido', pedido.id, 'criado');
+</pre>
+<pre class="out">
+pedido 7 criado
+</pre>
+<pre class="solucao">
+function log(nivel, evento, dados) {
+  console.log(JSON.stringify({ quando: new Date().toISOString(), nivel, evento, ...dados }));
+}
+
+const pedido = { id: 7, total: 42.5 };
+log('info', 'pedido.criado', { id: pedido.id, total: pedido.total });
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:erros: 2">
+<p class="try-task"><strong>Missão:</strong> o contador da caixa filtra por <code>'error'</code> e por isso
+acha zero. Corrija o filtro para o valor que o log usa — <code>'erro'</code> — e a saída tem de mostrar
+<code>erros: 2</code>.</p>
+<pre class="net">
+const linhas = [
+  '{"nivel":"info","evento":"pedido.criado","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":8}',
+  '{"nivel":"info","evento":"pedido.criado","id":8}'
+];
+
+const eventos = linhas.map((linha) =&gt; JSON.parse(linha));
+console.log('total:', eventos.length);
+console.log('erros:', eventos.filter((e) =&gt; e.nivel === 'error').length);
+</pre>
+<pre class="out">
+total: 4
+erros: 0
+</pre>
+<pre class="solucao">
+const linhas = [
+  '{"nivel":"info","evento":"pedido.criado","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":7}',
+  '{"nivel":"erro","evento":"pagamento.falhou","id":8}',
+  '{"nivel":"info","evento":"pedido.criado","id":8}'
+];
+
+const eventos = linhas.map((linha) =&gt; JSON.parse(linha));
+console.log('total:', eventos.length);
+console.log('erros:', eventos.filter((e) =&gt; e.nivel === 'erro').length);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Frase de log serve para ler uma vez; objeto por linha serve para filtrar, contar e agrupar mil vezes.</li>
+  <li>Uma linha JSON por evento, com <code>\n</code> no fim — nunca um objeto espalhado em várias linhas.</li>
+  <li>Os campos fixos são <code>quando</code> (ISO, UTC), <code>nivel</code>, <code>evento</code> e <code>requestId</code>.</li>
+  <li><code>crypto.randomUUID()</code> dá o identificador da requisição; devolva no cabeçalho <code>x-request-id</code>.</li>
+  <li>Erro vai por <code>console.error</code> (stderr); o resto, por <code>console.log</code> (stdout).</li>
+  <li>Senha, token, cartão e query string com token nunca vão para o log — liste campos e mascare.</li>
+  <li>Ler o log é <code>JSON.parse</code> com <code>try</code>, <code>filter</code> e <code>Map</code>; no servidor, <code>journalctl -o cat</code> mais <code>jq</code>.</li>
+  <li><code>stringify</code> duplicado e <code>console.log</code> fora da função são os dois erros que quebram o formato.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

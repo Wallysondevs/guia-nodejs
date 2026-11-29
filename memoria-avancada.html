@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memória | Guia Node.js</title>
+<meta name="description" content="Memória no Node.js: process.memoryUsage, vazamento por closure, cache sem limite, listeners acumulados, --max-old-space-size e como medir o que o processo guarda.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Memória</span></h1>
+<p class="intro">Toda madrugada, o servidor da Ana reiniciava sozinho, e o painel mostrava a mesma curva:
+o processo subia de 180 MB para 1,4 GB ao longo do dia e caía quando morria. “O Node vaza memória”, ela
+concluiu, e passou a procurar o culpado no lugar errado — no <code>require</code>, no framework, no próprio
+Node. O culpado estava em três estruturas que ela mesma tinha escrito: um histórico de pedidos que só
+recebia, um cache que nunca esquecia e um emissor de eventos que ganhava um ouvinte novo a cada requisição.
+Nesta aula você aprende a ler os números da memória e a achar o que o seu código está segurando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Ler os quatro números de <code>process.memoryUsage()</code> e o que cada um mede.</li>
+  <li>Por que uma closure segura memória mesmo depois de a função terminar.</li>
+  <li>Cache sem limite: o vazamento com nome bonito.</li>
+  <li>Ouvintes de evento que se acumulam a cada requisição e o <code>listenerCount</code>.</li>
+  <li>O teto do heap e o que <code>--max-old-space-size</code> muda (e não muda).</li>
+  <li>Medir o que o processo guarda em itens e bytes, não em “parece que subiu”.</li>
+  <li>Os erros: fila sem saída, cache que nunca acerta e medir memória no lugar errado.</li>
+</ul>
+</div>
+
+<h2>A ideia: o depósito da loja</h2>
+<p>A loja da Ana tem um depósito. O que entra e sai no mesmo dia não é problema; o que entra e nunca sai
+ocupa a prateleira para sempre, até não caber mais nada. Ninguém precisa de um “vazamento” para encher o
+depósito: basta guardar tudo o que chega e nunca jogar nada fora. E há uma terceira categoria, a mais
+traiçoeira: a caixa que ninguém sabe que está lá — ficou atrás da estante, e ainda assim ocupa espaço.</p>
+<p>No Node, quem decide o que sai do depósito é o <strong>coletor de lixo</strong> (garbage collector, GC). Ele
+varre a memória e leva embora o que ninguém mais referencia: a variável de uma função que terminou, o objeto
+que ninguém aponta. O que ele <em>não</em> leva é o que continua alcançável — uma lista que cresce, um cache
+que ninguém limpa, um ouvinte registrado para sempre. Para o coletor, isso não é lixo: é dado vivo, e ele
+respeita.</p>
+<p>Por isso o diagnóstico começa com uma pergunta diferente da que a Ana fez: não é “o Node vaza?”, é
+“quem ainda está segurando isto?”. As três seções do meio desta aula são três respostas diferentes para essa
+pergunta, todas com o mesmo formato — guardar, medir o tamanho, cortar a causa.</p>
+
+<h2>1. O problema: quatro números e nenhuma pista</h2>
+<p>O primeiro lugar para olhar é <code>process.memoryUsage()</code>. Ele devolve um objeto com quatro
+números, em bytes:</p>
+<pre class="term">const m = process.memoryUsage();
+for (const chave of Object.keys(m)) {
+  console.log(chave + ': ' + (m[chave] / 1024 / 1024).toFixed(1) + ' MB');
+}
+
+$ node memoria.js
+rss: 48.0 MB
+heapTotal: 9.0 MB
+heapUsed: 6.0 MB
+external: 2.0 MB</pre>
+<p>Quatro números que medem coisas diferentes, e confundi-los leva a conclusões erradas. <code>rss</code> é
+o que o sistema operacional emprestou ao processo, incluindo código compilado, buffers e o que o GC ainda não
+devolveu; <code>heapUsed</code> é o que está vivo no heap do JavaScript agora. Num servidor saudável,
+<code>rss</code> sobe e desce em degraus e <code>heapUsed</code> volta ao mesmo patamar depois de uma coleta
+— o que não volta nunca é o que preocupa.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>rss</code></dt>
+  <dd><em>Resident set size</em>: a memória que o processo ocupa de fato, em bytes. É o número que o
+  <code>top</code> mostra e o que o seu servidor cobra; cresce com buffers, com código compilado e com o heap.</dd>
+  <dt data-n="2"><code>heapTotal</code> / <code>heapUsed</code></dt>
+  <dd>Quanto o V8 reservou para objetos JavaScript e quanto disso está em uso. A diferença é espaço livre
+  dentro da reserva; quando <code>heapUsed</code> encosta em <code>heapTotal</code>, o V8 pede mais ao sistema.</dd>
+  <dt data-n="3"><code>external</code></dt>
+  <dd>Memória de objetos que vivem fora do heap do JavaScript — <code>Buffer</code>, <code>ArrayBuffer</code>,
+  dados de <code>fs</code> e de rede. Um arquivo grande lido com <code>readFile</code> aparece aqui.</dd>
+  <dt data-n="4"><code>/ 1024 / 1024</code></dt>
+  <dd>Bytes viram megabytes. Não há unidade no retorno: são bytes crus, e imprimir sem dividir dá números de
+  sete dígitos que ninguém lê.</dd>
+</dl>
+<p><strong>Na caixa do guia esses quatro números não se mexem.</strong> O processo do laboratório é pequeno e
+fixo, então medir “megabytes” aqui não mostraria nada. É por isso que o resto da aula mede o que dá para
+medir de verdade em qualquer lugar: <em>quantos objetos o seu código está segurando</em>. Número de itens é o
+primeiro sintoma de retenção, e ele é honesto no laboratório e no servidor.</p>
+
+<h2>2. A closure que segura o histórico para sempre</h2>
+<p>O primeiro suspeito é uma função que devolve outra e mantém um array no meio do caminho. A função de fora
+termina, mas o array continua vivo porque a função de dentro ainda o referencia — e ela é chamada a cada
+pedido:</p>
+<pre class="term">function criarContador() {
+  const historico = [];
+  return function registrar(pedido) {
+    historico.push({ id: pedido, quando: Date.now() });
+    return historico.length;
+  };
+}
+
+const registrar = criarContador();
+for (let i = 1; i &lt;= 10000; i++) registrar(i);
+console.log('retidos no histórico: ' + registrar(10001));
+
+$ node closure.js
+retidos no histórico: 10001</pre>
+<p>Dez mil e um objetos que ninguém vai ler de novo, todos alcançáveis pela closure. O coletor não toca neles:
+para ele, são dados vivos. Nenhuma linha desse código parece errada — guardar o histórico num array fechado é
+o jeito natural de escrever — e é exatamente por isso que esse vazamento sobrevive a revisão de código.</p>
+<p>O conserto não é “guardar menos”: é ter um limite, um prazo ou um lugar fora da memória. Com limite, o
+array vira uma janela deslizante:</p>
+<pre class="term">function criarHistorico(limite) {
+  const historico = [];
+  return (pedido) =&gt; {
+    historico.push(pedido);
+    if (historico.length &gt; limite) historico.shift();
+    return historico.length;
+  };
+}
+
+const registrar = criarHistorico(100);
+for (let i = 1; i &lt;= 10000; i++) registrar({ id: i });
+console.log('retidos: ' + registrar({ id: 10001 }));
+
+$ node janela.js
+retidos: 100</pre>
+<p><code>shift</code> tira o mais antigo e devolve o espaço. O número para de crescer, e o programa passa a
+ter um teto previsível — 100 pedidos de histórico é uma decisão de produto, não um detalhe de implementação.
+A variante mais comum em servidor é trocar o array por uma escrita em arquivo ou por uma tabela no banco:
+histórico é dado que precisa sobreviver ao processo, e memória não é lugar para ele.</p>
+
+<div class="trynode" data-modo="js" data-goal="nao:10001;;texto:retidos: 100">
+<p class="try-task"><strong>Missão:</strong> o histórico abaixo guarda tudo e imprime
+<code>retidos: 10001</code>. Faça a saída ser <code>retidos: 100</code>, mantendo só os cem últimos
+pedidos.</p>
+<pre class="net">
+const historico = [];
+function registrar(pedido) {
+  historico.push(pedido);
+  return historico.length;
+}
+for (let i = 1; i &lt;= 10000; i++) registrar(i);
+console.log('retidos: ' + registrar(10001));
+</pre>
+<pre class="out">
+retidos: 10001
+</pre>
+<pre class="solucao">
+const historico = [];
+const LIMITE = 100;
+function registrar(pedido) {
+  historico.push(pedido);
+  if (historico.length &gt; LIMITE) historico.shift();
+  return historico.length;
+}
+for (let i = 1; i &lt;= 10000; i++) registrar(i);
+console.log('retidos: ' + registrar(10001));
+</pre>
+</div>
+
+<h2>3. Cache sem limite: o vazamento com nome bonito</h2>
+<p>O segundo suspeito tem álibi: é cache, e cache é otimização. O problema é que um <code>Map</code> sem
+limite é uma closure sem limite com um nome respeitável:</p>
+<pre class="term">const cache = new Map();
+
+function buscarComCache(chave) {
+  if (cache.has(chave)) return cache.get(chave);
+  const valor = { chave, dados: 'x'.repeat(100) };
+  cache.set(chave, valor);
+  return valor;
+}
+
+for (let i = 0; i &lt; 5000; i++) buscarComCache('produto-' + i);
+console.log('chaves no cache: ' + cache.size);
+console.log('heapUsed: ' + (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1) + ' MB');
+
+$ node cache.js
+chaves no cache: 5000
+heapUsed: 6.0 MB</pre>
+<p>Cinco mil chaves e nenhuma expiração: cada produto visitado uma vez fica para sempre. O conserto é o mesmo
+raciocínio da janela deslizante, aplicado à chave mais antiga:</p>
+<pre class="term">const cache = new Map();
+const LIMITE = 1000;
+
+function guardar(chave, valor) {
+  cache.set(chave, valor);
+  if (cache.size &gt; LIMITE) {
+    const maisAntiga = cache.keys().next().value;
+    cache.delete(maisAntiga);
+  }
+}
+
+for (let i = 0; i &lt; 5000; i++) guardar('produto-' + i, { id: i });
+console.log('chaves: ' + cache.size);
+
+$ node cacheLimitado.js
+chaves: 1000</pre>
+<p><code>cache.keys()</code> devolve um iterador na ordem de inserção, e <code>.next().value</code> pega a
+chave mais antiga — é a versão de uma linha do “descarte o mais velho” (LRU aproximado). O tamanho do cache
+deixa de ser uma surpresa e passa a ser uma constante que você escolheu. Prazo e invalidação, que importam
+tanto quanto o limite, são o assunto de <a href="cache-em-memoria.html">Cache em memória</a>.</p>
+
+<h2>4. Ouvintes de evento que se acumulam</h2>
+<p>O terceiro suspeito não guarda dado nenhum: guarda <strong>funções</strong>. Registrar um ouvinte dentro
+do handler de uma rota significa registrar de novo a cada requisição — e o emissor guarda todos:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+const emissor = new EventEmitter();
+
+function atender(id) {
+  emissor.on('pedido', () =&gt; {});     // registra um ouvinte novo em cada pedido
+  emissor.emit('pedido', id);
+}
+
+for (let i = 1; i &lt;= 15; i++) atender(i);
+console.log('listeners: ' + emissor.listenerCount('pedido'));
+
+$ node ouvintes.js
+listeners: 15</pre>
+<p>Quinze pedidos, quinze funções guardadas — e cada uma segura o escopo em que foi criada, com o
+<code>id</code>, o <code>req</code>, o que estiver ali. Num servidor que atende mil pedidos por minuto, o
+emissor vira o maior objeto do processo em algumas horas. <code>listenerCount</code> é o termômetro: ele deve
+ser constante, não proporcional ao tráfego.</p>
+<p>O conserto é registrar uma vez, fora do caminho do pedido:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+const emissor = new EventEmitter();
+
+emissor.on('pedido', (id) =&gt; console.log('pedido ' + id + ' avisado'));
+
+function atender(id) {
+  emissor.emit('pedido', id);
+}
+
+atender(1);
+atender(2);
+console.log('listeners: ' + emissor.listenerCount('pedido'));
+
+$ node umOuvinte.js
+pedido 1 avisado
+pedido 2 avisado
+listeners: 1</pre>
+<p>Quando o ouvinte precisa ser diferente por pedido, o padrão é registrar no começo e remover no fim — ou
+usar <code>once</code>, que se remove sozinho depois da primeira chamada. O que não pode é o número de
+ouvintes crescer com o número de pedidos: essa é a assinatura de um vazamento de eventos, e ela costuma vir
+acompanhada do aviso <code>MaxListenersExceededWarning</code> quando passa de dez no mesmo evento.</p>
+
+<h2>5. O teto do heap: <code>--max-old-space-size</code></h2>
+<p>O V8 reserva um espaço máximo para objetos JavaScript e, quando o heap encosta no teto, o processo
+<strong>morre</strong> em vez de pedir mais memória ao sistema. O padrão depende da máquina (na casa de 2 GB
+nos computadores comuns); o teto se ajusta na linha de comando:</p>
+<pre>$ node --max-old-space-size=512 app.js
+$ node --max-old-space-size=512 --max-semi-space-size=16 app.js
+$ node -e "console.log(process.memoryUsage().heapTotal / 1024 / 1024 + ' MB')"</pre>
+<p>A primeira linha limita o heap antigo a 512 MB; a segunda também mexe no espaço jovem, onde nascem os
+objetos de vida curta. A terceira mostra a reserva atual, útil para saber de onde se está partindo. Estourar
+o teto produz uma linha que não deixa dúvida:
+<code>FATAL ERROR: Reached heap limit — JavaScript heap out of memory</code> — e o processo termina com código
+diferente de zero, sem passar pelo seu <code>try/catch</code>.</p>
+<p><strong>Esta parte não roda na caixa do guia:</strong> o motor não aceita flags do V8 e o heap dele não
+cresce, então não há o que estourar. Os comandos acima são do seu terminal. E o ponto importante não é a
+flag: aumentar o teto não conserta um vazamento — só adia o reinício. Um processo que cresce sem parar vai
+encher qualquer teto que você der; o trabalho é achar quem segura, como nas três seções anteriores.</p>
+
+<h2>6. Medir o que você guarda, em itens e bytes</h2>
+<p>Se o número de itens é o sintoma, o tamanho em bytes é a conta que fecha o orçamento. Dá para estimar com
+<code>Buffer.byteLength</code> sobre uma amostra:</p>
+<pre class="term">const cache = new Map();
+for (let i = 0; i &lt; 500; i++) {
+  cache.set('p' + i, { nome: 'Caneca ' + i, preco: 29.9, estoque: 12 });
+}
+
+const primeiro = [...cache.values()][0];
+const bytesPorItem = Buffer.byteLength(JSON.stringify(primeiro));
+console.log('itens: ' + cache.size);
+console.log('bytes por item: ' + bytesPorItem);
+console.log('estimado: ' + ((bytesPorItem * cache.size) / 1024).toFixed(1) + ' KB');
+
+$ node orcamento.js
+itens: 500
+bytes por item: 45
+estimado: 22.0 KB</pre>
+<p>A estimativa é grosseira — o objeto na memória ocupa mais que o JSON dele, porque cada propriedade tem
+overhead — mas serve para a pergunta certa: <em>cabe?</em>. Cinquenta mil chaves a 45 bytes são 2 MB de JSON,
+talvez 8 MB de heap: cabe. Cinquenta mil chaves com um arquivo de 200 KB cada são 10 GB: não cabe, e nenhum
+<code>--max-old-space-size</code> salva. Medir antes de guardar é o que evita descobrir no gráfico.</p>
+<p>Para investigar um processo que já está grande, a ferramenta é o <em>heap snapshot</em>:
+<code>node --heapsnapshot-signal=SIGUSR2</code> grava um retrato do heap quando você manda o sinal, e o
+retrato abre no Chrome DevTools, na aba <em>Memory</em>. Lá você vê quantos objetos de cada tipo existem e
+quem os referencia — é o mesmo raciocínio das seções anteriores, com o mapa completo.
+<a href="memoria.html">Memória</a> cobre o dia a dia do heap; esta aula fica com o diagnóstico.</p>
+
+<h2>Formas diferentes de olhar a memória</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As ferramentas, do mais barato ao mais caro</caption>
+<thead>
+<tr><th>Ferramenta</th><th>Mostra</th><th>Roda na caixa?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.memoryUsage()</code></td><td>quatro números em bytes</td><td>sim (fixos no laboratório)</td><td>saber se o processo cresce</td></tr>
+<tr><td>contadores (<code>.size</code>, <code>.length</code>)</td><td>quantos objetos você guarda</td><td>sim</td><td>achar retenção no seu código</td></tr>
+<tr><td><code>listenerCount</code></td><td>quantos ouvintes por evento</td><td>sim</td><td>suspeitar de vazamento de eventos</td></tr>
+<tr><td><code>--heapsnapshot-signal</code></td><td>retrato do heap em arquivo</td><td>não</td><td>saber quem referencia o quê</td></tr>
+<tr><td><code>--max-old-space-size</code></td><td>muda o teto do heap</td><td>não</td><td>processo legítimo que precisa de mais espaço</td></tr>
+</tbody>
+</table>
+</div>
+<p>O caminho é sempre do barato para o caro. Um contador de tamanho no log responde 80% dos casos e custa uma
+linha; o retrato do heap responde o resto e custa um processo parado, um arquivo de centenas de megabytes e
+uma sessão de DevTools. Guarde o retrato para quando os números apontarem que existe retenção e você não
+souber onde.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a fila que entra e não sai</strong>
+<p>Uma fila de trabalhos com <code>push</code> na entrada e nenhum <code>shift</code> na saída cresce para
+sempre — mesmo que cada item já tenha sido processado:</p>
+<pre class="term">const fila = [];
+for (let i = 0; i &lt; 3000; i++) {
+  fila.push({ id: i, tarefa: 'enviar e-mail' });
+  if (fila[i].id % 2 === 0) {
+    // processado, mas continua na fila
+  }
+}
+console.log('na fila: ' + fila.length);
+console.log('processados e esquecidos: ' + fila.filter((t) =&gt; t.id % 2 === 0).length);
+
+$ node fila.js
+na fila: 3000
+processados e esquecidos: 1500</pre>
+<p>Mil e quinhentos itens que já cumpriram o papel continuam na memória porque ninguém os tirou da estrutura.
+Fila de verdade tem <code>shift</code>, <code>splice</code> ou um índice de leitura que avança; “processado” e
+“esquecido” precisam ser a mesma coisa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o cache que nunca acerta</strong>
+<p>A chave do cache ganhou o número da consulta no fim. Cada pedido gera uma chave nova, o cache nunca
+encontra nada e nunca para de crescer:</p>
+<pre class="term">const cache = new Map();
+let acertos = 0;
+let seq = 0;
+
+function buscar(produto) {
+  const chave = produto + '-' + (++seq);      // chave nova a cada chamada
+  if (cache.has(chave)) acertos++;
+  cache.set(chave, { produto });
+  return chave;
+}
+
+for (let i = 0; i &lt; 1000; i++) buscar('Caneca');
+console.log('chaves: ' + cache.size);
+console.log('acertos: ' + acertos);
+
+$ node chaveErrada.js
+chaves: 1000
+acertos: 0</pre>
+<p>Mil chaves e zero acertos: o cache não é cache, é um histórico de tudo o que passou, e o custo de mantê-lo
+é puro prejuízo. Chave de cache é o identificador do <em>dado</em> — o id do produto, o caminho, o filtro —,
+nunca algo que muda a cada chamada. Vale desconfiar de qualquer cache com taxa de acerto zero.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o histórico que guarda o corpo inteiro</strong>
+<p>Guardar o pedido inteiro parece inofensivo até a conta ser feita com o corpo junto:</p>
+<pre class="term">const historico = [];
+const corpo = JSON.stringify({ itens: new Array(200).fill('Caneca'), observacao: 'x'.repeat(400) });
+
+for (let i = 0; i &lt; 500; i++) historico.push({ id: i, corpo });
+
+const bytes = historico.reduce((s, h) =&gt; s + Buffer.byteLength(h.corpo), 0);
+console.log('registros: ' + historico.length);
+console.log('bytes por registro: ' + Buffer.byteLength(corpo));
+console.log('total guardado: ' + (bytes / 1024 / 1024).toFixed(1) + ' MB');
+
+$ node corpo.js
+registros: 500
+bytes por registro: 2227
+total guardado: 1.1 MB</pre>
+<p>Quinhentos registros e 1,1 MB, com 2 227 bytes cada — por causa de um campo que ninguém lê. O histórico precisava do id e da
+data; o corpo foi junto porque era mais fácil guardar o objeto inteiro. Guardar o mínimo é a forma mais
+barata de reduzir memória: guarde <code>{ id, quando }</code>, não o <code>req</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: medir memória uma vez e concluir</strong>
+<p>Uma leitura de <code>process.memoryUsage()</code> num momento qualquer diz muito pouco: o número pode
+estar alto por causa de uma coleta que ainda não aconteceu, ou baixo porque ela acabou de acontecer. O
+sintoma de vazamento é a <strong>tendência</strong> — o mesmo patamar depois de coletar, dia após dia, ou um
+piso que sobe a cada ciclo. Meça em intervalos regulares, guarde as amostras e compare os vales, não os
+picos; e se possível meça depois de forçar uma coleta com <code>--expose-gc</code>, em ambiente de teste,
+nunca em produção.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os quatro números</caption>
+<thead>
+<tr><th>Campo</th><th>O que é</th><th>Sobe com</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rss</code></td><td>memória ocupada pelo processo</td><td>buffers, código, heap</td></tr>
+<tr><td><code>heapTotal</code></td><td>heap reservado pelo V8</td><td>pressão de alocação</td></tr>
+<tr><td><code>heapUsed</code></td><td>heap em uso agora</td><td>objetos vivos</td></tr>
+<tr><td><code>external</code></td><td>memória fora do heap JS</td><td><code>Buffer</code>, I/O</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que segura memória sem parecer</caption>
+<thead>
+<tr><th>Estrutura</th><th>Como saber</th><th>Como cortar</th></tr>
+</thead>
+<tbody>
+<tr><td>array em closure</td><td><code>array.length</code></td><td><code>shift</code> com limite</td></tr>
+<tr><td><code>Map</code> de cache</td><td><code>cache.size</code></td><td>TTL e limite de chaves</td></tr>
+<tr><td>ouvintes de evento</td><td><code>listenerCount(evento)</code></td><td>registrar uma vez, <code>once</code></td></tr>
+<tr><td>fila de trabalho</td><td><code>fila.length</code></td><td>remover ao processar</td></tr>
+<tr><td>histórico com objeto inteiro</td><td><code>Buffer.byteLength(JSON.stringify(x))</code></td><td>guardar só os campos usados</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>heapUsed</code> só sobe e não volta</td><td>estrutura que cresce sem limite</td><td>limite, TTL ou sair da memória</td></tr>
+<tr><td><code>rss</code> alto e <code>heapUsed</code> estável</td><td>buffers ou memória fora do heap</td><td>stream em vez de <code>readFile</code></td></tr>
+<tr><td><code>MaxListenersExceededWarning</code></td><td>ouvinte registrado por requisição</td><td>registrar uma vez</td></tr>
+<tr><td><code>FATAL ERROR: … heap out of memory</code></td><td>teto do heap atingido</td><td>achar a retenção; o teto não conserta</td></tr>
+<tr><td>cache com acerto zero</td><td>chave que muda a cada chamada</td><td>chave do dado, não do momento</td></tr>
+<tr><td>memória “vaza” só em produção</td><td>mais tráfego, mesmo vazamento</td><td>medir tendência, não pico</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para tirar o item mais antigo da janela deslizante:
+<code>if (historico.length &gt; limite) historico.<input data-answer="shift()|shift">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método do emissor diz quantos ouvintes existem para um evento?
+<code>emissor.<input data-answer="listenerCount">('pedido')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Um array guardado numa closure continua na memória porque:</p>
+<label><input type="radio" name="q1"> O coletor de lixo não roda em funções que devolvem função</label>
+<label><input type="radio" name="q1"> A closure ainda referencia o array, então ele está alcançável</label>
+<label><input type="radio" name="q1"> Arrays nunca são coletados no Node</label>
+<label><input type="radio" name="q1"> O <code>Map</code> impede a coleta</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Um processo morre com <code>JavaScript heap out of memory</code>. Qual é o conserto?</p>
+<label><input type="radio" name="q2"> Aumentar <code>--max-old-space-size</code> para 8 GB</label>
+<label><input type="radio" name="q2"> Reiniciar o processo toda madrugada</label>
+<label><input type="radio" name="q2"> Achar a estrutura que cresce e limitar o que ela guarda</label>
+<label><input type="radio" name="q2"> Trocar de versão do Node</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. <code>emissor.listenerCount('pedido')</code> cresce a cada requisição. O que isso indica?</p>
+<label><input type="radio" name="q3"> Um ouvinte novo sendo registrado dentro do caminho do pedido</label>
+<label><input type="radio" name="q3"> Que o evento está sendo emitido rápido demais</label>
+<label><input type="radio" name="q3"> Que o emissor precisa de mais memória</label>
+<label><input type="radio" name="q3"> Nada: o contador cresce por design</label>
+</div>
+
+<h2>Missão final: pôr limite no cache</h2>
+<p>O cache abaixo guarda cinco mil chaves e não esquece nenhuma. Ponha um teto de mil chaves, descartando a
+mais antiga, e faça a saída ser <code>chaves: 1000</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:chaves: 1000">
+<p class="try-task"><strong>Missão:</strong> limite o cache a 1000 chaves, descartando a mais antiga a cada
+inserção que estoure o teto.</p>
+<pre class="net">
+const cache = new Map();
+
+function guardar(chave, valor) {
+  cache.set(chave, valor);
+}
+
+for (let i = 0; i &lt; 5000; i++) guardar('p' + i, i);
+console.log('chaves: ' + cache.size);
+</pre>
+<pre class="out">
+chaves: 5000
+</pre>
+<pre class="solucao">
+const cache = new Map();
+const LIMITE = 1000;
+
+function guardar(chave, valor) {
+  cache.set(chave, valor);
+  if (cache.size &gt; LIMITE) cache.delete(cache.keys().next().value);
+}
+
+for (let i = 0; i &lt; 5000; i++) guardar('p' + i, i);
+console.log('chaves: ' + cache.size);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O coletor de lixo leva o que ninguém referencia; o que sobra na memória é o que o seu código ainda segura.</li>
+  <li><code>process.memoryUsage()</code> devolve <code>rss</code>, <code>heapTotal</code>, <code>heapUsed</code> e <code>external</code>, todos em bytes — divida para ler em MB.</li>
+  <li>Closure que guarda um array sem limite é vazamento: <code>length</code> que só cresce é o sintoma, <code>shift</code> com teto é o conserto.</li>
+  <li>Cache sem limite é o mesmo problema com nome bonito: <code>cache.size</code> precisa ser constante, não proporcional ao tráfego.</li>
+  <li><code>listenerCount</code> deve ser fixo; ouvinte registrado por requisição cresce até virar o maior objeto do processo.</li>
+  <li><code>--max-old-space-size</code> muda o teto do heap, não conserta vazamento: processo que cresce enche qualquer teto.</li>
+  <li>Meça tendência, não pico, e prefira contadores de itens e bytes a “parece que subiu”.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

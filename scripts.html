@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scripts | Guia Node.js</title>
+<meta name="description" content="Scripts do package.json no Node.js: npm start, npm run com nome próprio, o erro Missing script, os hooks pre e post, npm test e como passar argumentos depois de --.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Scripts</span> do projeto</h1>
+<p class="intro">A Ana tinha três comandos para lembrar: um para subir a loja, um para gerar o relatório do mês
+e um para rodar a conferência antes de fechar o caixa. Errava um por semana — e o pior era o do relatório, que
+precisava de uma opção comprida no fim e ela sempre trocava a ordem. Nesta aula você vai guardar comandos com
+nome dentro do <code>package.json</code>, chamá-los com <code>npm run</code>, entender os dois nomes especiais
+(<code>start</code> e <code>test</code>) e conhecer os ganchos <code>pre</code> e <code>post</code> que o npm
+executa sozinho.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um script e onde ele fica guardado.</li>
+  <li>A diferença entre <code>npm start</code> e <code>npm run &lt;nome&gt;</code>.</li>
+  <li>O erro <code>Missing script</code> e o que ele ensina sobre digitação.</li>
+  <li>Como o npm executa o comando do script, linha por linha.</li>
+  <li>Os ganchos <code>pre</code> e <code>post</code>, e a ordem em que rodam.</li>
+  <li>Como passar argumentos extras para o script com <code>--</code>.</li>
+  <li>Por que um script no <code>package.json</code> vale mais que um comando na cabeça.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno de receitas do balcão</h2>
+<p>Na cozinha da loja, a Ana não decora o modo de fazer o bolo: está escrito num caderno, com nome na capa —
+"bolo de cenoura", "torta de frango". Quando chega o pedido, ela diz o nome, não a receita. O caderno tem uma
+vantagem que a memória não tem: se a receita mudar, muda num lugar só, e todo mundo que pede aquele nome passa a
+fazer do jeito novo.</p>
+<p>O campo <code>scripts</code> do <code>package.json</code> é esse caderno. Cada chave é o nome do prato; cada
+valor é a receita, escrita como o comando que você digitaria no terminal. O <code>npm run</code> é a pessoa que
+ouve o nome e vai buscar a receita — e é por isso que o comando que você digita fica curto e o que roda embaixo
+pode ser comprido.</p>
+<p>Tem um detalhe do npm que confunde no começo: dois nomes do caderno ganham um atalho próprio, sem a palavra
+<code>run</code>. São <code>start</code> e <code>test</code>, os dois pratos que todo projeto tem. Todo o resto
+precisa de <code>npm run &lt;nome&gt;</code> — e é aí que a Ana errava o nome.</p>
+
+<h2>1. O problema: o comando que ninguém lembra</h2>
+<p>Rodar o relatório direto pelo Node funciona. O problema não é o programa, é a linha que a pessoa precisa
+digitar:</p>
+<pre class="term">$ cat &gt; relatorio.js &lt;&lt;'FIM'
+const mes = process.argv[2] || '2024-10';
+console.log('fechando o mês ' + mes);
+console.log('relatório gravado em dados/relatorio-' + mes + '.json');
+FIM
+$ node relatorio.js 2024-10
+fechando o mês 2024-10
+relatório gravado em dados/relatorio-2024-10.json</pre>
+<p>Duas coisas para lembrar em vinte caracteres: o arquivo e o argumento. Quem chega no projeto depois não sabe
+que existe, quem escreveu esquece em uma semana, e um erro de digitação no mês vira um arquivo com o nome
+errado. Nada disso é problema do programa — é problema de <em>como se chama o programa</em>.</p>
+<p>A solução tem uma linha e fica no <code>package.json</code>, o arquivo que já está ao lado do código e que todo
+mundo do projeto consegue ler.</p>
+
+<h2>2. <code>npm start</code>: o atalho que já existe</h2>
+<p>O projeto da Ana já nasceu com um script <code>start</code>, que roda o <code>app.js</code>. Chamar é uma
+palavra:</p>
+<pre class="term">$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana</pre>
+<p>A saída tem quatro linhas e três informações. <code>&gt; start</code> é o npm dizendo qual script ele
+escolheu; <code>&gt; node app.js</code> é o comando que ele vai executar; a linha em branco separa o aviso do npm
+da saída do programa; e <code>Loja da Ana</code> é o programa, finalmente.</p>
+<p>Quem nunca viu isso pode achar que o npm "fez" alguma coisa. Ele não fez: leu o <code>package.json</code>,
+achou a chave <code>start</code>, pegou o valor <code>node app.js</code> e rodou isso no terminal, do mesmo jeito
+que você. A diferença é que agora está escrito.</p>
+
+<h2>3. Um script com nome próprio</h2>
+<p>O relatório ganha um nome no caderno: uma entrada no <code>package.json</code>, apontando para o arquivo que
+faz o trabalho. Depois, uma chamada:</p>
+<pre class="term">$ cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node app.js",
+    "relatorio": "node relatorio.js"
+  }
+}
+FIM
+$ cat &gt; relatorio.js &lt;&lt;'FIM'
+const mes = process.argv[2] || '2024-10';
+console.log('fechando o mês ' + mes);
+console.log('relatório gravado em dados/relatorio-' + mes + '.json');
+FIM
+$ npm run relatorio
+&gt; relatorio
+&gt; node relatorio.js
+
+fechando o mês 2024-10
+relatório gravado em dados/relatorio-2024-10.json</pre>
+<p>Repare na diferença de forma: <code>start</code> não precisa do <code>run</code>; <code>relatorio</code>
+precisa. O nome do script é livre — pode ter hífen, dois pontos, o que fizer sentido —, mas os dois nomes
+especiais são reservados: <code>start</code> e <code>test</code> são chamados direto pelo npm.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>"relatorio"</code></dt>
+  <dd>O nome do atalho, do lado esquerdo do par. É o que você digita depois de <code>npm run</code>. Minúsculo,
+  sem espaço, curto — é um nome de comando, e a memória das pessoas agradece.</dd>
+  <dt data-n="2"><code>"node relatorio.js"</code></dt>
+  <dd>A receita, do lado direito. É um comando de terminal escrito como texto; o npm o executa no shell, com a
+  pasta do projeto como ponto de partida. Pode ter opções, como <code>node --watch app.js</code>.</dd>
+  <dt data-n="3"><code>npm run relatorio</code></dt>
+  <dd>A chamada. Sem o <code>run</code>, o npm procuraria um comando chamado <code>relatorio</code> (e não
+  acharia); com <code>run</code>, ele procura a chave no <code>scripts</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:&gt; relatorio;;texto:outubro fechado">
+<p class="try-task"><strong>Missão:</strong> o <code>relatorio.js</code> existe, mas o atalho não está no
+<code>package.json</code> e o npm reclama. Acrescente o script <code>relatorio</code> e rode de novo até aparecer
+<code>&gt; relatorio</code> e <code>outubro fechado</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "start": "node app.js"
+  }
+}
+FIM
+cat &gt; relatorio.js &lt;&lt;'FIM'
+console.log('outubro fechado');
+FIM
+npm run relatorio
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; relatorio.js &lt;&lt;'FIM'
+$ npm run relatorio
+npm error Missing script: "relatorio"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "start": "node app.js",
+    "relatorio": "node relatorio.js"
+  }
+}
+FIM
+cat &gt; relatorio.js &lt;&lt;'FIM'
+console.log('outubro fechado');
+FIM
+npm run relatorio
+</pre>
+</div>
+
+<h2>4. O nome que não existe: <code>Missing script</code></h2>
+<p>Pedir um script que não está no caderno tem uma resposta própria, e ela é curta:</p>
+<pre class="term">$ npm run build
+npm error Missing script: "build"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run</pre>
+<p>Quatro linhas, todas de diagnóstico. A primeira é o fato: não existe script chamado <code>build</code>. A
+segunda é só uma linha em branco do npm. A terceira e a quarta apontam o caminho: rode <code>npm run</code> para
+ver a lista.</p>
+<p>O erro mais comum por trás dessa mensagem é digitação — <code>relatorioo</code>, <code>relatório</code> com
+acento, <code>Relatorio</code> com maiúscula. O nome do script é comparado letra por letra: acento e maiúscula
+fazem diferença, e o npm não tenta adivinhar o que você quis dizer.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:outubro fechado;;ok:">
+<p class="try-task"><strong>Missão:</strong> o script existe, e o comando está com uma letra a mais. Corrija a
+chamada para o relatório rodar de verdade, sem nenhum erro.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "relatorio": "node relatorio.js"
+  }
+}
+FIM
+cat &gt; relatorio.js &lt;&lt;'FIM'
+console.log('outubro fechado');
+FIM
+npm run relatorioo
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ cat &gt; relatorio.js &lt;&lt;'FIM'
+$ npm run relatorioo
+npm error Missing script: "relatorioo"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "relatorio": "node relatorio.js"
+  }
+}
+FIM
+cat &gt; relatorio.js &lt;&lt;'FIM'
+console.log('outubro fechado');
+FIM
+npm run relatorio
+</pre>
+</div>
+
+<h2>5. <code>pre</code> e <code>post</code>: o que roda sem ser chamado</h2>
+<p>O npm tem um costume antigo: se existe um script chamado <code>pre&lt;nome&gt;</code>, ele roda
+<strong>antes</strong> do script <code>&lt;nome&gt;</code>; e se existe <code>post&lt;nome&gt;</code>, roda
+depois. É assim que a Ana confere a planilha antes de subir a loja, sem lembrar de conferir:</p>
+<pre class="term">// transcrição de um npm 10 de verdade — esta caixa só executa scripts simples
+$ npm start
+
+&gt; loja-da-ana@1.0.0 prestart
+&gt; node aviso.js
+
+conferindo a planilha antes de subir
+
+&gt; loja-da-ana@1.0.0 start
+&gt; node app.js
+
+Loja da Ana</pre>
+<p>Duas coisas nessa saída. A primeira é a ordem: <code>prestart</code> aparece antes de <code>start</code>, e
+cada um mostra o seu comando. A segunda é o formato: no npm de verdade a linha do script traz o nome do projeto e
+a versão (<code>loja-da-ana@1.0.0 prestart</code>); nesta caixa ela sai mais curta, só com o nome do script. O
+comportamento é o mesmo, o enfeite é que muda.</p>
+<p>O uso clássico é preparar o terreno: <code>pretest</code> limpa a pasta de saída, <code>posttest</code> gera o
+relatório de cobertura, <code>predeploy</code> roda os testes. E o uso perigoso é o gancho que faz trabalho
+demais: quando o <code>prestart</code> falha, o <code>start</code> nem roda — e quem só olhou a última linha da
+saída vê "nada aconteceu".</p>
+<p>Aqui vale a mesma transparência das outras aulas: esta caixa executa scripts simples e
+<strong>não</strong> roda os ganchos <code>pre</code> e <code>post</code>. Se você precisar da ordem garantida
+sem depender do npm, escreva a ordem na receita — <code>"start": "node aviso.js"</code> e depois o programa, ou
+encadeie os dois comandos como você faria no terminal.</p>
+
+<h2>6. Argumentos: o <code>--</code> que separa as coisas</h2>
+<p>O relatório aceita um mês. Passar esse mês pelo script tem uma regra: tudo depois de <code>--</code> vai para
+o comando de dentro, e o que vem antes é do npm:</p>
+<pre class="term">// transcrição de um npm 10 de verdade — esta caixa não repassa argumentos
+$ npm run relatorio -- 2024-10
+
+&gt; loja-da-ana@1.0.0 relatorio
+&gt; node relatorio.js 2024-10
+
+argumentos: 2024-10</pre>
+<p>O <code>--</code> não é decorativo: sem ele, o npm tentaria interpretar <code>2024-10</code> como uma opção
+dele — e é assim que se acaba com um erro de "opção desconhecida" no lugar do relatório. Com ele, o argumento
+chega ao <code>process.argv</code> do programa, exatamente como chegaria se você tivesse digitado o comando
+inteiro.</p>
+<p>Este é o único ponto da aula em que a caixa não faz o que o npm faz: aqui os argumentos depois de
+<code>--</code> não chegam ao programa. Use a transcrição acima como referência e teste no seu terminal.</p>
+
+<h2>7. <code>npm test</code>: o outro atalho</h2>
+<p><code>test</code> é o segundo nome que o npm chama sem <code>run</code>. Não é mágica: é o nome que os
+projetos combinaram de usar para a suíte de testes. Um projeto ainda sem nenhum teste responde assim mesmo, no
+formato TAP que o <code>node --test</code> produz:</p>
+<pre class="term">// transcrição de um npm 10 de verdade — esta caixa não tem a suíte de testes
+$ npm test
+
+&gt; loja-da-ana@1.0.0 test
+&gt; node --test
+
+TAP version 13
+1..0
+# tests 0
+# suites 0
+# pass 0
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 2.986943</pre>
+<p><code>1..0</code> quer dizer "zero testes rodaram" — o projeto não tem nenhum. <code># fail 0</code> é a
+linha que interessa no dia a dia: nenhum teste falhou. Repare que o valor do script poderia ser
+<code>jest</code> ou <code>vitest</code>; o npm não sabe o que é teste, ele só sabe que aquele nome é chamado
+direto.</p>
+
+<h2>Formas diferentes de mandar o programa rodar</h2>
+<p>Cinco jeitos de disparar o mesmo programa. A diferença é o que fica guardado e o que fica na sua memória:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos e o que cada um acrescenta</caption>
+<thead>
+<tr><th>Comando</th><th>Lê o <code>package.json</code>?</th><th>O que acrescenta</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node app.js</code></td><td>não</td><td>nada: é o Node puro</td><td>testar uma ideia rápido</td></tr>
+<tr><td><code>npm start</code></td><td>sim (<code>start</code>)</td><td>o atalho oficial do projeto</td><td>subir a aplicação</td></tr>
+<tr><td><code>npm run relatorio</code></td><td>sim (<code>relatorio</code>)</td><td>um atalho com nome seu</td><td>tarefas do dia a dia</td></tr>
+<tr><td><code>npm test</code></td><td>sim (<code>test</code>)</td><td>o atalho dos testes</td><td>rodar a suíte</td></tr>
+<tr><td><code>npx pacote</code></td><td>não</td><td>executa um pacote sem instalar</td><td>uma vez só</td></tr>
+</tbody>
+</table>
+</div>
+<p>Os dois atalhos "oficiais" têm história: <code>start</code> e <code>test</code> existem desde as primeiras
+versões do npm e por isso dispensam o <code>run</code>. Todo o resto — <code>build</code>, <code>lint</code>,
+<code>relatorio</code> — é nome que o projeto inventa.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>Missing script</code> por uma letra</strong>
+<p>A Ana digitou <code>npm run relatorioo</code> e levou as quatro linhas de erro. A mensagem mostra o nome que
+ela pediu, entre aspas — <code>"relatorioo"</code> —, e é aí que o olho pega a letra a mais. O conserto é digitar
+o nome exato, ou rodar <code>npm run</code> para ver a lista do que existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o script que aponta para um arquivo renomeado</strong>
+<p>Alguém renomeou <code>relatorio.js</code> para <code>relatorios.js</code> e esqueceu o
+<code>package.json</code>. O script continua lá, apontando para o nome antigo. Nesta caixa o npm nem chega a
+reclamar; no npm de verdade o erro aparece como <code>Cannot find module</code>, com o caminho do arquivo que
+não existe. O conserto é único: quando um arquivo muda de nome, o script muda junto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o gancho que trava o projeto</strong>
+<p>Um <code>prestart</code> verificava a conexão com o banco e saía com erro quando não conseguia. Num dia de
+rede ruim, ninguém conseguia subir a loja — e a mensagem que aparecia era do npm, não do banco. O conserto foi
+tirar a verificação do gancho e deixar o programa avisar sozinho: gancho serve para preparar, não para
+impedir.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o argumento que foi para o npm</strong>
+<p><code>npm run relatorio 2024-10</code>, sem o <code>--</code>, faz o npm tratar o mês como opção dele. O
+programa recebe <code>undefined</code> e gera o relatório do mês padrão — o de outubro — sem avisar ninguém. O
+conserto é o do passo 6: <code>npm run relatorio -- 2024-10</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o script que só funciona na máquina de quem escreveu</strong>
+<p>O valor do script era <code>node ~/projetos/loja/relatorio.js</code>, com caminho absoluto da máquina da Ana.
+No servidor, o caminho não existia. Script bom é script relativo à pasta do projeto: <code>node
+relatorio.js</code>, sem <code>~</code> e sem <code>/home</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os nomes que o npm conhece</caption>
+<thead>
+<tr><th>Script</th><th>Chamada</th><th>Roda antes / depois</th></tr>
+</thead>
+<tbody>
+<tr><td><code>start</code></td><td><code>npm start</code></td><td><code>prestart</code> / <code>poststart</code></td></tr>
+<tr><td><code>test</code></td><td><code>npm test</code></td><td><code>pretest</code> / <code>posttest</code></td></tr>
+<tr><td>qualquer outro</td><td><code>npm run &lt;nome&gt;</code></td><td><code>pre&lt;nome&gt;</code> / <code>post&lt;nome&gt;</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que a linha do npm significa</caption>
+<thead>
+<tr><th>Linha da saída</th><th>Quem escreveu</th><th>O que quer dizer</th></tr>
+</thead>
+<tbody>
+<tr><td><code>&gt; relatorio</code></td><td>o npm</td><td>o script escolhido</td></tr>
+<tr><td><code>&gt; node relatorio.js</code></td><td>o npm</td><td>o comando que vai rodar</td></tr>
+<tr><td>(linha em branco)</td><td>o npm</td><td>fim do aviso, começo do programa</td></tr>
+<tr><td><code>outubro fechado</code></td><td>o seu programa</td><td>a saída de verdade</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Missing script: "x"</code></td><td>o nome não existe (ou tem letra trocada)</td><td>conferir no <code>package.json</code>; <code>npm run</code> lista</td></tr>
+<tr><td>o script aparece e nada acontece</td><td>o arquivo do comando não existe</td><td>conferir o caminho do arquivo</td></tr>
+<tr><td><code>Cannot find module</code> dentro do script</td><td>o arquivo foi renomeado</td><td>atualizar o valor do script</td></tr>
+<tr><td>o argumento não chega ao programa</td><td>faltou o <code>--</code></td><td><code>npm run x -- argumento</code></td></tr>
+<tr><td>o trabalho do <code>pre</code> não rodou</td><td>a caixa não executa ganchos</td><td>no npm de verdade roda; aqui, encadeie na receita</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Crie o atalho do relatório:
+<code>"<input data-answer="relatorio">": "node relatorio.js"</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Passe o mês para o script:
+<code>npm run relatorio <input data-answer="--"> 2024-10</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual comando chama um script chamado <code>relatorio</code>?</p>
+<label><input type="radio" name="q1"> <code>npm relatorio</code></label>
+<label><input type="radio" name="q1"> <code>npm run relatorio</code></label>
+<label><input type="radio" name="q1"> <code>npm start relatorio</code></label>
+<label><input type="radio" name="q1"> <code>node relatorio</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Quando o npm executa o script <code>pretest</code>?</p>
+<label><input type="radio" name="q2"> Quando você digita <code>npm run pretest</code> e nada mais</label>
+<label><input type="radio" name="q2"> Nunca: nomes com <code>pre</code> são reservados</label>
+<label><input type="radio" name="q2"> Antes de <code>npm test</code>, automaticamente</label>
+<label><input type="radio" name="q2"> Depois do <code>test</code>, como limpeza</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Para que serve o <code>--</code> em <code>npm run relatorio -- 2024-10</code>?</p>
+<label><input type="radio" name="q1"> Para separar os argumentos do npm dos argumentos do script</label>
+<label><input type="radio" name="q1"> Para comentar o resto da linha</label>
+<label><input type="radio" name="q1"> Para rodar o script duas vezes</label>
+<label><input type="radio" name="q1"> Para escolher outro <code>package.json</code></label>
+</div>
+
+<h2>Missão final: o <code>start</code> que sumiu</h2>
+<p>O projeto só tem o script <code>dev</code>, que roda com recarga automática. Para subir a loja, a Ana usa
+<code>npm start</code> — e o npm responde que o script não existe. Sua tarefa: colocar o <code>start</code> no
+lugar e fazer a loja subir pelo atalho.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:&gt; start;;texto:Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> acrescente <code>"start": "node app.js"</code> ao
+<code>scripts</code> e rode <code>npm start</code> até a saída mostrar <code>&gt; start</code> e
+<code>Loja da Ana</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "dev": "node --watch app.js"
+  }
+}
+FIM
+npm start
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ npm start
+npm error Missing script: "start"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "scripts": {
+    "dev": "node --watch app.js",
+    "start": "node app.js"
+  }
+}
+FIM
+npm start
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um script é um comando guardado com nome no campo <code>scripts</code> do <code>package.json</code>.</li>
+  <li><code>npm start</code> e <code>npm test</code> são atalhos especiais; todo o resto pede <code>npm run &lt;nome&gt;</code>.</li>
+  <li>A linha <code>&gt; nome</code> é do npm; a saída do programa vem depois da linha em branco.</li>
+  <li><code>Missing script</code> quer dizer nome inexistente — quase sempre uma letra trocada.</li>
+  <li><code>pre&lt;nome&gt;</code> e <code>post&lt;nome&gt;</code> rodam antes e depois do script principal, no npm de verdade.</li>
+  <li>Argumentos extras vão depois de <code>--</code>, e chegam ao programa como se você tivesse digitado o comando inteiro.</li>
+  <li>Script com caminho relativo funciona em qualquer máquina; com caminho absoluto, só na sua.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

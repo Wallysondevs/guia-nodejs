@@ -1,0 +1,477 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O editor e o guia | Guia Node.js</title>
+<meta name="description" content="O editor da Ana e as caixas do guia: salvar antes de rodar, a extensão .js, acentuação em UTF-8 e o que Rodar, Verificar, Ver solução e Restaurar fazem de verdade.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O editor e o <span class="hl">guia</span></h1>
+<p class="intro">A Ana mudou a frase do programa, rodou, e a tela mostrou a frase velha. Ela mudou de novo,
+rodou de novo, a frase velha outra vez — até perceber que o arquivo no disco ainda era o de ontem: ela tinha
+editado, não tinha <em>salvo</em>. O episódio seguinte foi com as caixas deste guia: ela clicou em
+<em>Verificar</em>, leu “ainda não” e não sabia o que fazer com aquilo. Nesta aula você vê as duas coisas
+juntas, porque acontecem juntas: o editor onde o programa é escrito e a caixa onde ele é executado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que “salvar” faz com o programa — e por que só o que está no disco conta.</li>
+  <li>A extensão <code>.js</code> e o nome que o <code>node</code> procura quando você digita o comando.</li>
+  <li>O que o painel de saída mostra quando o programa quebra — e o que ele não mostra.</li>
+  <li>Como o editor guarda acento e travessão (e o que estraga isso).</li>
+  <li>O terminal do editor, que é o mesmo terminal da aula anterior.</li>
+  <li>As cinco partes da caixa do guia: editor, <em>Rodar</em>, <em>Verificar</em>, <em>Ver solução</em> e <em>Restaurar</em>.</li>
+  <li>O que “ainda não: não apareceu «…» na saída” quer dizer.</li>
+</ul>
+</div>
+
+<h2>A ideia: o rascunho e o caderno</h2>
+<p>Quando a Ana anota um preço novo no <strong>rascunho</strong> que está na mão dela, nada mudou na loja: o
+caderno oficial, o que fica na gaveta do balcão, continua com o preço antigo. Só quando ela passa a limpo —
+rascunho para o caderno — é que o preço novo existe para todo mundo. E quem consulta o preço nunca olha o
+rascunho: abre o caderno.</p>
+<p>O editor é o rascunho. A janela mostra o texto que você está digitando, mas enquanto você não salva, o
+arquivo no disco continua sendo o de antes. O <code>node</code> nunca lê o rascunho: ele abre o arquivo no
+disco, do começo ao fim, e executa aquilo. É por isso que “eu mudei e não mudou nada” quase sempre quer dizer
+“eu não salvei” — e por isso a aula começa com <code>cat</code> e <code>node</code> mostrando as duas
+versões.</p>
+<p>A caixa deste guia junta as duas metades numa página só: à esquerda do seu dedo está o rascunho
+editável, e o botão <em>Rodar</em> é o “passa a limpo e executa”. O botão <em>Verificar</em> é o professor
+conferindo o prato contra a receita: ele não olha o seu código, olha a <em>saída</em> — e responde
+“isso!” ou “ainda não” com o motivo.</p>
+
+<h2>1. O problema: o programa roda a versão de ontem</h2>
+<p>A Ana abriu o <code>app.js</code> no editor, trocou a frase e rodou no terminal. O que ela viu foi
+exatamente o que estava gravado no disco — nem uma letra da versão nova:</p>
+<pre class="term">$ cat app.js
+console.log('Loja da Ana');
+$ node app.js
+Loja da Ana</pre>
+<p>O <code>cat</code> e o <code>node</code> leram o mesmo arquivo e contaram a mesma história: a frase velha.
+O que estava na tela do editor era rascunho, e rascunho não é arquivo. Agora a mesma troca, feita do jeito
+que grava de verdade (aqui, com o heredoc da aula passada; no editor, com <kbd>Ctrl</kbd>+<kbd>S</kbd>):</p>
+<pre class="term">// app.js
+console.log('Loja da Ana');
+console.log('Aberta das 9h às 18h');
+
+$ cat app.js
+console.log('Loja da Ana');
+console.log('Aberta das 9h às 18h');
+$ node app.js
+Loja da Ana
+Aberta das 9h às 18h</pre>
+<p>Repare na ordem: primeiro o arquivo é gravado, depois os dois comandos são rodados. O <code>cat</code>
+mostra as duas linhas novas e o <code>node</code> imprime as duas. Não há mágica — há um arquivo no disco com
+outro conteúdo, e dois programas que o leram.</p>
+<p>A regra que resolve 90% dos “não funcionou” é essa: <strong>salve antes de rodar</strong>. Nos editores,
+a aba com alteração não salva aparece com um ponto no lugar do <kbd>×</kbd>. Se o ponto está ali, o
+programa que vai rodar ainda é o antigo.</p>
+
+<h2>2. O nome e a extensão que o <code>node</code> procura</h2>
+<p>O editor salva no arquivo que você mandar salvar, com o nome que você digitar. O <code>node</code>,
+depois, procura <em>exatamente</em> o nome que você digitou no comando — não adivinha extensão, não tenta
+outras pastas. A Ana digitou <code>node app</code>, sem o <code>.js</code>:</p>
+<pre class="term">$ node app
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/app'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+    at Module._load (node:internal/modules/cjs/loader:990:27)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:12) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}
+
+Node.js 20.11.1</pre>
+<p>Uma mensagem comprida para um erro simples. Vamos por partes, porque esse formato volta em toda aula:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Error: Cannot find module '/home/ana/loja/app'</code></dt>
+  <dd>A frase principal: “não achei o módulo” e o caminho completo que o Node tentou. Note que o caminho
+  aparece <strong>sem</strong> <code>.js</code> — é a prova de que ele procurou o nome que você digitou e
+  mais nada. É o mesmo erro que aparece quando o caminho está errado, quando falta a barra no começo ou
+  quando a pasta é outra (veja <a href="terminal.html">O terminal</a>).</dd>
+  <dt data-n="2"><code>at Module._resolveFilename …</code></dt>
+  <dd>As linhas de <code>at</code> são a pilha: o caminho que o Node percorreu dentro dele mesmo até
+  desistir. <code>resolveFilename</code> é a função que decide “qual arquivo é este nome”. Para quem está
+  começando, elas não precisam ser lidas — servem para quem vai abrir um relato de bug.</dd>
+  <dt data-n="3"><code>code: 'MODULE_NOT_FOUND'</code></dt>
+  <dd>O código do erro, para o programa testar em vez de comparar texto. <code>MODULE_NOT_FOUND</code> aqui
+  quer dizer “arquivo não encontrado”, com o mesmo sentido do <code>ENOENT</code> da aula de leitura.</dd>
+  <dt data-n="4"><code>Node.js 20.11.1</code></dt>
+  <dd>A versão que rodou. É a primeira coisa a conferir quando o erro de outra pessoa não acontece com
+  você.</dd>
+</dl>
+<p><strong>Como consertar:</strong> digite o nome inteiro, <code>node app.js</code>. Quando o arquivo for
+chamado <code>index.js</code> ou <code>servidor.js</code>, o comando usa esse nome. O nome do arquivo não
+tem nada a ver com o que o programa faz: o computador não sabe que <code>app.js</code> é “o principal”, a
+não ser pelo <code>package.json</code>, que a gente vê no fim desta aula.</p>
+
+<h2>3. Salvar no arquivo certo: o caso do <code>app.js.txt</code></h2>
+<p>O segundo susto da Ana foi o diálogo “Salvar como”. Ela digitou <code>app.js</code>, o editor completou
+com a extensão que estava usando e o arquivo virou <code>app.js.txt</code>. O programa rodou a versão velha,
+e com razão:</p>
+<pre class="term">// app.js.txt
+console.log('Loja da Ana — versão nova');
+
+$ ls
+app.js  app.js.txt  dados/  package.json
+$ node app.js
+Loja da Ana</pre>
+<p>Dois arquivos, um rodando. O <code>ls</code> mostra os dois lado a lado, e a diferença está só nos três
+últimos caracteres. O editor não escondeu nada: o nome que aparece na aba é o nome do arquivo. O erro foi de
+digitação no diálogo, e o conserto é renomear para <code>app.js</code> — ou salvar de novo com o nome certo,
+conferindo a extensão antes de confirmar.</p>
+<p>Vale a regra oposta também: se o arquivo <em>não</em> termina em <code>.js</code>, o Node não o reconhece
+como programa; ele tenta ler o conteúdo como texto de configuração e reclama. Um programa em Node é um
+arquivo <code>.js</code> — o resto é conversa.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Loja aberta!;;nao:Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> o programa novo foi gravado em <code>app.js.txt</code>, que
+ninguém roda. Grave a mensagem no arquivo que o <code>node app.js</code> abre e faça a saída dizer
+<code>Loja aberta!</code>, sem aparecer mais a frase antiga.</p>
+<pre class="net">
+cat &gt; app.js.txt &lt;&lt; 'EOF'
+console.log('Loja aberta!');
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; app.js.txt &lt;&lt; 'EOF'
+$ node app.js
+Loja da Ana
+</pre>
+<pre class="solucao">
+cat &gt; app.js &lt;&lt; 'EOF'
+console.log('Loja aberta!');
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>4. Acento, travessão e a codificação do arquivo</h2>
+<p>Português tem acento, e acento tem byte. Quando o editor salva o texto em <em>UTF-8</em>, cada
+<code>ç</code> ocupa mais de um byte e tudo funciona; quando ele salva em outra codificação, o Node lê os
+bytes com a tabela errada e a palavra chega quebrada — <code>Promoção</code> vira <code>PromoÃ§Ã£o</code>.
+O programa abaixo tem acento e símbolo de dinheiro, e sai certo porque o arquivo está em UTF-8:</p>
+<pre class="term">// preco.js
+const caneca = 29.9;
+console.log('Caneca: R$ ' + caneca.toFixed(2));
+console.log('Promoção: 10% de desconto hoje');
+
+$ node preco.js
+Caneca: R$ 29.90
+Promoção: 10% de desconto hoje
+$ cat preco.js
+const caneca = 29.9;
+console.log('Caneca: R$ ' + caneca.toFixed(2));
+console.log('Promoção: 10% de desconto hoje');</pre>
+<p>A linha <code>const caneca = 29.9;</code> guarda um número, e o <code>toFixed(2)</code> transforma em
+texto com duas casas — por isso <code>29.90</code> e não <code>29.9</code>. O <code>R$</code> é só texto
+dentro da string. E a segunda linha, com <code>Promoção</code> e <code>%</code>, prova que o caminho
+arquivo → Node → terminal manteve os acentos: se o seu sair embaralhado, o problema está no momento de
+salvar, não no <code>console.log</code>.</p>
+<p>Nos editores, a codificação fica numa barra no canto inferior direito. Se estiver <code>ISO-8859-1</code>,
+<code>Windows-1252</code> ou <code>latin1</code>, troque para <code>UTF-8</code> e salve de novo — o texto
+já digitado não se conserta sozinho, mas os próximos salvamentos sim. Arquivo com acento quebrado é o
+cenário clássico de “funciona no meu computador”.</p>
+
+<h2>5. O terminal do editor é o mesmo terminal</h2>
+<p>Todo editor de código tem um terminal embutido, e ele é o mesmo programa da aula anterior — mesmos
+comandos, mesmas respostas, mesma pasta. A vantagem é não trocar de janela: você edita em cima, roda
+embaixo.</p>
+<p>A primeira coisa a conferir, antes de culpar o código, é o que está instalado:</p>
+<pre class="term">$ node --version
+v20.11.1
+$ npm --version
+10.2.4</pre>
+<p>Duas versões que valem anotar: o Node (<code>v20.11.1</code>) e o npm (<code>10.2.4</code>). Se o seu
+terminal responder “command not found” aqui, o problema é a instalação — veja <a
+href="instalar-node.html">Instalar o Node</a> — e não o programa. Se as versões forem bem diferentes destas,
+alguma coisa da aula pode responder de outro jeito: vale saber antes de desconfiar do seu código.</p>
+<p>Agora sim, os comandos do projeto. Três que você já conhece, e a mesma resposta de sempre: a pasta é
+<code>/home/ana/loja</code>,
+tem <code>app.js</code>, <code>dados/</code> e <code>package.json</code>, e o programa imprime a frase.</p>
+<pre class="term">$ pwd
+/home/ana/loja
+$ ls
+app.js  dados/  package.json
+$ node app.js
+Loja da Ana</pre>
+<p>Abrir o terminal dentro do editor não muda nada do que foi explicado em <a href="terminal.html">O
+terminal</a>: <code>pwd</code> continua perguntando onde você está, e o caminho relativo continua sendo lido
+dali. O que muda é o hábito — e o hábito bom é: salvar (<kbd>Ctrl</kbd>+<kbd>S</kbd>), rodar (seta para
+cima no terminal repete o último comando), ler a saída.</p>
+
+<h2>6. As caixas do guia, parte por parte</h2>
+<p>Daqui para a frente, quase toda aula tem uma caixa como a desta página. Ela não é uma imagem: é um
+programa de verdade rodando o Node de verdade, com o projeto da Ana já montado. Conhecer as cinco partes
+economiza muita tentativa e erro.</p>
+<dl class="anatomy">
+  <dt data-n="1">o editor</dt>
+  <dd>O bloco de texto com o código, no topo. É editável: clique, digite, apague. Ele começa com o programa
+  da aula — e, nas missões, com um programa <em>quase</em> pronto, que ainda não faz o que a missão pede.</dd>
+  <dt data-n="2"><em>Rodar</em></dt>
+  <dd>Executa o que está no editor e escreve a resposta no painel de baixo. Não salva nada e não corrige
+  nada: se o programa tem erro de sintaxe, o painel mostra o <code>SyntaxError</code>. Rode quantas vezes
+  quiser.</dd>
+  <dt data-n="3"><em>Verificar</em></dt>
+  <dd>Roda o programa e compara a saída com a meta da missão. A resposta é <strong>“isso! missão
+  cumprida”</strong> ou <strong>“ainda não:”</strong> seguida do motivo, por exemplo “ainda não: não apareceu
+  «Loja aberta!» na saída”. O motivo fala da saída, não do seu código.</dd>
+  <dt data-n="4"><em>Ver solução</em></dt>
+  <dd>Coloca no editor uma solução que cumpre a meta e roda na hora. Serve para comparar com a sua — e é
+  legítimo usar depois de tentar, não antes.</dd>
+  <dt data-n="5"><em>Restaurar</em></dt>
+  <dd>Devolve o editor ao texto do começo e limpa o painel. É o botão de “começar de novo” quando a
+  experiência já virou bagunça.</dd>
+</dl>
+<p>Uma coisa que a caixa <strong>não</strong> faz: guardar o que você escreveu. Ao recarregar a página,
+tudo volta ao texto da aula. O que vale a pena manter, você copia para o seu arquivo — e é o que o editor
+faz bem.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Loja da Ana;;nao:SyntaxError">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo não roda: falta fechar um parêntese, e o
+painel mostra isso em vez da frase. Conserte a linha e clique em <em>Rodar</em> até a saída dizer
+<code>Loja da Ana</code>.</p>
+<pre class="net">
+const nome = 'Ana';
+console.log('Loja da ' + nome;
+console.log('3 produtos na prateleira');
+</pre>
+<pre class="out">
+SyntaxError: missing ) after argument list
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const nome = 'Ana';
+console.log('Loja da ' + nome);
+console.log('3 produtos na prateleira');
+</pre>
+</div>
+
+<h2>Formas diferentes de rodar o que você acabou de editar</h2>
+<p>Com o arquivo salvo, existem quatro caminhos até a execução. Todos chegam ao mesmo Node; o que muda é
+quantas camadas existem entre o seu dedo e o programa.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro formas de rodar, na ordem do mais direto ao mais “de projeto”</caption>
+<thead>
+<tr><th>Forma</th><th>Onde</th><th>Passa pelo <code>package.json</code>?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><em>Rodar</em> da caixa</td><td>na página da aula</td><td>não</td><td>estudar, testar uma ideia, cumprir a missão</td></tr>
+<tr><td><code>node app.js</code></td><td>terminal (do editor ou não)</td><td>não</td><td>rodar um arquivo específico, com argumentos</td></tr>
+<tr><td><code>npm start</code></td><td>terminal</td><td>sim</td><td>o comando é longo; o projeto define o que é “começar”</td></tr>
+<tr><td><code>node -e "…"</code></td><td>terminal</td><td>não</td><td>uma linha só, sem criar arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<pre class="term">// app.js
+console.log('Loja da Ana');
+console.log('Aberta das 9h às 18h');
+
+$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana
+Aberta das 9h às 18h</pre>
+<p>O <code>npm start</code> procura a linha <code>"start"</code> em <code>scripts</code> e roda
+<code>node app.js</code> por você. As duas primeiras linhas da saída são o npm se apresentando: o nome do
+script e o comando que ele executou. Se o script não existir, o npm reclama com
+<code>npm error Missing script</code> — e o conserto é no <code>package.json</code>, não no terminal (veja
+<a href="npm-e-package-json.html">npm e package.json</a>).</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o erro de sintaxe que o editor sublinha</strong>
+<p>A Ana esqueceu um parêntese e o programa parou antes de imprimir qualquer coisa:</p>
+<pre class="term">const nome = 'Ana';
+console.log('Loja da ' + nome;
+console.log('3 produtos na prateleira');
+
+$ node app.js
+SyntaxError: missing ) after argument list
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>SyntaxError</code> quer dizer “não consegui nem ler o programa”: o erro acontece antes de a
+primeira linha rodar, e por isso a saída não tem nenhuma frase do programa. <code>missing ) after argument
+list</code> é a pista em inglês — falta um <code>)</code> depois da lista de argumentos. Na caixa do guia a
+mensagem não traz a linha; no editor, a linha aparece sublinhada em vermelho e o número está na margem.
+<strong>Como consertar:</strong> conte os parênteses da linha apontada e feche o que faltou; salve de
+novo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o script que não existe no <code>package.json</code></strong>
+<p>A Ana leu num tutorial que se roda <code>npm run lint</code> para conferir o código. O projeto dela não
+tem esse script:</p>
+<pre class="term">$ npm run lint
+npm error Missing script: "lint"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run</pre>
+<p>O npm leu <code>run lint</code>, procurou <code>"lint"</code> dentro de <code>scripts</code> e não achou.
+As linhas seguintes são a ajuda: <code>npm run</code> sozinho lista os scripts que existem.
+<strong>Como consertar:</strong> rode <code>npm run</code> para ver a lista (no projeto da Ana:
+<code>start</code>, <code>dev</code> e <code>test</code>) ou acrescente o script no
+<code>package.json</code>. Nada disso é erro do seu programa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: salvou em <code>latin1</code> e o acento virou “Ã§”</strong>
+<p>O programa imprimiu <code>PromoÃ§Ã£o</code> em vez de <code>Promoção</code>. O código está certo; o
+arquivo é que foi gravado na codificação antiga. É o erro mais chato do começo, porque parece problema de
+programa e é problema de arquivo. <strong>Como consertar:</strong> troque a codificação do editor para
+UTF-8, apague os caracteres quebrados e digite de novo — regravar sem redigitar mantém os bytes
+errados.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o editor mostra uma coisa, o terminal mostra outra</strong>
+<p>É o caso da seção 1: a aba do editor com um ponto no lugar do <kbd>×</kbd> significa “tem alteração não
+salva”. O <code>node</code> lê o disco, não a aba. <strong>Como consertar:</strong> salve
+(<kbd>Ctrl</kbd>+<kbd>S</kbd>) e confira com <code>cat app.js</code> — se o <code>cat</code> não mostra o
+que você escreveu, o arquivo salvo é outro (nome ou pasta diferente).</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As partes da caixa do guia</caption>
+<thead>
+<tr><th>Parte</th><th>O que faz</th><th>Efeito no seu arquivo</th></tr>
+</thead>
+<tbody>
+<tr><td>editor (<code>pre.net</code>)</td><td>mostra e edita o programa</td><td>nenhum: só na página</td></tr>
+<tr><td><em>Rodar</em></td><td>executa o texto do editor</td><td>nenhum</td></tr>
+<tr><td><em>Verificar</em></td><td>compara a saída com a meta da missão</td><td>nenhum</td></tr>
+<tr><td><em>Ver solução</em></td><td>traz a solução para o editor e roda</td><td>nenhum</td></tr>
+<tr><td><em>Restaurar</em></td><td>volta ao texto do começo e limpa o painel</td><td>nenhum</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Atalhos que valem em quase todo editor</caption>
+<thead>
+<tr><th>Tecla</th><th>Faz</th><th>Por que importa aqui</th></tr>
+</thead>
+<tbody>
+<tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>salva o arquivo</td><td>sem salvar, o <code>node</code> roda a versão antiga</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>`</kbd></td><td>abre o terminal embutido</td><td>editar e rodar sem trocar de janela</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd></td><td>busca arquivo pelo nome</td><td>achar <code>app.js</code> sem caçar na árvore</td></tr>
+<tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>indenta e desindenta</td><td>deixar o código alinhado como no guia</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a saída é a da versão anterior</td><td>o arquivo não foi salvo</td><td><kbd>Ctrl</kbd>+<kbd>S</kbd> e conferir com <code>cat</code></td></tr>
+<tr><td><code>Cannot find module '/home/ana/loja/app'</code></td><td>faltou a extensão no comando</td><td><code>node app.js</code></td></tr>
+<tr><td><code>SyntaxError: missing ) …</code></td><td>parêntese, chave ou aspas sem fechar</td><td>contar os pares na linha apontada</td></tr>
+<tr><td><code>PromoÃ§Ã£o</code> na saída</td><td>arquivo salvo em codificação antiga</td><td>salvar em UTF-8 e redigitar os acentos</td></tr>
+<tr><td><code>npm error Missing script</code></td><td>o script não existe no <code>package.json</code></td><td><code>npm run</code> para listar os que existem</td></tr>
+<tr><td>“ainda não: não apareceu «…»”</td><td>a saída não tem o texto que a missão pede</td><td>ler o painel: o programa rodou e imprimiu outra coisa</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">7. Complete o comando que roda o arquivo <code>app.js</code>:
+<code>node <input data-answer="app.js"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">8. Qual atalho salva o arquivo? <code><input data-answer="Ctrl+S|ctrl+s"></code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">9. A Ana mudou a frase, rodou <code>node app.js</code> e viu a frase antiga. O que aconteceu?</p>
+<label><input type="radio" name="q9"> O Node guarda o programa em cache para sempre</label>
+<label><input type="radio" name="q9"> O arquivo foi salvo em outra pasta automaticamente</label>
+<label><input type="radio" name="q9"> Ela editou sem salvar: o <code>node</code> leu o arquivo do disco</label>
+<label><input type="radio" name="q9"> O terminal precisa ser reiniciado depois de cada edição</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">10. O que o botão <em>Verificar</em> da caixa compara?</p>
+<label><input type="radio" name="q10"> A saída do programa com a meta da missão</label>
+<label><input type="radio" name="q10"> O seu código com a solução do autor, linha por linha</label>
+<label><input type="radio" name="q10"> O tempo de execução do programa</label>
+<label><input type="radio" name="q10"> O nome do arquivo com o nome da página</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">11. O painel mostrou <code>PromoÃ§Ã£o</code> onde devia estar <code>Promoção</code>. Qual é a
+causa?</p>
+<label><input type="radio" name="q11"> O <code>console.log</code> não aceita acentos</label>
+<label><input type="radio" name="q11"> O arquivo foi salvo em codificação que não é UTF-8</label>
+<label><input type="radio" name="q11"> O Node foi instalado sem o pacote de português</label>
+<label><input type="radio" name="q11"> Falta uma vírgula na string</label>
+</div>
+
+<h2>Missão final: editar e rodar pelo <code>npm start</code></h2>
+<p>O <code>package.json</code> da Ana já aponta <code>"start": "node app.js"</code>. A missão é editar o
+programa e ver a mudança aparecer pelo comando do projeto — do mesmo jeito que ela faria no editor, salvando
+antes de rodar.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:Aberta das 9h às 18h">
+<p class="try-task"><strong>Missão:</strong> acrescente ao <code>app.js</code> uma segunda linha com
+<code>console.log('Aberta das 9h às 18h');</code> e rode com <code>npm start</code>. A saída tem de mostrar
+as duas frases — a do programa e a nova.</p>
+<pre class="net">
+cat &gt; app.js &lt;&lt; 'EOF'
+console.log('Loja da Ana');
+EOF
+npm start
+</pre>
+<pre class="out">
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+cat &gt; app.js &lt;&lt; 'EOF'
+console.log('Loja da Ana');
+console.log('Aberta das 9h às 18h');
+EOF
+npm start
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>node</code> executa o arquivo que está no disco: editar sem salvar não muda o que roda.</li>
+  <li>O comando usa o nome completo do arquivo, com a extensão — <code>node app.js</code>, nunca <code>node app</code>.</li>
+  <li>Salvar no arquivo errado (<code>app.js.txt</code>) deixa dois arquivos parecidos e só um rodando.</li>
+  <li>Acento e travessão dependem da codificação: salve em UTF-8 e o texto chega inteiro ao terminal.</li>
+  <li>O terminal embutido do editor é o mesmo terminal das aulas: mesmos comandos, mesma pasta.</li>
+  <li>Na caixa do guia, <em>Rodar</em> executa, <em>Verificar</em> compara a saída com a meta e <em>Ver solução</em> mostra uma resposta pronta.</li>
+  <li>“ainda não: não apareceu «…» na saída” quer dizer que o programa rodou, mas imprimiu outra coisa.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

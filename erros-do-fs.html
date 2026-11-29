@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros do fs | Guia Node.js</title>
+<meta name="description" content="Os erros do fs no Node.js explicados por dentro: code, errno, syscall e path, o catálogo ENOENT, EISDIR, ENOTDIR, EEXIST, ENOTEMPTY e EACCES, e como decidir pelo código.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Erros <span class="hl">do fs</span></h1>
+<p class="intro">Três da manhã, o script de backup da Ana morreu no meio e o log tinha uma linha só:
+<code>ENOENT: no such file or directory, open '…'</code>. Ela sabia o que aquilo queria dizer em português e
+mesmo assim não sabia o que tinha acontecido — qual arquivo, qual operação, qual parte do programa. Na semana
+seguinte foi o contrário: o programa dela avisou "arquivo não encontrado" quando o problema era outro, de
+permissão, e ela procurou por uma hora um arquivo que estava no lugar. Nesta aula você vai abrir o erro do
+<code>fs</code> e ler o que ele tem dentro: são cinco campos, e cada um responde uma pergunta diferente.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Os cinco campos de um erro do <code>fs</code>: <code>message</code>, <code>code</code>,
+  <code>errno</code>, <code>syscall</code> e <code>path</code>.</li>
+  <li>O que cada código quer dizer: <code>ENOENT</code>, <code>EISDIR</code>, <code>ENOTDIR</code>,
+  <code>EEXIST</code>, <code>ENOTEMPTY</code> e <code>EACCES</code>.</li>
+  <li>Por que a mensagem de uns erros traz o caminho e a de outros não.</li>
+  <li>Por que o programa decide pelo <code>code</code> e a pessoa lê a <code>message</code>.</li>
+  <li>Como transformar código em frase para quem usa a loja.</li>
+  <li>Por que <code>existsSync</code> antes de abrir não é tratamento de erro.</li>
+  <li>O que fazer quando o problema é <code>EACCES</code>, a permissão que a caixa não imita.</li>
+</ul>
+</div>
+
+<h2>A ideia: a etiqueta da encomenda devolvida</h2>
+<p>Quando uma encomenda volta para a loja, ela volta com uma etiqueta. A etiqueta não é uma frase bonita: é uma
+ficha com campos — destinatário, motivo da devolução, quem tentou entregar, em que dia. Quem só lê a primeira
+linha ("não entregue") sabe que deu errado; quem lê a ficha inteira sabe <em>o que fazer</em>: mudar o
+endereço, esperar o cliente chegar, trocar a transportadora.</p>
+<p>Os erros do <code>fs</code> são fichas assim, e o Node as entrega como objeto, não como texto. O
+<code>console.log(e)</code> mostra a linha "bonita" — que é só a etiqueta resumida. Os campos ficam atrás:
+<code>e.code</code> diz o tipo do problema, <code>e.syscall</code> diz o que o Node tentou fazer,
+<code>e.path</code> diz onde, <code>e.errno</code> é o número cru que o sistema operacional devolveu. E
+<code>e.message</code> é a junção dos três para leitura humana.</p>
+<p>A consequência prática é uma regra que vale a aula inteira: <strong>o programa compara
+<code>code</code>; a pessoa lê <code>message</code></strong>. Comparar mensagem é frágil (muda de idioma, muda
+de versão); comparar número de <code>errno</code> também (o número é do sistema, não do Node). O
+<code>code</code> é o contrato estável.</p>
+
+<h2>1. O problema: a linha que não diz o suficiente</h2>
+<p>Quando ninguém trata o erro, o Node imprime e encerra o processo. É isto que a Ana viu no log:</p>
+<pre class="term">const fs = require('node:fs');
+const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+console.log(texto.length);
+
+$ node backup.js
+Error: ENOENT: no such file or directory, open 'dados/produtos.csv'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A linha responde três perguntas e cala uma quarta. Responde o <em>tipo</em> (<code>ENOENT</code>), a
+<em>tradução</em> (<code>no such file or directory</code>) e a <em>operação com o caminho</em>
+(<code>open 'dados/produtos.csv'</code>). O que ela não diz é o que o programa deve fazer a seguir — isso é
+decisão de quem escreveu o programa, e é por isso que o erro vem como objeto e não como texto.</p>
+<p>No terminal, essa linha é o suficiente para uma pessoa. Num servidor, com dez arquivos sendo lidos na mesma
+função, não: o log precisa do <code>code</code> separado para o monitoramento contar, do <code>path</code>
+separado para a busca achar, e do <code>syscall</code> para saber se era leitura ou escrita.</p>
+
+<h2>2. O erro é um objeto com cinco campos</h2>
+<p>Quem pega o erro com <code>try/catch</code> tem a ficha inteira na mão. Este programa imprime campo por
+campo:</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  fs.readFileSync('dados/produtos.csv', 'utf8');
+} catch (e) {
+  console.log('name:', e.name);
+  console.log('message:', e.message);
+  console.log('code:', e.code);
+  console.log('errno:', e.errno);
+  console.log('syscall:', e.syscall);
+  console.log('path:', e.path);
+  console.log('é Error?', e instanceof Error);
+  console.log('chaves:', Object.keys(e).join(', '));
+}
+
+$ node campos.js
+name: Error
+message: ENOENT: no such file or directory, open 'dados/produtos.csv'
+code: ENOENT
+errno: -2
+syscall: open
+path: dados/produtos.csv
+é Error? true
+chaves: code, errno, syscall, path</pre>
+<p>Duas informações na mesma saída, e as duas importam. A primeira: é um <code>Error</code> de verdade
+(<code>instanceof Error</code>), com <code>name</code>, <code>message</code> e pilha — o mesmo tipo de objeto que
+o <code>throw new Error()</code> produz. A segunda: os campos do sistema são <em>extras</em>, colocados por cima
+do erro, e são eles que aparecem em <code>Object.keys(e)</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>e.code</code></dt>
+  <dd>O tipo do erro, em maiúsculas: <code>'ENOENT'</code>. É o campo que o programa compara, porque é o único
+  que significa a mesma coisa em qualquer sistema e em qualquer versão do Node.</dd>
+  <dt data-n="2"><code>e.errno</code></dt>
+  <dd>O número que o sistema devolveu — no Linux, <code>-2</code> para <code>ENOENT</code>. No Linux e no
+  macOS vem negativo, porque é o código da libuv, a camada que conversa com o sistema; no Windows vem
+  positivo. Serve para relatório, nunca para <code>if</code>.</dd>
+  <dt data-n="3"><code>e.syscall</code></dt>
+  <dd>A operação que falhou, com o nome que o sistema usa: <code>open</code> (abrir), <code>read</code>,
+  <code>stat</code>, <code>rm</code>, <code>unlink</code>, <code>mkdir</code>, <code>scandir</code> (listar),
+  <code>rename</code>. É o campo que responde "onde, no programa, doeu".</dd>
+  <dt data-n="4"><code>e.path</code></dt>
+  <dd>O caminho que o Node tentou usar. Pode vir como o programa escreveu
+  (<code>'dados/produtos.csv'</code>) ou já resolvido (<code>'/home/ana/loja/planilhas'</code>), dependendo da
+  operação — compare com o que você passou antes de acusar o arquivo.</dd>
+</dl>
+
+<h2>3. Um catálogo de erros do <code>fs</code></h2>
+<p>Seis operações, seis jeitos de errar. O programa abaixo faz cada uma dentro de um <code>try</code> e imprime
+o que interessa:</p>
+<pre class="term">const fs = require('node:fs');
+
+function tentar(rotulo, fn) {
+  try {
+    fn();
+    console.log(rotulo + ': não deu erro');
+  } catch (e) {
+    console.log(rotulo + ' → ' + e.code + ' · syscall ' + e.syscall + ' · errno ' + e.errno);
+  }
+}
+
+tentar('ler arquivo que não existe', () =&gt; fs.readFileSync('dados/produtos.csv', 'utf8'));
+tentar('ler uma pasta', () =&gt; fs.readFileSync('dados', 'utf8'));
+tentar('listar um arquivo', () =&gt; fs.readdirSync('dados/produtos.json'));
+tentar('criar pasta que já existe', () =&gt; fs.mkdirSync('dados'));
+tentar('apagar pasta com coisas', () =&gt; fs.rmSync('dados'));
+tentar('renomear o que não existe', () =&gt; fs.renameSync('nao-existe.json', 'outro.json'));
+
+$ node catalogo.js
+ler arquivo que não existe → ENOENT · syscall open · errno -2
+ler uma pasta → EISDIR · syscall read · errno -21
+listar um arquivo → ENOTDIR · syscall scandir · errno -20
+criar pasta que já existe → EEXIST · syscall mkdir · errno -17
+apagar pasta com coisas → ENOTEMPTY · syscall rm · errno -39
+renomear o que não existe → ENOENT · syscall rename · errno -2</pre>
+<p>Repare em duas coisas. Primeiro: <code>ENOENT</code> aparece duas vezes com <code>syscall</code> diferente
+(<code>open</code> e <code>rename</code>) — o código diz "não achei", o <code>syscall</code> diz "não achei
+<em>na hora de renomear</em>". Segundo: o mesmo arquivo pode dar erros opostos. <code>dados</code> aberto como
+texto dá <code>EISDIR</code> ("é uma pasta"); <code>dados/produtos.json</code> aberto como pasta dá
+<code>ENOTDIR</code> ("é um arquivo"). Código diferente para cada lado da confusão.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:ENOENT em open">
+<p class="try-task"><strong>Missão:</strong> o <code>catch</code> só diz <code>deu erro</code>, que não ajuda
+ninguém às três da manhã. Imprima o código e a operação, no formato <code>ENOENT em open</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+try {
+  fs.readFileSync('dados/produtos.csv', 'utf8');
+} catch (e) {
+  console.log('deu erro');
+}
+</pre>
+<pre class="out">
+deu erro
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+try {
+  fs.readFileSync('dados/produtos.csv', 'utf8');
+} catch (e) {
+  console.log(e.code + ' em ' + e.syscall);
+}
+</pre>
+</div>
+
+<h2>4. A mensagem muda de forma</h2>
+<p>As mensagens seguem um padrão — <code>CÓDIGO: tradução, operação 'caminho'</code> — mas não são todas iguais.
+Vale ver as cinco lado a lado, com a mensagem crua:</p>
+<pre class="term">const fs = require('node:fs');
+
+const casos = [
+  ['readFileSync no que não existe', () =&gt; fs.readFileSync('dados/produtos.csv')],
+  ['readFileSync numa pasta', () =&gt; fs.readFileSync('dados')],
+  ['readdirSync num arquivo', () =&gt; fs.readdirSync('dados/produtos.json')],
+  ['mkdirSync no que já existe', () =&gt; fs.mkdirSync('dados')],
+  ['rmSync numa pasta cheia', () =&gt; fs.rmSync('dados')]
+];
+
+for (const [rotulo, fn] of casos) {
+  try {
+    fn();
+  } catch (e) {
+    console.log(rotulo + ':');
+    console.log('  ' + e.message);
+  }
+}
+
+$ node mensagens.js
+readFileSync no que não existe:
+  ENOENT: no such file or directory, open 'dados/produtos.csv'
+readFileSync numa pasta:
+  EISDIR: illegal operation on a directory, read
+readdirSync num arquivo:
+  ENOTDIR: not a directory, scandir '/home/ana/loja/dados/produtos.json'
+mkdirSync no que já existe:
+  EEXIST: file already exists, mkdir '/home/ana/loja/dados'
+rmSync numa pasta cheia:
+  ENOTEMPTY: directory not empty, rm '/home/ana/loja/dados'</pre>
+<p>Três formatos diferentes na mesma saída, e nenhum é defeito. <code>EISDIR</code> não traz caminho nenhum — a
+falha aconteceu na <em>leitura</em> do descritor, não na abertura, e o Node monta essa mensagem sem o caminho.
+<code>ENOENT</code> traz o caminho como o programa passou (<code>'dados/produtos.csv'</code>), porque quem
+tentou abrir guardou a string original. Os outros três trazem o caminho já resolvido, com
+<code>/home/ana/loja</code> na frente — e o <code>ENOENT</code> de um <code>rm</code> ou de um
+<code>rename</code> também vem resolvido, como você viu no catálogo.</p>
+<p>A lição não é decorar formato: é que <strong>a mensagem serve para ler, não para comparar</strong>. Um
+<code>if (e.message.includes('no such file'))</code> funciona em inglês, quebra se o Node traduzir, e não
+distingue <code>open</code> de <code>rename</code>. O <code>if (e.code === 'ENOENT')</code> funciona
+sempre.</p>
+
+<h2>5. Código para o programa, mensagem para a pessoa</h2>
+<p>Na loja, ninguém precisa saber o que é <code>ENOTDIR</code>. O programa decide pelo código e mostra uma frase
+que a Ana entende:</p>
+<pre class="term">const fs = require('node:fs');
+
+const EXPLICACAO = {
+  ENOENT: 'o arquivo não está lá',
+  EACCES: 'o sistema não deixou abrir',
+  EISDIR: 'isso é uma pasta, não um arquivo',
+  ENOTDIR: 'isso é um arquivo, não uma pasta',
+  EEXIST: 'já existe',
+  ENOTEMPTY: 'a pasta ainda tem arquivos dentro'
+};
+
+function explicar(erro) {
+  return EXPLICACAO[erro.code] || 'erro inesperado (' + erro.code + ')';
+}
+
+try {
+  fs.readdirSync('dados/produtos.json');
+} catch (e) {
+  console.log('Não consegui: ' + explicar(e));
+}
+
+try {
+  fs.readFileSync('dados/produtos.csv');
+} catch (e) {
+  console.log('Não consegui: ' + explicar(e));
+}
+
+$ node explicar.js
+Não consegui: isso é um arquivo, não uma pasta
+Não consegui: o arquivo não está lá</pre>
+<p>O objeto <code>EXPLICACAO</code> é um dicionário de código para frase, e o <code>||</code> no fim é a parte
+que quase todo mundo esquece: <strong>sempre existe um código que você não previu</strong>. Sem o fallback, um
+erro desconhecido viraria <code>undefined</code> na tela — o pior dos relatórios. Veja o fallback trabalhando com
+um erro que não é do <code>fs</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const EXPLICACAO = {
+  ENOENT: 'o arquivo não está lá',
+  ENOTDIR: 'isso é um arquivo, não uma pasta'
+};
+
+function explicar(erro) {
+  return EXPLICACAO[erro.code] || 'erro inesperado (' + erro.name + ')';
+}
+
+fs.writeFileSync('config.json', '{ "porta": 3000, }');
+try {
+  JSON.parse(fs.readFileSync('config.json', 'utf8'));
+} catch (e) {
+  console.log(e.name + ' · code ' + e.code);
+  console.log(explicar(e));
+}
+
+$ node fallback.js
+SyntaxError · code undefined
+erro inesperado (SyntaxError)</pre>
+<p>O <code>SyntaxError</code> não tem <code>code</code>, então <code>EXPLICACAO[undefined]</code> é
+<code>undefined</code> e o <code>||</code> entra em ação. Repare que a frase do fallback usa
+<code>erro.name</code>, e não <code>erro.code</code>: o <code>name</code> existe em todo <code>Error</code>, e é
+ele que dá alguma pista quando o código do sistema não está lá.</p>
+<p>Repare também no que o programa <em>não</em> faz: ele não engole o erro. Numa versão de verdade, a frase vai
+para a pessoa e o erro completo vai para o log — <code>code</code>, <code>syscall</code>, <code>path</code> e
+pilha. Quem depura precisa dos dois.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:isso é um arquivo, não uma pasta">
+<p class="try-task"><strong>Missão:</strong> o dicionário só conhece <code>ENOENT</code> e <code>EISDIR</code>,
+então o erro de listar um arquivo cai no "inesperado". Acrescente <code>ENOTDIR</code> com a frase
+<code>isso é um arquivo, não uma pasta</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const EXPLICACAO = {
+  ENOENT: 'o arquivo não está lá',
+  EISDIR: 'isso é uma pasta, não um arquivo'
+};
+
+try {
+  fs.readdirSync('dados/produtos.json');
+} catch (e) {
+  console.log(EXPLICACAO[e.code] || 'erro inesperado (' + e.code + ')');
+}
+</pre>
+<pre class="out">
+erro inesperado (ENOTDIR)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const EXPLICACAO = {
+  ENOENT: 'o arquivo não está lá',
+  EISDIR: 'isso é uma pasta, não um arquivo',
+  ENOTDIR: 'isso é um arquivo, não uma pasta'
+};
+
+try {
+  fs.readdirSync('dados/produtos.json');
+} catch (e) {
+  console.log(EXPLICACAO[e.code] || 'erro inesperado (' + e.code + ')');
+}
+</pre>
+</div>
+
+<h2>6. <code>existsSync</code> antes de abrir não é tratamento</h2>
+<p>O jeito que parece mais natural de evitar o <code>ENOENT</code> é perguntar antes se o arquivo existe. Para
+um arquivo opcional, funciona:</p>
+<pre class="term">const fs = require('node:fs');
+
+const caminho = 'dados/produtos.csv';
+if (fs.existsSync(caminho)) {
+  const texto = fs.readFileSync(caminho, 'utf8');
+  console.log('li', texto.length, 'caracteres');
+} else {
+  console.log('não tem', caminho, '— sigo sem ele');
+}
+
+$ node opcional.js
+não tem dados/produtos.csv — sigo sem ele</pre>
+<p>O problema é o intervalo entre a pergunta e a resposta. Entre o <code>existsSync</code> devolver
+<code>true</code> e o <code>readFileSync</code> abrir, pode acontecer qualquer coisa: outro programa apaga o
+arquivo, o servidor desmonta a pasta, a permissão muda. O erro volta do mesmo jeito — e agora sem
+<code>try/catch</code> em volta:</p>
+<pre class="term">const fs = require('node:fs');
+
+const caminho = 'dados/produtos.csv';
+fs.writeFileSync(caminho, '{"total": 1}');
+
+if (fs.existsSync(caminho)) {
+  fs.rmSync(caminho);
+  const texto = fs.readFileSync(caminho, 'utf8');
+  console.log(texto.length);
+}
+
+$ node corrida.js
+Error: ENOENT: no such file or directory, open 'dados/produtos.csv'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:20)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>existsSync</code> respondeu <code>true</code> e o <code>readFileSync</code> falhou com
+<code>ENOENT</code> — as duas coisas estão certas, em momentos diferentes. Nesse exemplo o <code>rmSync</code>
+representa "outro programa"; num servidor de verdade é a outra requisição, o outro processo, o deploy no meio.
+Essa janela tem nome, <em>race condition</em>, e é o motivo de os programas sérios fazerem o contrário:
+<strong>tentar e tratar</strong>.</p>
+<p>Regra prática: <code>existsSync</code> é bom para <em>decidir um caminho</em> (tem backup? usa o backup),
+nunca para <em>autorizar</em> uma operação que ainda vai acontecer. Quando a resposta for "vou abrir", o
+<code>try/catch</code> é o único que enxerga o que acontece de verdade.</p>
+
+<h2>Formas diferentes de olhar o mesmo erro</h2>
+<p>O objeto tem mais coisas do que os quatro campos do sistema. Cada um responde uma pergunta diferente:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos e a pergunta de cada um</caption>
+<thead>
+<tr><th>Campo</th><th>Exemplo</th><th>Responde</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>code</code></td><td><code>'ENOENT'</code></td><td>que tipo de erro foi</td><td><code>if</code>, decisão de fluxo</td></tr>
+<tr><td><code>syscall</code></td><td><code>'open'</code></td><td>o que o Node tentou fazer</td><td>log e diagnóstico</td></tr>
+<tr><td><code>path</code></td><td><code>'dados/produtos.csv'</code></td><td>onde tentou</td><td>mensagem para quem usa</td></tr>
+<tr><td><code>errno</code></td><td><code>-2</code></td><td>o número do sistema</td><td>relatório, comparação com C</td></tr>
+<tr><td><code>message</code></td><td><code>'ENOENT: no such…'</code></td><td>tudo junto, em inglês</td><td>ler (pessoa), nunca comparar</td></tr>
+<tr><td><code>name</code></td><td><code>'Error'</code></td><td>a classe do erro</td><td>saber se é <code>TypeError</code> ou erro de sistema</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>name</code> vale um comentário: erro do <code>fs</code> tem <code>name</code> igual a
+<code>'Error'</code>, e não <code>'EnoentError'</code> ou parecido. Quem quiser distinguir precisa olhar
+<code>code</code> — ou criar um erro customizado, assunto da aula <a href="erros-customizados.html">Erros
+customizados</a>.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>EACCES</code>, o erro que a caixa não imita</strong>
+<p>Num servidor de verdade, o arquivo pode existir e mesmo assim não abrir, porque o usuário do processo não
+tem permissão. A mensagem é <code>EACCES: permission denied, open 'dados/produtos.csv'</code>, com
+<code>errno</code> <code>-13</code> no Linux. Esta caixa não simula permissão — nenhum programa aqui vai
+produzir um <code>EACCES</code> —, mas o tratamento é igual ao dos outros: <code>if (e.code ===
+'EACCES')</code>. O perigo é tratar <code>EACCES</code> como <code>ENOENT</code>: "arquivo não encontrado"
+manda a pessoa procurar um arquivo que está exatamente onde ela deixou. O conserto é de sistema, não de
+código: dono do arquivo, grupo, <code>chmod</code>. O programa só precisa dizer a verdade.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> que troca o erro por uma frase genérica</strong>
+<p>Um programa da Ana capturava tudo e imprimia <code>deu erro ao salvar</code>. Quando o problema foi
+permissão, ela passou a tarde procurando um arquivo que estava lá. O conserto foi registrar o código e o
+caminho junto com a frase:</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  fs.rmSync('planilhas');
+} catch (e) {
+  console.log(e.code + ' em ' + e.syscall + ': ' + e.path);
+}
+
+$ node registrar.js
+ENOENT em rm: /home/ana/loja/planilhas</pre>
+<p>Uma linha de log com <code>code</code>, <code>syscall</code> e <code>path</code> responde "o que", "onde" e
+"em que operação" — e é o mínimo para alguém acordar às três da manhã e resolver em cinco minutos.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: comparar <code>errno</code> em vez de <code>code</code></strong>
+<p>O <code>errno</code> é o número do sistema operacional. No Linux, <code>-2</code> é
+<code>ENOENT</code>; no macOS, o mesmo "não achei" tem outro número. Um programa que faz
+<code>if (e.errno === -2)</code> funciona na máquina da Ana e erra no servidor — e o erro é do tipo que ninguém
+vê, porque no ambiente de teste está tudo certo. Use <code>errno</code> para relatório e <code>code</code> para
+decisão, sempre.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o programa que procura no lugar errado</strong>
+<p>Uma leitura dava <code>ENOENT</code> com <code>path</code> igual a <code>'produtos.json'</code>, e o arquivo
+existia em <code>dados/</code>. Não era arquivo sumido: era caminho relativo à pasta errada. O
+<code>path</code> do erro é a melhor pista que existe, porque mostra a string que o Node tentou abrir — se ela
+não parece com o caminho completo do arquivo, o problema é o caminho, não o arquivo. O conserto é montar com
+<code>path.join(__dirname, …)</code>, como na aula <a href="ler-arquivo.html">Ler um arquivo</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro que não é do <code>fs</code></strong>
+<p>Nem todo erro de um programa que mexe em arquivo vem do sistema. <code>JSON.parse</code> lança
+<code>SyntaxError</code>, e esse erro <strong>não tem</strong> nem <code>code</code> nem
+<code>syscall</code>:</p>
+<pre class="term">try {
+  JSON.parse('{ "id": 1, }');
+} catch (e) {
+  console.log(e.name);
+  console.log('tem code?', e.code);
+}
+
+$ node naoEhDoFs.js
+SyntaxError
+tem code? undefined</pre>
+<p>Por isso o teste <strong>sempre com o código certo</strong>: <code>e.code === 'ENOENT'</code> é
+<code>false</code> para o <code>SyntaxError</code>, e o erro sobe como deveria. Se o programa tratasse "erro
+sem código" como "arquivo não encontrado", ele esconderia um JSON quebrado para sempre.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os códigos desta aula</caption>
+<thead>
+<tr><th>Código</th><th><code>errno</code></th><th>Quer dizer</th><th>Aparece quando</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT</code></td><td>-2</td><td>não existe</td><td><code>open</code>, <code>rm</code>, <code>rename</code>, <code>stat</code> num caminho ausente</td><td>conferir o caminho; tratar como estado normal</td></tr>
+<tr><td><code>EACCES</code></td><td>-13</td><td>permissão negada</td><td>o usuário do processo não pode ler ou gravar</td><td>dono, grupo e <code>chmod</code> — não é "não existe"</td></tr>
+<tr><td><code>EEXIST</code></td><td>-17</td><td>já existe</td><td><code>mkdir</code> numa pasta que já está lá</td><td><code>{ recursive: true }</code></td></tr>
+<tr><td><code>ENOTDIR</code></td><td>-20</td><td>não é pasta</td><td><code>scandir</code> num arquivo</td><td>apontar para a pasta, não para o arquivo</td></tr>
+<tr><td><code>EISDIR</code></td><td>-21</td><td>é uma pasta</td><td><code>read</code> ou <code>unlink</code> num diretório</td><td>apontar para o arquivo dentro dela</td></tr>
+<tr><td><code>ENOTEMPTY</code></td><td>-39</td><td>pasta não vazia</td><td><code>rm</code> de uma pasta com conteúdo</td><td><code>{ recursive: true }</code>, depois de listar</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … open 'x'</code></td><td>caminho errado, ou relativo a outra pasta</td><td><code>path.join(__dirname, …)</code></td></tr>
+<tr><td><code>ENOENT … rm 'x'</code></td><td>o arquivo já foi apagado</td><td><code>{ force: true }</code>, ou <code>existsSync</code> antes</td></tr>
+<tr><td><code>EISDIR … read</code> (sem caminho)</td><td>o caminho é uma pasta, não um arquivo</td><td>apontar para o arquivo dentro dela</td></tr>
+<tr><td><code>ENOTDIR … scandir 'x'</code></td><td>o caminho é um arquivo, não uma pasta</td><td>apontar para a pasta</td></tr>
+<tr><td><code>EACCES … permission denied</code></td><td>o processo não tem permissão</td><td>dono/grupo/<code>chmod</code>; não tratar como <code>ENOENT</code></td></tr>
+<tr><td><code>undefined</code> no lugar do código</td><td>o erro não é do <code>fs</code> (<code>SyntaxError</code>, <code>TypeError</code>)</td><td>testar <code>e.code</code> com cuidado e relançar o resto</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde o erro nasce</caption>
+<thead>
+<tr><th>Função</th><th><code>syscall</code></th><th>Códigos que você vai ver</th></tr>
+</thead>
+<tbody>
+<tr><td><code>readFileSync</code></td><td><code>open</code> / <code>read</code></td><td><code>ENOENT</code>, <code>EISDIR</code>, <code>EACCES</code></td></tr>
+<tr><td><code>writeFileSync</code></td><td><code>open</code> / <code>write</code></td><td><code>EISDIR</code>, <code>EACCES</code>, <code>ENOENT</code></td></tr>
+<tr><td><code>readdirSync</code></td><td><code>scandir</code></td><td><code>ENOENT</code>, <code>ENOTDIR</code></td></tr>
+<tr><td><code>mkdirSync</code></td><td><code>mkdir</code></td><td><code>EEXIST</code>, <code>ENOENT</code> (pai ausente)</td></tr>
+<tr><td><code>rmSync</code> / <code>unlinkSync</code></td><td><code>rm</code> / <code>unlink</code></td><td><code>ENOENT</code>, <code>ENOTEMPTY</code>, <code>EISDIR</code></td></tr>
+<tr><td><code>renameSync</code></td><td><code>rename</code></td><td><code>ENOENT</code>, <code>EACCES</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Imprima o tipo do erro do <code>fs</code>, que é o campo estável:
+<code>console.log(e.<input data-answer="code">)</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Imprima a operação que falhou:
+<code>console.log(e.<input data-answer="syscall">)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual campo do erro serve para o programa decidir o que fazer?</p>
+<label><input type="radio" name="q1"> <code>message</code>, porque traz a explicação em inglês</label>
+<label><input type="radio" name="q1"> <code>code</code>, porque é o mesmo em qualquer sistema</label>
+<label><input type="radio" name="q1"> <code>errno</code>, porque é o número do sistema operacional</label>
+<label><input type="radio" name="q1"> <code>stack</code>, porque mostra a linha do programa</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. <code>fs.readdirSync('dados/produtos.json')</code> falha com qual código?</p>
+<label><input type="radio" name="q2"> <code>ENOENT</code>, porque não existe pasta com esse nome</label>
+<label><input type="radio" name="q2"> <code>EISDIR</code>, porque é uma pasta</label>
+<label><input type="radio" name="q2"> <code>ENOTDIR</code>, porque é um arquivo</label>
+<label><input type="radio" name="q2"> <code>EACCES</code>, porque listar exige permissão</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>existsSync</code> antes de <code>readFileSync</code> não substitui o
+<code>try/catch</code>?</p>
+<label><input type="radio" name="q3"> Porque o arquivo pode sumir entre a pergunta e a leitura</label>
+<label><input type="radio" name="q3"> Porque <code>existsSync</code> só funciona com caminho absoluto</label>
+<label><input type="radio" name="q3"> Porque <code>existsSync</code> devolve texto em vez de booleano</label>
+<label><input type="radio" name="q3"> Porque o <code>try/catch</code> deixa o programa mais rápido</label>
+</div>
+
+<h2>Missão final: a linha de log que resolve às três da manhã</h2>
+<p>O programa abaixo engole o erro e imprime <code>falhou</code>. Sua tarefa: imprimir uma linha que diga o
+código, a operação e o caminho — o suficiente para alguém resolver sem abrir o código.</p>
+<div class="trynode" data-modo="js" data-goal="texto:ENOENT em rm: /home/ana/loja/planilhas">
+<p class="try-task"><strong>Missão:</strong> faça a saída ser exatamente
+<code>ENOENT em rm: /home/ana/loja/planilhas</code>, usando os campos do erro.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+try {
+  fs.rmSync('planilhas');
+} catch (e) {
+  console.log('falhou');
+}
+</pre>
+<pre class="out">
+falhou
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+try {
+  fs.rmSync('planilhas');
+} catch (e) {
+  console.log(e.code + ' em ' + e.syscall + ': ' + e.path);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Todo erro do <code>fs</code> é um <code>Error</code> com quatro campos extras: <code>code</code>, <code>errno</code>, <code>syscall</code> e <code>path</code>.</li>
+  <li><code>code</code> é o campo estável e é ele que o programa compara; <code>message</code> serve para a pessoa ler.</li>
+  <li><code>syscall</code> diz qual operação falhou (<code>open</code>, <code>read</code>, <code>rm</code>, <code>scandir</code>…), e <code>path</code> diz onde.</li>
+  <li><code>ENOENT</code> é ausência, <code>EACCES</code> é permissão, <code>EISDIR</code> e <code>ENOTDIR</code> são o tipo trocado, <code>EEXIST</code> e <code>ENOTEMPTY</code> são "já tem".</li>
+  <li>A mensagem nem sempre traz o caminho, e o caminho pode vir relativo ou resolvido: leia, não compare.</li>
+  <li><code>existsSync</code> antes de abrir deixa uma janela entre a pergunta e o uso; tentar e tratar é o que funciona.</li>
+  <li>Erro que não é do <code>fs</code> (<code>SyntaxError</code>, <code>TypeError</code>) não tem <code>code</code>: teste o código e relance o resto.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

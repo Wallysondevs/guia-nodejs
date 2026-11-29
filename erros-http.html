@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros HTTP | Guia Node.js</title>
+<meta name="description" content="Erros HTTP no Node.js: 4xx e 5xx, 404, 405 com Allow, 400 no JSON inválido, 422 na validação e o 500 que responde sem vazar a pilha do servidor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Erros <span class="hl">HTTP</span></h1>
+<p class="intro">Quando o produto não estava no estoque, o servidor da Ana respondia
+<code>Erro: produto não encontrado</code> — e respondia com <code>200</code>, o mesmo status da página que
+funciona. O navegador mostrava a frase, o aplicativo do cliente dizia “pedido feito” e o sistema que
+monitora o site não registrava nada de errado. Na tentativa de consertar, ela passou a devolver o erro
+inteiro do Node, com a pilha e os caminhos dos arquivos, para todo mundo que pedisse. Nesta aula o status
+passa a dizer o que aconteceu — <code>404</code>, <code>405</code>, <code>400</code>, <code>422</code>,
+<code>500</code> — e o detalhe técnico fica no log, não na resposta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o <strong>status</strong> é lido antes do corpo — pelo navegador, pelo app e pelo monitor.</li>
+  <li><code>404</code> para o caminho que não existe e <code>405</code> com o cabeçalho <code>Allow</code>.</li>
+  <li><code>400</code> quando o corpo não é JSON e <code>422</code> quando falta um campo.</li>
+  <li><code>500</code> com mensagem genérica e um número de pedido para casar com o log.</li>
+  <li>Por que a pilha do erro fica no arquivo de log e nunca no corpo da resposta.</li>
+  <li>Como escolher o status certo sem decorar a lista inteira.</li>
+  <li>Os erros desta aula: erro dentro de <code>200</code>, mensagem interna no corpo, <code>500</code> vazio.</li>
+</ul>
+</div>
+
+<h2>A ideia: a placa na porta da loja</h2>
+<p>Toda loja tem uma placa na porta, e a placa diz uma coisa só: aberto, fechado, “mudou de endereço”,
+“fechado para obras”. O cliente lê a placa antes de empurrar a porta. O recado por dentro — “o forninho
+quebrou, o padeiro está consertando” — é para a equipe, não para a fila na calçada.</p>
+<p>A resposta HTTP tem a mesma divisão em duas camadas. A primeira linha é a placa: <code>200</code>
+(aberto, deu certo), <code>404</code> (essa loja não existe nesse endereço), <code>500</code> (deu problema
+aqui dentro). O corpo é o recado. Quem lê a placa é a máquina — o navegador decide se mostra a página ou o
+erro, o aplicativo decide se tenta de novo, o monitor decide se acorda alguém de madrugada. Proxies e
+caches também leem a placa, e é por isso que um <code>200</code> em cima de um erro atrapalha em lugares que
+a Ana nem vê.</p>
+<p>E há a segunda regra: o recado da porta não conta o inventário. A resposta é lida por qualquer pessoa
+que saiba digitar um endereço, então nome de arquivo, caminho de pasta, mensagem em inglês do Node e pilha
+de chamadas são informação de dentro da loja. Eles vão para o log, onde só a Ana lê.</p>
+
+<h2>1. O problema: o erro dentro de um <code>200</code></h2>
+<p>O primeiro servidor de erro da Ana dizia tudo o que ele queria dizer — só escolheu a camada errada:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Erro: produto não encontrado');
+});
+
+servidor.listen(3000);
+
+$ node servidor.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 29
+
+Erro: produto não encontrado</pre>
+<p>Leia a primeira linha da resposta: <code>200 OK</code>. Para o protocolo, esse pedido deu certo — o
+servidor encontrou a rota, executou e devolveu um corpo. A frase “Erro: produto não encontrado” é só texto.
+Quem confia na placa, e todo cliente HTTP confia, não vai procurar erro nenhum ali.</p>
+<p>O estrago tem três frentes. O aplicativo do cliente marca o pedido como concluído. O monitor de
+disponibilidade conta o pedido como sucesso e não avisa ninguém. E um cache ou um proxy pode guardar esse
+“sucesso” e servir a mensagem de erro para a próxima pessoa, mesmo depois de o produto voltar ao estoque.
+Nada disso aconteceria se o status fosse <code>404</code>.</p>
+
+<h2>2. O status é a primeira linha da resposta</h2>
+<p>O conserto começa com uma linha de código, e o resto do corpo pode continuar igual:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.statusCode = 404;
+  res.end('não achei /, tente /produtos');
+});
+
+servidor.listen(3000);
+
+$ node servidor.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 404 Not Found
+Content-Type: text/plain; charset=utf-8
+Content-Length: 29
+
+não achei /, tente /produtos</pre>
+<p>Agora a placa e o recado combinam. O texto de status — <code>Not Found</code> — aparece sozinho, escrito
+pelo Node a partir do número; ela nunca digitou “Not Found”. A transcrição acima é a resposta crua, header
+por header, como o servidor escreve na conexão:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>HTTP/1.1 404 Not Found</code></dt>
+  <dd>A linha de status: versão do protocolo, número e texto. É a primeira coisa que o cliente lê, antes de
+  qualquer corpo. O número é seu; o texto é do Node.</dd>
+  <dt data-n="2"><code>Content-Type: text/plain; charset=utf-8</code></dt>
+  <dd>Diz como interpretar o corpo. Sem o <code>charset=utf-8</code>, o acento de “não” chega quebrado em
+  alguns clientes.</dd>
+  <dt data-n="3"><code>Content-Length: 29</code></dt>
+  <dd>O tamanho do corpo em bytes, contado pelo Node. É o que permite ao cliente saber que a resposta
+  terminou sem esperar a conexão fechar.</dd>
+  <dt data-n="4"><code>res.statusCode = 404</code></dt>
+  <dd>A linha que separa “deu certo” de “não existe”. Vale <code>200</code> até ser trocada, e só pode ser
+  trocada antes de o primeiro pedaço do corpo sair.</dd>
+</dl>
+
+<div class="trynode" data-modo="http" data-goal="status:404;;texto:não achei">
+<p class="try-task"><strong>Missão:</strong> o servidor abaixo responde <code>200</code> para qualquer
+endereço, inclusive para o que não existe. Faça a resposta ser <strong>404</strong> e mantenha um corpo que
+diga <code>não achei</code> — o cliente precisa saber que o caminho está errado.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.statusCode = 404;
+  res.end('não achei /, tente /produtos');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>3. <code>405</code>: o caminho existe, o método não</h2>
+<p>Há um erro que parece <code>404</code> e não é. A rota <code>/produtos</code> existe, mas só aceita
+<code>POST</code>; quem chega com <code>GET</code> não errou o endereço, errou o verbo. O status é
+<code>405</code>, e o cabeçalho <code>Allow</code> diz o que o servidor aceita ali — é a placa que explica
+como entrar:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' });
+    res.end('use POST em /produtos');
+    return;
+  }
+  res.end('criado');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('status:', r.status);
+  console.log('allow:', r.headers.get('allow'));
+  console.log('corpo:', await r.text());
+  servidor.close();
+});
+
+$ node metodo.js
+status: 405
+allow: POST
+corpo: use POST em /produtos</pre>
+<p>Um cliente bem-feito lê o <code>Allow</code> e sabe o que fazer sem adivinhar. A distinção entre
+<code>404</code> e <code>405</code> é a diferença entre “esse endereço não existe” e “existe, mas não é por
+aqui que se entra” — e ela importa porque o cliente age diferente nos dois casos: no primeiro, desiste; no
+segundo, tenta o método certo. A lista de rotas e métodos é assunto de <a href="rotas.html">Rotas</a>.</p>
+
+<h2>4. <code>400</code> e <code>422</code>: o pedido do cliente está errado</h2>
+<p>Quando o cliente manda um corpo que não é JSON, quem falha é ele. O <code>JSON.parse</code> lança, e o
+servidor tem de transformar esse erro em <code>400 Bad Request</code>. Quando o JSON é válido mas falta um
+campo obrigatório, o pedido está bem formado e o conteúdo é que não serve: <code>422 Unprocessable
+Entity</code>. Os dois exemplos, lado a lado:</p>
+<pre class="term">const http = require('node:http');
+
+function responder(res, status, corpo) {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(corpo);
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'POST') return responder(res, 405, 'use POST em /produtos');
+  let dado;
+  try {
+    dado = JSON.parse(req.body || '');
+  } catch (e) {
+    return responder(res, 400, 'o corpo não é JSON válido');
+  }
+  if (!dado.nome) return responder(res, 422, 'falta o campo nome');
+  return responder(res, 201, 'criado: ' + dado.nome);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const corpo of ['{"nome": "Caneca",}', '{"preco": 29.9}', '{"nome": "Caneca"}']) {
+    const r = await fetch('http://loja.test:3000/produtos', { method: 'POST', body: corpo });
+    console.log(r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node validar.js
+400 | o corpo não é JSON válido
+422 | falta o campo nome
+201 | criado: Caneca</pre>
+<p>Três pedidos, três respostas diferentes, cada uma na família certa. O <code>401</code> e o
+<code>403</code> são vizinhos deste caso e fazem parte do assunto de autenticação: <code>401</code> é “não
+sei quem você é”, <code>403</code> é “sei quem você é e não pode”. Em todos esses, o cliente é que precisa mudar alguma
+coisa no pedido — e o status é a única parte que ele lê com certeza.</p>
+<p>O <code>try/catch</code> em volta do <code>JSON.parse</code> não é enfeite: sem ele, o corpo quebrado vira
+uma exceção não tratada e derruba o processo, em vez de virar uma resposta <code>400</code>. Transformar
+erro em status é o trabalho da rota.</p>
+
+<h2>5. <code>500</code>: a falha é do servidor</h2>
+<p>Quando o problema é seu — arquivo que não abriu, banco fora do ar, bug no cálculo —, o status é
+<code>500</code>. O corpo diz o mínimo e aponta para o log por um número de pedido; o detalhe fica no
+arquivo:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+let pedidos = 0;
+
+const servidor = http.createServer((req, res) =&gt; {
+  const id = ++pedidos;
+  try {
+    const csv = fs.readFileSync('dados/produtos.csv', 'utf8');
+    res.end(csv);
+  } catch (e) {
+    console.log('pedido ' + id + ': ' + e.code + ' ao ler dados/produtos.csv');
+    res.writeHead(500, { 'content-type': 'application/json; charset=utf-8', 'x-pedido': String(id) });
+    res.end(JSON.stringify({ erro: 'falha ao carregar os produtos', pedido: id }));
+  }
+});
+
+servidor.listen(3000);
+
+$ node servidor.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json; charset=utf-8
+X-Pedido: 1
+Content-Length: 51
+
+{"erro":"falha ao carregar os produtos","pedido":1}</pre>
+<p>O cliente recebeu uma frase que ele entende e um número para citar no e-mail (“deu erro no pedido 1”). A
+Ana, do outro lado, tem a linha do log com o código do erro e o arquivo que não abriu. O
+<code>X-Pedido</code> é o que liga um lado ao outro; o valor é um contador aqui, mas num servidor com
+vários processos seria um identificador único.</p>
+<p>Repare no que <strong>não</strong> está no corpo: a mensagem <code>ENOENT: no such file or directory,
+open 'dados/produtos.csv'</code>. Ela é útil no log e é presente para quem procura um caminho de arquivo
+para atacar. O corpo diz o que fazer (“tente de novo”), não o que quebrou.</p>
+
+<h2>6. A pilha fica no log, nunca na resposta</h2>
+<p>Numa falha inesperada — um <code>TypeError</code> no meio de um cálculo — o que a Ana quer é o ponto do
+código. Isso está na <code>e.stack</code>, e ela serve para o log. O programa abaixo mostra as duas pontas:
+o log fica com o código e o primeiro quadro da pilha (o lugar onde o erro nasceu), e o cliente recebe uma
+frase:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+function lerProdutos() {
+  const csv = fs.readFileSync('dados/produtos.csv', 'utf8');
+  return csv.trim().split('\n');
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    const linhas = lerProdutos();
+    res.end('produtos: ' + linhas.length);
+  } catch (e) {
+    const quadro = e.stack.split('\n').find((l) =&gt; l.includes('/home/ana/loja'));
+    console.log('log: [' + e.code + '] ' + e.message);
+    console.log('origem: ' + quadro.trim());
+    res.statusCode = 500;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ erro: 'falha ao carregar os produtos' }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('cliente:', r.status, await r.text());
+  servidor.close();
+});
+
+$ node pilha.js
+log: [ENOENT] ENOENT: no such file or directory, open 'dados/produtos.csv'
+origem: at lerProdutos (/home/ana/loja/app.js:7:18)
+cliente: 500 {"erro":"falha ao carregar os produtos"}</pre>
+<p>O <code>e.stack</code> é uma string com uma linha por chamada, da mais recente para a mais antiga. O
+<code>find</code> pega o primeiro quadro que aponta para um arquivo do projeto — é ali que o erro nasceu. A
+partir daí a pilha desce para o Node e para o motor do guia, que só interessam a quem depura o Node, e não
+a quem depura a loja.</p>
+<p>Sem esse filtro, a mensagem inteira vira uma parede de caminhos internos. Com o filtro, o log responde a
+pergunta certa: <em>em que linha do meu código</em>. É o mesmo raciocínio de
+<a href="erros-customizados.html">Erros customizados</a>: cada erro tem um lugar e um código, e é isso que
+vai para o arquivo.</p>
+
+<h2>Formas diferentes de dizer que deu errado</h2>
+<p>Os quatro status desta aula não são a lista toda: são a família. O que decide é <strong>de quem é o
+problema</strong>.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual status usar</caption>
+<thead>
+<tr><th>Status</th><th>De quem é o problema</th><th>Corpo típico</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>400</code></td><td>do cliente</td><td>“o corpo não é JSON válido”</td><td>o pedido chegou quebrado</td></tr>
+<tr><td><code>404</code></td><td>do cliente</td><td>“não achei /promo”</td><td>o caminho não existe</td></tr>
+<tr><td><code>405</code></td><td>do cliente</td><td>“use POST” + <code>Allow</code></td><td>o caminho existe, o método não</td></tr>
+<tr><td><code>422</code></td><td>do cliente</td><td>“falta o campo nome”</td><td>o JSON está válido, o conteúdo não</td></tr>
+<tr><td><code>429</code></td><td>do cliente</td><td>“devagar” + <code>Retry-After</code></td><td>pedidos demais em pouco tempo</td></tr>
+<tr><td><code>500</code></td><td>do servidor</td><td>frase genérica + id do pedido</td><td>o seu código falhou</td></tr>
+<tr><td><code>503</code></td><td>do servidor</td><td>“em manutenção”</td><td>o serviço está fora, mas vai voltar</td></tr>
+</tbody>
+</table>
+</div>
+<p>Duas regras resolvem a maioria das dúvidas. Primeira: se o cliente pode consertar sozinho mudando o
+pedido, é <code>4xx</code>; se ele não pode fazer nada, é <code>5xx</code>. Segunda: o status conta o que
+aconteceu com <em>este</em> pedido, não como você está emocionalmente. Um pedido que pediu um produto
+inexistente é <code>404</code>, mesmo que o servidor esteja ótimo.</p>
+<p>Depois do status, o corpo tem dois estilos: texto para humano (“não achei /promo, tente /produtos”) e
+JSON para programa (<code>{"erro":"falha ao carregar os produtos","pedido":1}</code>). A regra é a mesma do
+log: campo com nome, mensagem curta, nada de detalhe interno.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a mensagem interna no corpo da resposta</strong>
+<p>Ao trocar o <code>200</code> por <code>500</code>, a Ana deixou a mensagem do Node ir junto:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    res.end(fs.readFileSync('dados/produtos.csv', 'utf8'));
+  } catch (e) {
+    res.statusCode = 500;
+    res.end('Erro: ' + e.message);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('cliente:', r.status, await r.text());
+  servidor.close();
+});
+
+$ node vazar.js
+cliente: 500 Erro: ENOENT: no such file or directory, open 'dados/produtos.csv'</pre>
+<p>O status está certo e o corpo entrega o caminho do arquivo, o nome da operação e o idioma do erro. É
+informação de dentro da loja na porta da rua: quem procura o que atacar ganha um mapa de graça, e quem é
+cliente ganha uma frase em inglês que não ajuda em nada. O conserto é a mensagem genérica — e o detalhe no
+log, onde o <code>ENOENT</code> vale ouro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>405</code> sem o cabeçalho <code>Allow</code></strong>
+<p>O status estava certo, mas o cliente não tinha como saber o que fazer:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'POST') {
+    res.statusCode = 405;
+    res.end('método errado');
+    return;
+  }
+  res.end('criado');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('cliente:', r.status, '| allow:', r.headers.get('allow'), '|', await r.text());
+  servidor.close();
+});
+
+$ node semAllow.js
+cliente: 405 | allow: null | método errado</pre>
+<p>Sem o <code>Allow</code>, “método errado” é uma reclamação sem instrução. Com ele, o cliente que
+programou o app sabe que deve tentar <code>POST</code> e consegue se corrigir sozinho. Um <code>405</code>
+sem <code>Allow</code> é tecnicamente correto e praticamente inútil.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> que respondia <code>200</code></strong>
+<p>O tratamento do erro respondeu com um JSON explicando a falha, mas esqueceu o status:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    res.end(fs.readFileSync('dados/produtos.csv', 'utf8'));
+  } catch (e) {
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify({ ok: false }));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos');
+  console.log('cliente:', r.status, await r.text());
+  servidor.close();
+});
+
+$ node duzentos.js
+cliente: 200 {"ok":false}</pre>
+<p>A resposta tem cara de erro e status de sucesso. O <code>fetch</code> do cliente não cai no
+<code>catch</code>, o app mostra a tela normal e o monitor diz que está tudo bem. O conserto é uma linha:
+<code>res.statusCode = 500</code> antes do <code>res.end</code>. Sempre que o corpo negar a placa, a placa é
+que está errada.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>500</code> sem corpo</strong>
+<p>O status certo com o corpo vazio deixa o cliente e a Ana sem nenhuma pista:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = 500;
+  res.end();
+});
+
+servidor.listen(3000);
+
+$ node vazio.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 500 Internal Server Error
+Content-Length: 0
+</pre>
+<p>Um <code>500</code> sem corpo chega como uma tela em branco: o navegador mostra a página de erro dele, o
+app mostra “erro desconhecido” e o suporte não tem o que pedir ao cliente. O corpo não precisa ser grande —
+uma frase e um número de pedido bastam.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os status desta aula</caption>
+<thead>
+<tr><th>Código</th><th>Nome</th><th>Quando aparece</th><th>Cabeçalho que ajuda</th></tr>
+</thead>
+<tbody>
+<tr><td><code>400</code></td><td>Bad Request</td><td>corpo que o servidor não consegue interpretar</td><td><code>Content-Type</code> do erro</td></tr>
+<tr><td><code>404</code></td><td>Not Found</td><td>caminho fora da lista de rotas</td><td>corpo com o caminho pedido</td></tr>
+<tr><td><code>405</code></td><td>Method Not Allowed</td><td>rota existe, método não</td><td><code>Allow: POST</code></td></tr>
+<tr><td><code>422</code></td><td>Unprocessable Entity</td><td>JSON válido, campo faltando</td><td>corpo dizendo o campo</td></tr>
+<tr><td><code>500</code></td><td>Internal Server Error</td><td>exceção tratada no handler</td><td><code>X-Pedido</code> para casar com o log</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Resposta × log</caption>
+<thead>
+<tr><th>Informação</th><th>Vai na resposta?</th><th>Vai no log?</th></tr>
+</thead>
+<tbody>
+<tr><td>status e mensagem curta</td><td>sim</td><td>sim</td></tr>
+<tr><td>número do pedido</td><td>sim (<code>X-Pedido</code>)</td><td>sim</td></tr>
+<tr><td><code>e.code</code> (<code>ENOENT</code>, <code>EACCES</code>)</td><td>não</td><td>sim</td></tr>
+<tr><td><code>e.message</code> com caminho de arquivo</td><td>não</td><td>sim</td></tr>
+<tr><td>pilha (<code>e.stack</code>)</td><td>nunca</td><td>sim, a partir do primeiro quadro seu</td></tr>
+<tr><td>versão do Node e do sistema</td><td>nunca</td><td>sim, no cabeçalho do log</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o erro aparece dentro de <code>200 OK</code></td><td>faltou <code>res.statusCode</code></td><td>definir o status antes do <code>res.end</code></td></tr>
+<tr><td>o app mostra “tudo certo” com erro</td><td>status <code>200</code> no <code>catch</code></td><td><code>500</code> (ou o <code>4xx</code> certo)</td></tr>
+<tr><td>a resposta tem caminho de arquivo</td><td><code>e.message</code> ou <code>e.stack</code> no corpo</td><td>mensagem genérica + id do pedido</td></tr>
+<tr><td><code>405</code> e o cliente não sabe o método</td><td>falta <code>Allow</code></td><td><code>res.setHeader('allow', 'POST')</code></td></tr>
+<tr><td><code>500</code> de tela em branco</td><td><code>res.end()</code> sem corpo</td><td>frase curta + número do pedido</td></tr>
+<tr><td>o processo morre em vez de responder</td><td><code>JSON.parse</code> sem <code>try/catch</code></td><td>tratar e responder <code>400</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para responder que o caminho não existe:
+<code>res.<input data-answer="statusCode"> = 404;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual cabeçalho diz ao cliente qual método o <code>405</code> aceita?
+<code>res.writeHead(405, { <input data-answer="allow">: 'POST' });</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O servidor responde <code>200 OK</code> com o corpo “Erro: produto não encontrado”. O que
+o monitor de disponibilidade registra?</p>
+<label><input type="radio" name="q1"> Um erro, porque ele lê o corpo</label>
+<label><input type="radio" name="q1"> Um sucesso, porque ele lê o status</label>
+<label><input type="radio" name="q1"> Nada, porque ele ignora o corpo e o status</label>
+<label><input type="radio" name="q1"> Depende do <code>Content-Type</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O JSON do pedido é válido, mas falta o campo <code>nome</code>. Qual status descreve
+melhor o problema?</p>
+<label><input type="radio" name="q2"> <code>400</code>, porque o corpo veio errado</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque a rota não previu o caso</label>
+<label><input type="radio" name="q2"> <code>422</code>, porque o corpo é válido e o conteúdo não</label>
+<label><input type="radio" name="q2"> <code>404</code>, porque o campo não existe</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um <code>500</code> bem-feito leva no corpo:</p>
+<label><input type="radio" name="q3"> Uma frase genérica e um número para o cliente citar</label>
+<label><input type="radio" name="q3"> A pilha do erro, para o cliente repassar ao suporte</label>
+<label><input type="radio" name="q3"> O caminho do arquivo que falhou</label>
+<label><input type="radio" name="q3"> Nada, porque corpo vazio é mais seguro</label>
+</div>
+
+<h2>Missão final: um <code>500</code> que não vaza o servidor</h2>
+<p>Este é o servidor que a Ana coloca em produção. Ele já responde <code>500</code>, mas o corpo carrega a
+mensagem do Node, com o arquivo e a operação. Troque o corpo por uma frase e faça o
+<code>ENOENT</code> desaparecer da resposta — o detalhe continua no <code>console.log</code>, onde ninguém
+de fora alcança.</p>
+<div class="trynode" data-modo="http" data-goal="status:500;;texto:falha ao carregar os produtos;;nao:ENOENT">
+<p class="try-task"><strong>Missão:</strong> mantenha o <code>500</code>, tire o <code>ENOENT</code> da
+resposta e responda <code>falha ao carregar os produtos</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    res.end(fs.readFileSync('dados/produtos.csv', 'utf8'));
+  } catch (e) {
+    console.log('falhou: ' + e.code);
+    res.statusCode = 500;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('Erro: ' + e.message);
+  }
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 500 Internal Server Error
+Content-Type: text/plain; charset=utf-8
+Content-Length: 66
+
+Erro: ENOENT: no such file or directory, open 'dados/produtos.csv'
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    res.end(fs.readFileSync('dados/produtos.csv', 'utf8'));
+  } catch (e) {
+    console.log('falhou: ' + e.code);
+    res.statusCode = 500;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('falha ao carregar os produtos, tente de novo em instantes');
+  }
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O status é a placa da porta: navegador, app, cache e monitor leem ele antes de qualquer corpo.</li>
+  <li>Erro dentro de <code>200</code> é erro invisível — o cliente conclui a operação e o monitor não avisa ninguém.</li>
+  <li><code>404</code> é caminho inexistente; <code>405</code> é método errado e leva o cabeçalho <code>Allow</code>.</li>
+  <li><code>400</code> é corpo que não se interpreta; <code>422</code> é corpo válido com conteúdo inválido.</li>
+  <li><code>500</code> responde com frase genérica e um número de pedido; <code>e.code</code>, <code>e.message</code> e a pilha ficam no log.</li>
+  <li>Se o cliente pode consertar mudando o pedido, é <code>4xx</code>; se não pode, é <code>5xx</code>.</li>
+  <li>Todo <code>catch</code> de servidor faz duas coisas: escolhe o status e escreve a linha de log.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

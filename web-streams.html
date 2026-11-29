@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Streams | Guia Node.js</title>
+<meta name="description" content="Web Streams no Node.js com saída real: ReadableStream, getReader, for await, TextDecoder com stream e fatal, TransformStream e o erro que chega no leitor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Web <span class="hl">Streams</span>: ler o que chega aos poucos</h1>
+<p class="intro">A Ana baixou o catálogo do fornecedor e o <code>JSON.parse</code> estourou no meio de uma
+palavra: <code>Caneca �mbar</code> — um losango no lugar do acento. O arquivo não estava corrompido. O
+catálogo chegou em pedaços, e um pedaço terminou no meio da letra <code>â</code>: o acento ocupa dois bytes, o
+corte caiu entre eles, e cada metade virou um caractere inválido. Esse é o tipo de problema que só aparece
+quando você lê aos poucos — e é exatamente o que os <em>streams</em> fazem. O Node tem dois sabores: os streams
+clássicos, com <code>fs.createReadStream</code>, e os <strong>Web Streams</strong>, o padrão do navegador que o
+Node adotou. Nesta aula você lê, decodifica e transforma um Web Stream do começo ao fim.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um <code>ReadableStream</code> e o que o <code>controller</code> faz.</li>
+  <li>Ler com <code>getReader()</code> e <code>read()</code>, até <code>done</code> virar <code>true</code>.</li>
+  <li>O atalho <code>for await (const pedaço of stream)</code>.</li>
+  <li><code>TextDecoder</code>, o <code>{ stream: true }</code> e o acento partido ao meio.</li>
+  <li><code>{ fatal: true }</code>: byte inválido vira erro em vez de losango.</li>
+  <li><code>TransformStream</code> e <code>pipeThrough</code>: transformar no caminho.</li>
+  <li><code>controller.error()</code>: como o erro chega a quem está lendo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira do açougue</h2>
+<p>No açougue, a peça não chega inteira no balcão: vem na esteira, pedaço por pedaço, embalado. Você não espera
+o boi todo para começar a trabalhar — pega o primeiro pedaço, pesa, embrulha, e o próximo já está vindo. Isso
+é <em>stream</em>: um fluxo de pedaços, com um começo e um fim anunciado.</p>
+<p>O <code>ReadableStream</code> é a esteira de entrada. Ele tem um <code>controller</code>, que é a mão do
+fornecedor: <code>enqueue(pedaço)</code> põe um pedaço na esteira, <code>close()</code> avisa que acabou e
+<code>error(erro)</code> avisa que quebrou. Do outro lado, quem lê usa um <code>reader</code> — ou o
+<code>for await</code>, que faz o trabalho de puxar pedaço por pedaço sem você escrever o laço.</p>
+<p>A analogia importa num ponto específico: <strong>pedaço não é palavra</strong>. A esteira corta onde precisa,
+não onde é bonito. Um pedaço pode terminar no meio de uma palavra, de um número ou de um acento — e é por isso
+que existe o <code>TextDecoder</code> com estado, que guarda a metade da letra para juntar com a próxima.</p>
+
+<h2>1. Um <code>ReadableStream</code> e o seu leitor</h2>
+<p>Um stream feito à mão, para ver as peças: o <code>start</code> recebe o <code>controller</code>, põe três
+pedaços e fecha. O leitor puxa um por um até <code>done</code> virar <code>true</code>:</p>
+<pre class="term">const stream = new ReadableStream({
+  start(controller) {
+    controller.enqueue('Caneca');
+    controller.enqueue('Camiseta');
+    controller.enqueue('Chaveiro');
+    controller.close();
+  }
+});
+
+const leitor = stream.getReader();
+
+async function main() {
+  while (true) {
+    const { value, done } = await leitor.read();
+    if (done) break;
+    console.log('pedaço: ' + value);
+  }
+  console.log('acabou');
+}
+main();
+
+$ node app.js
+pedaço: Caneca
+pedaço: Camiseta
+pedaço: Chaveiro
+acabou</pre>
+<p>Leia a saída com atenção: três <code>read()</code> devolveram valor e o quarto devolveu
+<code>done: true</code>, que é o sinal de fim. O <code>getReader()</code> dá acesso exclusivo ao stream — se
+você chamar duas vezes, a segunda dá erro, porque dois leitores no mesmo cano embaralhariam os pedaços.</p>
+<p><code>enqueue</code>, <code>close</code> e <code>error</code> são os três verbos do <code>controller</code>.
+Num stream de verdade — uma resposta HTTP, um arquivo — você não chama nenhum deles: quem chama é o Node, pelo
+<code>pull</code>, quando o leitor pede mais. A forma é a mesma; muda quem está do outro lado.</p>
+
+<dl class="anatomy">
+  <dt data-n="1"><code>new ReadableStream({ start })</code></dt>
+  <dd>Cria a esteira. O <code>start</code> roda uma vez, quando o stream nasce, e recebe o controller. O
+  irmão dele é <code>pull</code>, chamado cada vez que o leitor pede mais e a fila está vazia.</dd>
+  <dt data-n="2"><code>controller</code></dt>
+  <dd>A mão de quem produz: <code>enqueue(pedaço)</code> põe na fila, <code>close()</code> anuncia o fim e
+  <code>error(e)</code> anuncia a falha. Depois de <code>close()</code> ou <code>error()</code>, o controller
+  está fechado para sempre.</dd>
+  <dt data-n="3"><code>stream.getReader()</code></dt>
+  <dd>Pede acesso exclusivo de leitura. Enquanto o leitor existe, o stream está <em>locked</em>: um segundo
+  <code>getReader()</code> falha. É o que garante que dois consumidores não embaralhem os pedaços.</dd>
+  <dt data-n="4"><code>await leitor.read()</code></dt>
+  <dd>Devolve <code>{ value, done }</code>. <code>done: true</code> é o fim; aí <code>value</code> vem
+  <code>undefined</code>. Se o stream quebrou, a promessa rejeita com o erro do <code>controller.error()</code>.</dd>
+</dl>
+
+<h2>2. O atalho: <code>for await</code></h2>
+<p>O laço com <code>read()</code> é didático e verboso. Como o <code>ReadableStream</code> é iterável de forma
+assíncrona, o <code>for await</code> faz o mesmo em três linhas, e para sozinho quando o stream fecha:</p>
+<pre class="term">const stream = new ReadableStream({
+  start(controller) {
+    controller.enqueue('Caneca');
+    controller.enqueue('Camiseta');
+    controller.close();
+  }
+});
+
+async function main() {
+  for await (const pedaco of stream) {
+    console.log('pedaço: ' + pedaco);
+  }
+  console.log('fim');
+}
+main();
+
+$ node app.js
+pedaço: Caneca
+pedaço: Camiseta
+fim</pre>
+<p><code>fim</code> saiu depois dos dois pedaços, sem <code>done</code> na mão. Use esta forma no dia a dia; a
+de <code>getReader()</code> fica para quando você precisa <em>cancelar</em> a leitura no meio
+(<code>leitor.cancel()</code>) ou controlar o ritmo de propósito.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos">
+<p class="try-task"><strong>Missão:</strong> o stream fecha sem pôr nada na esteira, e o contador imprime zero.
+Ponha os três produtos com <code>controller.enqueue(...)</code> antes do <code>close()</code> e a saída tem de
+ser <code>3 produtos</code>.</p>
+<pre class="net">
+const stream = new ReadableStream({
+  start(controller) {
+    controller.close();
+  }
+});
+
+async function main() {
+  let total = 0;
+  for await (const pedaco of stream) {
+    total++;
+  }
+  console.log(total + ' produtos');
+}
+main();
+</pre>
+<pre class="out">
+0 produtos
+</pre>
+<pre class="solucao">
+const stream = new ReadableStream({
+  start(controller) {
+    controller.enqueue('Caneca');
+    controller.enqueue('Camiseta');
+    controller.enqueue('Chaveiro');
+    controller.close();
+  }
+});
+
+async function main() {
+  let total = 0;
+  for await (const pedaco of stream) {
+    total++;
+  }
+  console.log(total + ' produtos');
+}
+main();
+</pre>
+</div>
+
+<h2>3. <code>TextDecoder</code>: o acento partido ao meio</h2>
+<p>Stream de verdade carrega <strong>bytes</strong>, não texto. Para virar texto, cada pedaço passa pelo
+<code>TextDecoder</code> — e aí mora a armadilha. O programa abaixo corta a palavra <code>âmbar</code>
+exatamente entre os dois bytes do <code>â</code> e decodifica cada metade separadamente:</p>
+<pre class="term">const texto = 'Caneca âmbar';
+const bytes = new TextEncoder().encode(texto);
+const meio = texto.indexOf('â') + 1;
+const a = bytes.slice(0, meio);
+const b = bytes.slice(meio);
+
+console.log('bytes: ' + bytes.length);
+console.log('sem stream: ' + JSON.stringify(new TextDecoder().decode(a)));
+console.log('sem stream: ' + JSON.stringify(new TextDecoder().decode(b)));
+
+const decodificador = new TextDecoder();
+console.log('com stream: ' + JSON.stringify(decodificador.decode(a, { stream: true })));
+console.log('com stream: ' + JSON.stringify(decodificador.decode(b)));
+
+$ node app.js
+bytes: 13
+sem stream: "Caneca �"
+sem stream: "�mbar"
+com stream: "Caneca "
+com stream: "âmbar"</pre>
+<p>Os dois pedaços estão certos; a decodificação é que foi feita do jeito errado. O <code>â</code> é
+<code>0xC3 0xA2</code>: o primeiro pedaço levou o <code>0xC3</code> sozinho, e um byte solto de uma sequência de
+dois não forma caractere — vira <code>�</code> (U+FFFD, o "caractere de substituição").</p>
+<p>Com <code>{ stream: true }</code>, o decodificador guarda o byte solto e espera o resto. A primeira chamada
+devolve <code>"Caneca "</code> e a segunda devolve <code>"âmbar"</code> — o acento só é montado quando os dois
+bytes estão juntos:</p>
+<p>A regra é curta: <strong>dentro de um laço de pedaços, todo <code>decode()</code> leva <code>{ stream: true
+}</code></strong>, menos o último, que pode ir sem (ou com <code>{ stream: false }</code>) para não deixar
+metade pendente. É o mesmo cuidado que o <code>fs.createReadStream(path, 'utf8')</code> tem por dentro — ele
+já usa um decodificador com estado.</p>
+
+<h2>4. <code>{ fatal: true }</code>: byte inválido vira erro</h2>
+<p>Por padrão, o decodificador conserta o que pode e segue com o <code>�</code>. Num catálogo de preços, isso é
+pior do que falhar: o arquivo passa, o preço sai torto e ninguém percebe. O <code>{ fatal: true }</code>
+transforma byte inválido em exceção:</p>
+<pre class="term">const bytes = new TextEncoder().encode('caneca');
+const ruins = new Uint8Array([0xff, 0xfe]);
+
+try {
+  console.log(new TextDecoder('utf-8', { fatal: true }).decode(ruins));
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+console.log('bytes bons: ' + new TextDecoder().decode(bytes));
+
+$ node app.js
+TypeError: The encoded data was not valid for encoding utf-8
+bytes bons: caneca</pre>
+<p><code>TypeError: The encoded data was not valid for encoding utf-8</code>: o nome do erro diz o que
+aconteceu, e a mensagem diz qual codificação foi violada. O programa não seguiu com o losango. Use
+<code>fatal</code> quando o dado precisa estar certo; deixe o padrão quando é melhor mostrar algo torto do que
+quebrar a página.</p>
+
+<h2>5. <code>TransformStream</code>: transformar no caminho</h2>
+<p>Um stream pode ser ligado a outro com <code>pipeThrough</code>. No meio, um <code>TransformStream</code>
+recebe cada pedaço e decide o que sai — é a esteira que passa por uma máquina e volta mudada:</p>
+<pre class="term">const origem = new ReadableStream({
+  start(controller) {
+    controller.enqueue('caneca');
+    controller.enqueue('camiseta');
+    controller.close();
+  }
+});
+
+const maiusculas = new TransformStream({
+  transform(pedaco, controller) {
+    controller.enqueue(pedaco.toUpperCase());
+  }
+});
+
+async function main() {
+  for await (const pedaco of origem.pipeThrough(maiusculas)) {
+    console.log('saiu: ' + pedaco);
+  }
+}
+main();
+
+$ node app.js
+saiu: CANECA
+saiu: CAMISETA</pre>
+<p>O <code>transform</code> recebe o pedaço e o <code>controller</code> de saída: o que você enfileira ali é o
+que o <code>pipeThrough</code> entrega adiante. Repare que a origem não foi tocada: <code>origem</code>
+continua com os pedaços originais; o que muda é o que sai do cano depois da máquina.</p>
+<p>É o mesmo papel do <code>Transform</code> dos streams do Node, que você viu em
+<a href="transform.html">transform</a>. A diferença é de vocabulário: lá é <code>_transform(chunk, enc, cb)</code>,
+aqui é <code>transform(pedaço, controller)</code>.</p>
+
+<h2>6. <code>controller.error()</code>: o erro que chega no leitor</h2>
+<p>Quando a fonte quebra, o stream não fecha: ele erra. O próximo <code>read()</code> rejeita com o mesmo erro
+que você passou, e o <code>for await</code> também:</p>
+<pre class="term">const stream = new ReadableStream({
+  start(controller) {
+    controller.enqueue('Caneca');
+    controller.enqueue('Camiseta');
+    controller.error(new Error('fornecedor caiu'));
+  }
+});
+
+const leitor = stream.getReader();
+
+async function main() {
+  while (true) {
+    try {
+      const { value, done } = await leitor.read();
+      if (done) break;
+      console.log('pedaço: ' + value);
+    } catch (e) {
+      console.log('quebrou: ' + e.message);
+      break;
+    }
+  }
+}
+main();
+
+$ node app.js
+quebrou: fornecedor caiu</pre>
+<p>Só <code>quebrou: fornecedor caiu</code> apareceu — os dois pedaços que estavam na esteira antes do erro
+foram descartados. É proposital: um stream quebrado não tem "resto confiável". Quem lê precisa tratar o erro e
+decidir se recomeça do zero.</p>
+<p>Do lado de quem escreve, a escolha é entre <code>close()</code> (acabou bem) e <code>error(erro)</code>
+(acabou mal). Nunca os dois: depois do primeiro, o controller está fechado e o segundo dá
+<code>TypeError</code>.</p>
+
+<h2>Web Streams × streams do Node</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar</caption>
+<thead>
+<tr><th>Situação</th><th>Use</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>ler um arquivo do disco</td><td><code>fs.createReadStream(path)</code></td><td>stream do Node, feito para o sistema de arquivos</td></tr>
+<tr><td>ler o corpo de um <code>fetch</code></td><td><code>r.body</code> (Web Stream)</td><td>é o padrão da web</td></tr>
+<tr><td>código que roda no navegador e no Node</td><td>Web Streams</td><td>a mesma API nos dois</td></tr>
+<tr><td>transformar pedaços</td><td><code>TransformStream</code> / <code>Transform</code></td><td>o sabor do stream que você já tem</td></tr>
+<tr><td>converter um no outro</td><td><code>Readable.fromWeb</code> / <code>Readable.toWeb</code></td><td>ponte oficial (fora desta caixa)</td></tr>
+<tr><td>bytes → texto</td><td><code>TextDecoder</code> com <code>{ stream: true }</code></td><td>não parte acento no meio</td></tr>
+</tbody>
+</table>
+</div>
+<p>Uma nota de honestidade sobre a caixa: <code>Readable.fromWeb</code> e <code>Readable.toWeb</code> existem
+no Node mas não aqui — o motor desta aula tem <code>ReadableStream</code>, <code>TransformStream</code>,
+<code>getReader</code> e <code>TextDecoder</code>, e não tem a ponte. O resto do que você viu roda igual.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>decode()</code> sem <code>{ stream: true }</code> no laço</strong>
+<p>O caso da abertura, reduzido: cada pedaço decodificado sozinho. O resultado não é erro, é texto torto — o
+pior tipo de defeito:</p>
+<pre class="term">const texto = 'Caneca âmbar';
+const bytes = new TextEncoder().encode(texto);
+const meio = texto.indexOf('â') + 1;
+const a = bytes.slice(0, meio);
+const b = bytes.slice(meio);
+
+const decodificador = new TextDecoder();
+console.log('primeiro: ' + JSON.stringify(decodificador.decode(a)));
+console.log('segundo: ' + JSON.stringify(decodificador.decode(b)));
+
+$ node app.js
+primeiro: "Caneca �"
+segundo: "�mbar"</pre>
+<p>Como consertar: um único <code>TextDecoder</code> fora do laço e <code>{ stream: true }</code> em cada
+chamada. O decodificador precisa ser o <em>mesmo</em> para todos os pedaços: criar um novo a cada volta é o
+mesmo que não ter estado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: dois leitores no mesmo stream</strong>
+<p>O <code>getReader()</code> dá acesso exclusivo. Chamar duas vezes na mesma esteira trava a segunda:</p>
+<pre class="term">const stream = new ReadableStream({
+  start(controller) {
+    controller.enqueue('Caneca');
+    controller.close();
+  }
+});
+
+const leitor1 = stream.getReader();
+const leitor2 = stream.getReader();
+
+console.log('dois leitores');
+
+$ node app.js
+TypeError [ERR_INVALID_STATE]: Invalid state: ReadableStream is locked
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:11:24)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>TypeError: ReadableStreamDefaultReader … locked</code>. Como consertar: um leitor só, passado adiante;
+se precisa de dois consumidores, use <code>stream.tee()</code>, que divide o fluxo em dois. E lembre de
+<code>cancel()</code> ou de ler até o fim, senão o stream fica travado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: enfileirar depois de fechar</strong>
+<p>O controller tem estados, e a ordem importa. Depois do <code>close()</code>, um <code>enqueue()</code> é
+recusado — o pedaço já não teria para onde ir:</p>
+<pre class="term">const stream = new ReadableStream({
+  start(controller) {
+    controller.close();
+    controller.enqueue('Caneca');
+  }
+});
+
+const leitor = stream.getReader();
+
+async function main() {
+  console.log(await leitor.read());
+}
+main();
+
+$ node app.js
+TypeError [ERR_INVALID_STATE]: Invalid state: Controller is already closed
+    at Object.start (/home/ana/loja/app.js:6:16)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:16)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Invalid state: Controller is already closed</code>: a mensagem aponta a linha do <code>enqueue</code>,
+não a do <code>close()</code>. Como consertar: enfileire tudo antes de fechar, e não use o controller depois do
+<code>close()</code> nem depois do <code>error()</code>. O mesmo vale para o leitor: stream que ninguém fecha
+deixa o <code>for await</code> pendurado, sem erro nenhum.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do Web Stream</caption>
+<thead>
+<tr><th>Peça</th><th>O que faz</th><th>Onde vive</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new ReadableStream({ start, pull })</code></td><td>a esteira de entrada</td><td>quem produz</td></tr>
+<tr><td><code>controller.enqueue(p)</code></td><td>põe um pedaço</td><td>quem produz</td></tr>
+<tr><td><code>controller.close()</code></td><td>avisa que acabou</td><td>quem produz</td></tr>
+<tr><td><code>controller.error(e)</code></td><td>avisa que quebrou</td><td>quem produz</td></tr>
+<tr><td><code>stream.getReader()</code></td><td>acesso exclusivo para ler</td><td>quem consome</td></tr>
+<tr><td><code>await leitor.read()</code></td><td><code>{ value, done }</code></td><td>quem consome</td></tr>
+<tr><td><code>for await (const p of stream)</code></td><td>lê até fechar</td><td>quem consome</td></tr>
+<tr><td><code>stream.pipeThrough(t)</code></td><td>liga a um transformador</td><td>os dois</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>�</code> no meio de palavra acentuada</td><td><code>decode()</code> sem <code>{ stream: true }</code></td><td>um decodificador só, com estado</td></tr>
+<tr><td><code>TypeError: … was not valid for encoding utf-8</code></td><td><code>{ fatal: true }</code> e byte inválido</td><td>conferir a origem ou tirar o <code>fatal</code></td></tr>
+<tr><td><code>… is locked</code></td><td>dois <code>getReader()</code></td><td>um leitor só, ou <code>tee()</code></td></tr>
+<tr><td>o programa não termina</td><td>faltou <code>close()</code></td><td>fechar em todo caminho</td></tr>
+<tr><td>os pedaços anteriores sumiram</td><td><code>controller.error()</code> descarta a fila</td><td>recomeçar do zero</td></tr>
+<tr><td><code>undefined</code> ao ler um pedaço</td><td><code>done: true</code> e você usou <code>value</code></td><td>conferir <code>done</code> antes</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual método abre o acesso exclusivo de leitura num <code>ReadableStream</code>?
+<code>const leitor = stream.<input data-answer="getReader()|getReader">;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual opção faz o <code>TextDecoder</code> guardar o byte solto para o próximo pedaço?
+<code>decoder.decode(pedaco, { <input data-answer="stream: true|stream:true"> })</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>read()</code> devolve quando o stream termina?</p>
+<label><input type="radio" name="q1"> <code>null</code></label>
+<label><input type="radio" name="q1"> <code>{ value: undefined, done: true }</code></label>
+<label><input type="radio" name="q1"> Uma exceção</label>
+<label><input type="radio" name="q1"> <code>{ done: false }</code> para sempre</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que <code>{ stream: true }</code> evita o <code>�</code>?</p>
+<label><input type="radio" name="q2"> Porque ele ignora bytes inválidos</label>
+<label><input type="radio" name="q2"> Porque converte tudo para ASCII</label>
+<label><input type="radio" name="q2"> Porque guarda o byte incompleto e junta com o pedaço seguinte</label>
+<label><input type="radio" name="q2"> Porque junta todos os pedaços numa string só</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que <code>controller.error(e)</code> faz com os pedaços já enfileirados?</p>
+<label><input type="radio" name="q3"> Descarta: o próximo <code>read()</code> rejeita com o erro</label>
+<label><input type="radio" name="q3"> Entrega todos e depois o erro</label>
+<label><input type="radio" name="q3"> Fecha o stream normalmente</label>
+<label><input type="radio" name="q3"> Nada, se o leitor já tiver lido</label>
+</div>
+
+<h2>Missão final: o acento de volta</h2>
+<p>O programa corta <code>âmbar</code> ao meio e decodifica cada metade separadamente, e o acento vira
+losango. Conserte do lado do decodificador — o corte dos bytes está certo:</p>
+<div class="trynode" data-modo="js" data-goal="texto:âmbar">
+<p class="try-task"><strong>Missão:</strong> acrescente <code>{ stream: true }</code> na primeira chamada de
+<code>decode()</code>, com um único <code>TextDecoder</code>. A segunda linha tem de imprimir
+<code>"âmbar"</code>, com o acento inteiro.</p>
+<pre class="net">
+const texto = 'Caneca âmbar';
+const bytes = new TextEncoder().encode(texto);
+const meio = texto.indexOf('â') + 1;
+const a = bytes.slice(0, meio);
+const b = bytes.slice(meio);
+
+const decodificador = new TextDecoder();
+console.log('primeiro: ' + JSON.stringify(decodificador.decode(a)));
+console.log('segundo: ' + JSON.stringify(decodificador.decode(b)));
+</pre>
+<pre class="out">
+primeiro: "Caneca �"
+segundo: "�mbar"
+</pre>
+<pre class="solucao">
+const texto = 'Caneca âmbar';
+const bytes = new TextEncoder().encode(texto);
+const meio = texto.indexOf('â') + 1;
+const a = bytes.slice(0, meio);
+const b = bytes.slice(meio);
+
+const decodificador = new TextDecoder();
+console.log('primeiro: ' + JSON.stringify(decodificador.decode(a, { stream: true })));
+console.log('segundo: ' + JSON.stringify(decodificador.decode(b)));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>ReadableStream</code> é a esteira: quem produz usa <code>enqueue</code>, <code>close</code> e
+  <code>error</code> no controller.</li>
+  <li>Quem consome lê com <code>getReader()</code> + <code>read()</code> até <code>done</code>, ou com
+  <code>for await</code>, que é o atalho do dia a dia.</li>
+  <li>Pedaço é byte, não palavra: para virar texto, use um único <code>TextDecoder</code> com
+  <code>{ stream: true }</code> em cada pedaço.</li>
+  <li><code>{ fatal: true }</code> troca o <code>�</code> por um <code>TypeError</code>, quando dado torto é
+  pior que dado faltando.</li>
+  <li><code>pipeThrough(new TransformStream({ transform }))</code> transforma os pedaços no caminho.</li>
+  <li><code>controller.error(e)</code> descarta a fila e faz o próximo <code>read()</code> rejeitar com
+  <code>e</code>.</li>
+  <li>Stream do Node e Web Stream convivem; a ponte é <code>Readable.fromWeb</code> /
+  <code>Readable.toWeb</code>, que esta caixa não tem.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

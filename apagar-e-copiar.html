@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apagar e copiar | Guia Node.js</title>
+<meta name="description" content="Apagar e copiar arquivos no Node.js: unlinkSync e rmSync, ENOTEMPTY, as opções recursive e force, copyFileSync, renameSync que sobrescreve e como copiar uma pasta inteira.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Apagar e <span class="hl">copiar</span></h1>
+<p class="intro">A pasta <code>pedidos</code> da Ana ganha um arquivo por mês e nunca perde nenhum. Em outubro ela
+resolveu arrumar: apagou o rascunho, copiou os pedidos do mês para uma pasta de arquivo e depois tentou apagar
+a pasta velha — e o programa parou com uma palavra que ela nunca tinha visto, <code>ENOTEMPTY</code>. Na
+semana seguinte foi pior: ela renomeou um arquivo por cima de outro e o conteúdo antigo desapareceu sem
+nenhum aviso, sem nenhuma pergunta. Foi então que a Ana entendeu que essas três funções mexem no disco de
+verdade, e que o computador não tem a menor intenção de pedir licença.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <code>unlinkSync</code> e <code>rmSync</code>, e por que o Node tem as duas.</li>
+  <li>O que <code>{ recursive: true }</code> faz, e por que ele exige cuidado antes de rodar.</li>
+  <li><code>{ force: true }</code>: apagar sem derrubar o script quando o arquivo já não está lá.</li>
+  <li><code>copyFileSync</code>: a cópia que deixa o original exatamente onde estava.</li>
+  <li><code>renameSync</code>: mover e renomear — e o destino que ele sobrescreve em silêncio.</li>
+  <li>Como copiar uma pasta inteira, com subpasta e tudo, usando <code>readdirSync</code> e um laço.</li>
+  <li>O que conferir antes de apagar: o caminho resolvido, a lista do que vai embora e o backup.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa de papelão do arquivo morto</h2>
+<p>Toda loja pequena tem um canto com caixas de papelão. Quando o mês fecha, alguém pega a pilha de papéis da
+gaveta, tira uma xerox (se precisar guardar), põe o original numa caixa com o nome do mês e leva a caixa para
+o armário. São três gestos diferentes, e cada um deixa o mundo num estado diferente: <strong>rasgar</strong>
+deixa menos papel; <strong>xerocar</strong> deixa dois; <strong>mudar de caixa</strong> deixa um, com outro
+nome. Nenhum dos três é "o certo": depende do que a Ana quer ter em mãos amanhã.</p>
+<p>Um arquivo no disco é a mesma coisa, com uma diferença que muda tudo: o computador não pergunta nada. Não
+existe "tem certeza?". Se o programa manda apagar, apaga; se manda renomear por cima de outro arquivo, o outro
+some. O único aviso que existe é o erro que vem <em>depois</em> — e, no caso do <code>renameSync</code>, nem
+isso: ele faz o serviço e não conta o que perdeu no caminho.</p>
+<p>Por isso esta aula é menos sobre funções e mais sobre consequência. <code>unlinkSync</code> corta o nome do
+disco, <code>copyFileSync</code> cria um segundo arquivo, <code>renameSync</code> troca nome e lugar do mesmo
+arquivo sem copiar byte nenhum. Saber qual é qual é o que separa o programa que arruma a pasta do programa que
+apaga a loja.</p>
+
+<h2>1. O problema: a pasta que só cresce</h2>
+<p>O primeiro programa da Ana não apaga nada: ele mostra o que há na pasta, para ela decidir com os olhos.
+Já é metade do trabalho — quem vê a lista não apaga no escuro.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+for (const mes of ['2024-08', '2024-09', '2024-10']) {
+  fs.writeFileSync('pedidos/' + mes + '.json', '{"total": 0}');
+}
+fs.writeFileSync('pedidos/rascunho.txt', 'conferir o pedido da Marta');
+console.log(fs.readdirSync('pedidos').join('\n'));
+
+$ node listar.js
+2024-08.json
+2024-09.json
+2024-10.json
+rascunho.txt</pre>
+<p>Quatro nomes: três meses fechados e um rascunho. O plano dela é curto — apagar o rascunho, copiar os três
+meses para <code>arquivo/</code> e deixar <code>pedidos</code> pronta para novembro. Todos os passos daqui
+para baixo fazem parte desse plano, e cada um usa uma função diferente.</p>
+
+<h2>2. <code>unlinkSync</code>: apagar um arquivo pelo nome</h2>
+<p>Apagar um arquivo é <code>unlinkSync</code>, e o nome vem do sistema de arquivos: um arquivo é um nome
+apontando para um pedaço de disco. Apagar é desfazer esse apontamento. O disco não é zerado; o nome é que
+some.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.writeFileSync('pedidos/rascunho.txt', 'conferir o pedido da Marta');
+fs.writeFileSync('pedidos/2024-10.json', '{"total": 145.8}');
+
+fs.unlinkSync('pedidos/rascunho.txt');
+console.log(fs.readdirSync('pedidos').join('\n'));
+console.log('o rascunho existe?', fs.existsSync('pedidos/rascunho.txt'));
+
+$ node apagar.js
+2024-10.json
+o rascunho existe? false</pre>
+<p>As duas provas importam: o <code>readdirSync</code> mostra que o nome saiu da listagem e o
+<code>existsSync</code> confirma que ele não está mais lá. Um apagar que não apaga é pior que um erro, porque
+o programa segue como se tivesse resolvido.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>unlinkSync</code></dt>
+  <dd>A função do <code>fs</code> que remove <strong>um arquivo</strong>. O nome é histórico: o sistema guarda
+  quantos nomes apontam para o mesmo conteúdo, e apagar é "desligar um link". Se for uma pasta, ela não
+  trabalha — pasta é assunto do <code>rmSync</code>, do passo 4.</dd>
+  <dt data-n="2"><code>'pedidos/rascunho.txt'</code></dt>
+  <dd>O caminho, relativo à pasta onde o comando foi digitado. É o único argumento, e é ele que decide o que
+  vai embora: não há confirmação, não há lixeira, não há desfazer.</dd>
+  <dt data-n="3"><code>fs.existsSync(...)</code></dt>
+  <dd>Devolve <code>true</code> ou <code>false</code> sem lançar erro. Serve para conferir o efeito de um
+  comando destrutivo — e só para isso, como você vai ver no passo 6 da aula <a href="erros-do-fs.html">Erros
+  do fs</a>.</dd>
+</dl>
+<p>Repare no que o programa faz e no que ele <em>não</em> faz: ele não pede confirmação, não manda para a
+lixeira e não guarda cópia. Se o caminho estiver errado, o arquivo errado vai embora — e no terminal não
+existe Ctrl+Z.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:recibo.txt;;nao:rascunho">
+<p class="try-task"><strong>Missão:</strong> a pasta <code>lixeira</code> tem dois rascunhos e um recibo que
+precisa ficar. Apague os dois rascunhos com <code>unlinkSync</code> e deixe a listagem mostrando só
+<code>recibo.txt</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.mkdirSync('lixeira', { recursive: true });
+fs.writeFileSync('lixeira/rascunho-1.txt', 'a');
+fs.writeFileSync('lixeira/rascunho-2.txt', 'b');
+fs.writeFileSync('lixeira/recibo.txt', 'guardar');
+
+console.log(fs.readdirSync('lixeira').join(' '));
+</pre>
+<pre class="out">
+rascunho-1.txt rascunho-2.txt recibo.txt
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.mkdirSync('lixeira', { recursive: true });
+fs.writeFileSync('lixeira/rascunho-1.txt', 'a');
+fs.writeFileSync('lixeira/rascunho-2.txt', 'b');
+fs.writeFileSync('lixeira/recibo.txt', 'guardar');
+
+fs.unlinkSync('lixeira/rascunho-1.txt');
+fs.unlinkSync('lixeira/rascunho-2.txt');
+console.log(fs.readdirSync('lixeira').join(' '));
+</pre>
+</div>
+
+<h2>3. <code>rmSync</code>: o mesmo gesto, com opções</h2>
+<p><code>rmSync</code> é a função mais nova (chegou no Node 14.14) e a que a documentação recomenda hoje: ela
+apaga arquivo <em>e</em> pasta, e recebe opções. Para arquivo, faz o mesmo que <code>unlinkSync</code>; o que
+muda é poder receber <code>force</code>.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.writeFileSync('pedidos/rascunho.txt', 'oii');
+
+for (const volta of [1, 2]) {
+  fs.rmSync('pedidos/rascunho.txt', { force: true });
+  console.log('volta ' + volta + ': sem erro');
+}
+console.log(fs.readdirSync('pedidos'));
+
+$ node limpar.js
+volta 1: sem erro
+volta 2: sem erro
+[]</pre>
+<p><code>{ force: true }</code> quer dizer "se não existir, tudo bem". Sem ele, a segunda volta derruba o
+programa:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.writeFileSync('pedidos/rascunho.txt', 'oii');
+fs.rmSync('pedidos/rascunho.txt');
+fs.rmSync('pedidos/rascunho.txt');
+
+$ node limparDuasVezes.js
+Error: ENOENT: no such file or directory, rm '/home/ana/loja/pedidos/rascunho.txt'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:8:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Esse é o caso clássico do script de limpeza que roda toda madrugada: na primeira noite apaga, na segunda
+cai — e ninguém está olhando. Com <code>force</code>, apagar o que já não existe é sucesso, não erro. O que
+<code>force</code> não faz é criar arquivo nenhum: ele só perdoa a ausência. Falta de permissão continua
+sendo falta de permissão, e o erro continua sendo <code>EACCES</code>.</p>
+
+<h2>4. Apagar pasta: <code>ENOTEMPTY</code> e o <code>recursive</code></h2>
+<p>Pasta é outra história. <code>rmSync('pedidos')</code> numa pasta com arquivos dentro termina assim:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.writeFileSync('pedidos/2024-10.json', '{"total": 145.8}');
+fs.rmSync('pedidos');
+
+$ node apagarPasta.js
+Error: ENOTEMPTY: directory not empty, rm '/home/ana/loja/pedidos'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia a linha em pedaços: <code>ENOTEMPTY</code> é o código, <code>directory not empty</code> é a tradução,
+<code>rm</code> é a operação que falhou e o caminho é a pasta que o Node tentou apagar. O sistema se recusa a
+remover uma pasta que ainda tem coisas dentro — é proteção, não defeito. Para apagar de verdade é preciso
+dizer, com todas as letras, que você sabe o que está fazendo:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos/2024', { recursive: true });
+fs.writeFileSync('pedidos/2024/01.json', '{}');
+fs.mkdirSync('pedidos/2024/01', { recursive: true });
+fs.writeFileSync('pedidos/2024/01/recibo.txt', 'azeite');
+
+fs.rmSync('pedidos', { recursive: true });
+console.log('pedidos existe?', fs.existsSync('pedidos'));
+
+$ node apagarTudo.js
+pedidos existe? false</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>rmSync(caminho, opções)</code></dt>
+  <dd>O segundo argumento é um objeto de opções. Sem ele, a função é conservadora: apaga um arquivo, mas não
+  uma pasta com conteúdo.</dd>
+  <dt data-n="2"><code>recursive: true</code></dt>
+  <dd>"Apague a pasta e tudo o que estiver embaixo dela." É o que transforma uma recusa em uma árvore
+  inteira apagada — inclusive a subpasta <code>2024/01</code> e o recibo dentro dela.</dd>
+  <dt data-n="3"><code>force: true</code></dt>
+  <dd>"Se não existir, não reclame." Combinado com <code>recursive</code>, é o "apague o que houver aí" dos
+  scripts de limpeza, à prova de pasta ausente.</dd>
+</dl>
+<p>A diferença entre os dois programas é uma opção, e o efeito é o oposto: um não apaga nada, o outro apaga
+tudo o que estiver embaixo. Antes de escrever <code>recursive: true</code>, imprima a lista do que vai embora
+com <code>readdirSync</code> e confira o caminho resolvido. Um <code>..</code> no lugar errado não apaga a
+pasta de baixo: apaga a de cima.</p>
+
+<div class="trynode" data-modo="js" data-goal="ok:;;texto:sobrou? false">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo tenta apagar <code>pedidos</code>, que tem uma
+subpasta dentro, e cai com <code>ENOTEMPTY</code>. Conserte para apagar a pasta inteira e imprimir
+<code>sobrou? false</code>, sem erro nenhum.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.mkdirSync('pedidos/2024', { recursive: true });
+fs.writeFileSync('pedidos/2024/10.json', '{}');
+
+fs.rmSync('pedidos');
+console.log('sobrou?', fs.existsSync('pedidos'));
+</pre>
+<pre class="out">
+Error: ENOTEMPTY: directory not empty, rm '/home/ana/loja/pedidos'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:8:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.mkdirSync('pedidos/2024', { recursive: true });
+fs.writeFileSync('pedidos/2024/10.json', '{}');
+
+fs.rmSync('pedidos', { recursive: true, force: true });
+console.log('sobrou?', fs.existsSync('pedidos'));
+</pre>
+</div>
+
+<h2>5. <code>copyFileSync</code>: a cópia, e o original que fica</h2>
+<p>Copiar é o gesto que a Ana precisa para guardar outubro sem perder o arquivo de trabalho.
+<code>copyFileSync(de, para)</code> lê o primeiro e grava o segundo, byte por byte; o primeiro não é
+tocado.</p>
+<pre class="term">const fs = require('node:fs');
+
+const json = JSON.stringify([{ id: 1, nome: 'Caneca', preco: 29.9 }], null, 2) + '\n';
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync('dados/produtos.json', json);
+
+fs.copyFileSync('dados/produtos.json', 'dados/produtos-2024-10.json');
+console.log(fs.readdirSync('dados').join('\n'));
+const copia = fs.readFileSync('dados/produtos-2024-10.json', 'utf8');
+console.log('iguais?', copia === json);
+console.log('o original continua lá?', fs.existsSync('dados/produtos.json'));
+
+$ node copiar.js
+produtos-2024-10.json
+produtos.json
+iguais? true
+o original continua lá? true</pre>
+<p>Três fatos na saída. A pasta <code>dados</code> passou a ter dois nomes; <code>iguais? true</code> porque a
+cópia é byte a byte, sem reinterpretar nada; e o original continua lá. Copiar e renomear são coisas
+diferentes, e a diferença é essa: depois de copiar existem dois, depois de renomear existe um.</p>
+<p>O destino é substituído sem cerimônia. Se <code>produtos-2024-10.json</code> já existisse com outro
+conteúdo, o <code>copyFileSync</code> gravaria por cima, sem aviso. Quem copia por cima de um arquivo bom está
+apagando o arquivo bom — com a agravante de achar que fez backup.</p>
+
+<h2>6. <code>renameSync</code>: mover e renomear</h2>
+<p><code>renameSync(de, para)</code> é o mais rápido dos três: o sistema não copia byte nenhum, só troca o
+nome no índice. No mesmo disco é instantâneo, mesmo para um arquivo de 2 GB.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync('dados/produtos.json', '[{"id":1}]');
+
+fs.renameSync('dados/produtos.json', 'dados/produtos-2024-10.json');
+console.log(fs.readdirSync('dados').join('\n'));
+console.log('o nome antigo existe?', fs.existsSync('dados/produtos.json'));
+
+$ node renomear.js
+produtos-2024-10.json
+o nome antigo existe? false</pre>
+<p>Depois do rename só existe <code>produtos-2024-10.json</code>. Não há cópia, não há lixo no disco, não há
+nada para limpar. E renomear também é mover: basta que o segundo argumento tenha uma pasta diferente.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.mkdirSync('arquivo', { recursive: true });
+fs.writeFileSync('pedidos/2024-09.json', '{"total": 89.9}');
+
+fs.renameSync('pedidos/2024-09.json', 'arquivo/2024-09.json');
+console.log('pedidos:', fs.readdirSync('pedidos'));
+console.log('arquivo:', fs.readdirSync('arquivo'));
+
+$ node arquivar.js
+pedidos: []
+arquivo: [ '2024-09.json' ]</pre>
+<p>E o preço dessa economia é o pior dos comportamentos silenciosos: se o destino já existe, o
+<code>renameSync</code> o substitui sem aviso.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync('dados/novo.json', '{"versao": "nova"}');
+fs.writeFileSync('dados/produtos.json', '{"versao": "velha"}');
+
+fs.renameSync('dados/novo.json', 'dados/produtos.json');
+console.log(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log(fs.readdirSync('dados').join('\n'));
+
+$ node semBackup.js
+{"versao": "nova"}
+produtos.json</pre>
+<p>O conteúdo velho não está em lugar nenhum: <code>novo.json</code> virou <code>produtos.json</code> e o que
+havia nele foi por cima. O programa não errou — ele fez o que foi mandado. Quem precisa preservar o antigo
+copia antes com <code>copyFileSync</code>, e é exatamente isso que a missão final pede.</p>
+
+<h2>7. Copiar a pasta inteira</h2>
+<p>Aqui está o motivo de esta aula existir: <code>copyFileSync</code> copia <strong>um</strong> arquivo, e a
+pasta da Ana tem subpastas. Copiar pasta é um laço: criar o destino, listar a origem e, para cada nome,
+decidir entre copiar e entrar.</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+fs.mkdirSync('pedidos/2024', { recursive: true });
+fs.writeFileSync('pedidos/2024-09.json', '{"total": 89.9}');
+fs.writeFileSync('pedidos/2024/10.json', '{"total": 145.8}');
+
+function copiarPasta(de, para) {
+  fs.mkdirSync(para, { recursive: true });
+  for (const nome of fs.readdirSync(de)) {
+    const origem = path.join(de, nome);
+    const destino = path.join(para, nome);
+    if (fs.statSync(origem).isDirectory()) copiarPasta(origem, destino);
+    else fs.copyFileSync(origem, destino);
+  }
+}
+
+copiarPasta('pedidos', 'pedidos-2024-10');
+for (const nome of fs.readdirSync('pedidos-2024-10')) {
+  console.log(nome);
+}
+console.log('---');
+console.log(fs.readdirSync('pedidos-2024-10/2024').join('\n'));
+
+$ node copiarPasta.js
+2024
+2024-09.json
+---
+10.json</pre>
+<p>A função chama a si mesma quando encontra uma pasta: isso é recursão, e o caso base é o arquivo, que é
+copiado e volta. Duas linhas merecem atenção. <code>mkdirSync(para, { recursive: true })</code> cria os pais
+que faltarem e não reclama se a pasta já existir. E <code>statSync(origem).isDirectory()</code> é o que separa
+pasta de arquivo — <code>readdirSync</code> devolve só os nomes, sem dizer o tipo de cada um.</p>
+<p>Sobre o <code>fs.cpSync</code>: o Node 16.7 ganhou uma função que copia a pasta inteira numa chamada,
+<code>fs.cpSync(de, para, { recursive: true })</code>. Ela existe no Node de verdade, mas <strong>não</strong>
+existe nesta caixa — aqui, pasta se copia com o laço acima. Vale aprender o laço de qualquer jeito: é ele que
+você escreve quando precisa filtrar (não copiar <code>node_modules</code>, não copiar um arquivo de
+configuração) ou quando quer imprimir o que foi copiado.</p>
+
+<h2>Formas diferentes de apagar, copiar e mover</h2>
+<p>Existem cinco funções para três gestos, e a escolha não é gosto: é o que o programa precisa garantir quando
+o arquivo não estiver lá.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os gestos e as funções</caption>
+<thead>
+<tr><th>Objetivo</th><th>Função</th><th>O que acontece</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>apagar um arquivo</td><td><code>unlinkSync(p)</code></td><td>o nome sai do disco</td><td>código que só mexe com arquivo</td></tr>
+<tr><td>apagar arquivo ou pasta</td><td><code>rmSync(p, opções)</code></td><td>idem, com <code>recursive</code> e <code>force</code></td><td>código novo, sempre</td></tr>
+<tr><td>apagar o que existir</td><td><code>rmSync(p, { force: true })</code></td><td>não erra quando falta</td><td>script de limpeza que roda em loop</td></tr>
+<tr><td>apagar pasta com conteúdo</td><td><code>rmSync(p, { recursive: true })</code></td><td>a pasta e tudo embaixo somem</td><td>só depois de conferir a lista</td></tr>
+<tr><td>copiar um arquivo</td><td><code>copyFileSync(de, para)</code></td><td>dois arquivos iguais, o original no lugar</td><td>backup, arquivo do mês</td></tr>
+<tr><td>copiar uma pasta</td><td>laço com <code>readdirSync</code> + <code>copyFileSync</code></td><td>a árvore inteira, arquivo por arquivo</td><td>quando precisa filtrar ou relatar</td></tr>
+<tr><td>mover ou renomear</td><td><code>renameSync(de, para)</code></td><td>um só arquivo, outro nome ou outra pasta</td><td>arquivar, carimbar a data no nome</td></tr>
+</tbody>
+</table>
+</div>
+<p>O resumo em uma frase: <strong>apagar reduz, copiar duplica, renomear desloca</strong>. Quando o programa
+precisa das três coisas, a ordem segura é copiar, conferir a cópia e só então apagar o original — nunca o
+contrário.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>recursive</code> apagou mais do que ela pensava</strong>
+<p>A Ana mandou <code>rmSync('pedidos', { recursive: true })</code> para limpar a pasta do mês e perdeu
+também a subpasta <code>2024/</code> inteira, com os recibos que ela guardava desde janeiro. Não houve erro
+nenhum: <code>recursive</code> faz exatamente o que promete. O conserto é de hábito, não de código — listar
+antes com <code>readdirSync</code>, conferir o caminho resolvido e fazer backup do que não pode voltar. Um
+comando destrutivo sem lista é um comando no escuro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>EISDIR</code> ao apagar uma pasta com <code>unlinkSync</code></strong>
+<p>A função de apagar arquivo não apaga pasta. Se a Ana trocar os nomes, o erro aparece na hora:</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  fs.unlinkSync('dados');
+} catch (e) {
+  console.log(e.message);
+  console.log(e.code, e.syscall);
+}
+
+$ node pastaComUnlink.js
+EISDIR: illegal operation on a directory, unlink
+EISDIR unlink</pre>
+<p><code>EISDIR</code> é "operação ilegal num diretório" e, repare, a mensagem não traz caminho nenhum: só o
+código, a tradução e a operação. O conserto é trocar a função — <code>rmSync('dados', { recursive: true })</code>
+— não o caminho.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>..</code> que apontou para fora da loja</strong>
+<p>Para "subir um nível", a Ana escreveu <code>'../pedidos/2024-10.json'</code> achando que estava dentro de
+<code>loja</code>. O caminho relativo sai de <code>/home/ana/loja</code>, sobe para <code>/home/ana</code> e
+procura o arquivo lá:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('pedidos', { recursive: true });
+fs.writeFileSync('pedidos/2024-10.json', '{}');
+fs.rmSync('../pedidos/2024-10.json');
+
+$ node foraDaPasta.js
+Error: ENOENT: no such file or directory, rm '/home/ana/pedidos/2024-10.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem mostra o caminho <strong>resolvido</strong>, e é isso que a torna útil: <code>/home/ana/pedidos</code>
+não é <code>/home/ana/loja/pedidos</code>. O conserto é montar o caminho com
+<code>path.join(__dirname, 'pedidos', '2024-10.json')</code>, que não depende de onde o comando foi digitado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>renameSync</code> que apagou o arquivo do dia</strong>
+<p>O programa da Ana renomeava <code>planilha-nova.json</code> para <code>planilha.json</code> toda manhã. Num
+dia o passo anterior falhou e <code>planilha-nova.json</code> ficou com o conteúdo de ontem: o rename
+sobrescreveu a planilha boa do dia com uma cópia velha, sem erro, sem aviso. O conserto foi copiar antes
+(<code>copyFileSync</code> para um nome com a data) e só renomear depois de conferir. Renomear por cima é a
+operação mais barata do <code>fs</code> e a mais fácil de lamentar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: apagar duas vezes no mesmo script</strong>
+<p>Um laço que apagava os arquivos de uma lista caía na segunda execução do dia, quando metade já tinha sido
+apagada ontem. O erro era <code>ENOENT: no such file or directory, rm '…'</code> e o programa parava na
+metade, deixando o resto sem apagar. O conserto foi <code>{ force: true }</code> em cada chamada. Apagar o
+que já não existe não é falha de nada: é o estado normal de um script que roda em loop.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções desta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.unlinkSync(p)</code></td><td><code>undefined</code></td><td>só arquivo; pasta dá <code>EISDIR</code></td></tr>
+<tr><td><code>fs.rmSync(p, opções)</code></td><td><code>undefined</code></td><td>arquivo ou pasta; <code>recursive</code>, <code>force</code></td></tr>
+<tr><td><code>fs.copyFileSync(de, para)</code></td><td><code>undefined</code></td><td>sobrescreve o destino sem avisar</td></tr>
+<tr><td><code>fs.renameSync(de, para)</code></td><td><code>undefined</code></td><td>move e renomeia; sobrescreve o destino</td></tr>
+<tr><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td><code>undefined</code></td><td>cria os pais e não reclama do que existe</td></tr>
+<tr><td><code>fs.readdirSync(p)</code></td><td>array de nomes</td><td>só nomes, sem o tipo de cada um</td></tr>
+<tr><td><code>fs.statSync(p).isDirectory()</code></td><td><code>boolean</code></td><td>diz se o caminho é pasta</td></tr>
+<tr><td><code>fs.existsSync(p)</code></td><td><code>boolean</code></td><td>não lança erro nenhum</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As opções que aparecem</caption>
+<thead>
+<tr><th>Opção</th><th>Padrão</th><th>O que faz</th></tr>
+</thead>
+<tbody>
+<tr><td><code>recursive</code></td><td><code>false</code></td><td>entra nas subpastas: apaga ou cria a árvore inteira</td></tr>
+<tr><td><code>force</code></td><td><code>false</code></td><td>não lança erro quando o caminho não existe</td></tr>
+<tr><td><code>encoding</code></td><td><code>null</code></td><td>sem ele, a leitura devolve <code>Buffer</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOTEMPTY … rm</code></td><td>a pasta tem arquivos dentro</td><td><code>{ recursive: true }</code>, depois de listar</td></tr>
+<tr><td><code>ENOENT … unlink</code></td><td>o arquivo já foi apagado (ou o nome está errado)</td><td><code>existsSync</code> antes, ou <code>force</code></td></tr>
+<tr><td><code>EISDIR … unlink</code></td><td>o caminho é uma pasta</td><td>trocar para <code>rmSync</code></td></tr>
+<tr><td><code>ENOENT … rm '/home/ana/pedidos/…'</code></td><td>o caminho relativo saiu da pasta do projeto</td><td>montar com <code>__dirname</code></td></tr>
+<tr><td>o arquivo de ontem sumiu depois do rename</td><td>o destino já existia</td><td><code>copyFileSync</code> antes, com nome datado</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Apague a pasta <code>pedidos</code> mesmo que ela tenha arquivos dentro:
+<code>fs.rmSync('pedidos', { <input data-answer="recursive">: true })</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Mude o nome do arquivo do mês sem perder o conteúdo, de uma vez:
+<code>fs.<input data-answer="renameSync">('2024-09.json', 'arquivo/2024-09.json')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que acontece com <code>rmSync('pedidos')</code> quando a pasta tem um arquivo dentro?</p>
+<label><input type="radio" name="q1"> Apaga a pasta e o arquivo dentro dela</label>
+<label><input type="radio" name="q1"> Lança <code>ENOTEMPTY</code> e não apaga nada</label>
+<label><input type="radio" name="q1"> Apaga só os arquivos e deixa a pasta vazia</label>
+<label><input type="radio" name="q1"> Lança <code>EISDIR</code> e não apaga nada</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Depois de <code>copyFileSync('a.json', 'b.json')</code>, quantos arquivos existem?</p>
+<label><input type="radio" name="q2"> Nenhum: o <code>a.json</code> foi movido</label>
+<label><input type="radio" name="q2"> Um: o <code>b.json</code>, com o conteúdo do <code>a.json</code></label>
+<label><input type="radio" name="q2"> Dois: <code>a.json</code> e <code>b.json</code>, com o mesmo conteúdo</label>
+<label><input type="radio" name="q2"> Depende do tamanho do arquivo</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>renameSync</code> é perigoso quando o destino já existe?</p>
+<label><input type="radio" name="q3"> Porque ele substitui o destino sem avisar</label>
+<label><input type="radio" name="q3"> Porque ele copia o arquivo duas vezes</label>
+<label><input type="radio" name="q3"> Porque ele lança <code>EEXIST</code> e para o programa</label>
+<label><input type="radio" name="q3"> Porque ele apaga o arquivo de origem antes de copiar</label>
+</div>
+
+<h2>Missão final: o arquivo que não pode ser sobrescrito</h2>
+<p>O programa abaixo arquiva o pedido de outubro trocando o nome do arquivo. Só que já existe um
+<code>pedidos.json</code> — e o conteúdo dele vai embora no rename. Sua tarefa: guardar o antigo num backup
+antes de renomear e imprimir o que ficou em cada um.</p>
+<div class="trynode" data-modo="js" data-goal="texto:pedidos.json: novo;;texto:backup: antigo">
+<p class="try-task"><strong>Missão:</strong> antes do <code>renameSync</code>, copie <code>pedidos.json</code>
+para <code>pedidos.bak.json</code> (só se ele existir) e imprima as duas linhas:
+<code>pedidos.json: novo</code> e <code>backup: antigo</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.writeFileSync('pedidos-2024-10.json', 'novo');
+fs.writeFileSync('pedidos.json', 'antigo');
+
+fs.renameSync('pedidos-2024-10.json', 'pedidos.json');
+console.log('pedidos.json:', fs.readFileSync('pedidos.json', 'utf8'));
+</pre>
+<pre class="out">
+pedidos.json: novo
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.writeFileSync('pedidos-2024-10.json', 'novo');
+fs.writeFileSync('pedidos.json', 'antigo');
+
+if (fs.existsSync('pedidos.json')) fs.copyFileSync('pedidos.json', 'pedidos.bak.json');
+fs.renameSync('pedidos-2024-10.json', 'pedidos.json');
+console.log('pedidos.json:', fs.readFileSync('pedidos.json', 'utf8'));
+console.log('backup:', fs.readFileSync('pedidos.bak.json', 'utf8'));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>unlinkSync</code> apaga um arquivo pelo nome; <code>rmSync</code> apaga arquivo ou pasta e recebe opções.</li>
+  <li>Pasta com conteúdo dentro recusa <code>rmSync</code> simples com <code>ENOTEMPTY</code>; quem resolve é <code>{ recursive: true }</code>.</li>
+  <li><code>{ force: true }</code> perdoa o caminho ausente — é o que faz um script de limpeza poder rodar duas vezes.</li>
+  <li><code>copyFileSync(de, para)</code> cria um segundo arquivo igual e deixa o original no lugar.</li>
+  <li><code>renameSync</code> não copia nada: troca o nome (e a pasta) do mesmo arquivo, e sobrescreve o destino sem avisar.</li>
+  <li>Copiar pasta é um laço com <code>readdirSync</code>, <code>statSync(...).isDirectory()</code>, <code>mkdirSync</code> e <code>copyFileSync</code>.</li>
+  <li>Antes de um comando destrutivo, liste o que vai embora e confira o caminho resolvido; depois, nunca é cedo para um backup.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

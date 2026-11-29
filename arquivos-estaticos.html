@@ -1,0 +1,706 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arquivos estáticos | Guia Node.js</title>
+<meta name="description" content="Servir arquivos estáticos no Node.js: pasta public, readFile, mapa de content-type, path seguro contra ../, 404 do arquivo e stream para arquivo grande — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Arquivos <span class="hl">estáticos</span></h1>
+<p class="intro">A página da loja da Ana finalmente ficou pronta — com a folha de estilo, a logo em SVG e as
+fotos dos produtos. Ela abriu no servidor e viu texto preto sobre fundo branco: o CSS não tinha carregado.
+O HTML estava certo, o arquivo <code>public/style.css</code> estava no lugar, e o navegador pedia
+<code>/style.css</code>. Quem respondeu foi o servidor da Ana, que só sabia devolver JSON — para ele,
+qualquer endereço que não fosse <code>/produtos</code> era <code>404</code>. Nesta aula você vai ensinar o
+servidor a entregar arquivos: ler da pasta certa, dizer o tipo do arquivo na resposta, recusar caminhos que
+saem da pasta e não derrubar o processo quando o arquivo não existe.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que HTML, CSS, imagem e fonte se chamam “estáticos” e o que isso muda na resposta.</li>
+  <li>Uma pasta só para o que é público, montada com <code>path.join(__dirname, 'public')</code>.</li>
+  <li>O mapa de <code>content-type</code> por extensão: <code>.html</code>, <code>.css</code>, <code>.svg</code>, <code>.json</code>.</li>
+  <li>O caminho seguro contra <code>..%2f</code>: decodificar, montar e conferir se ainda está dentro da pasta.</li>
+  <li>O <code>404</code> do arquivo que não existe, diferente do <code>500</code> de erro de verdade.</li>
+  <li><code>createReadStream</code> com <code>pipe</code> para arquivo grande, sem carregar tudo na memória.</li>
+  <li>O que responder quando o caminho é uma pasta, e não um arquivo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a vitrine e o depósito</h2>
+<p>Na loja física, a Ana tem duas coisas bem separadas. A <strong>vitrine</strong> fica na frente, à vista
+de todo mundo: quem passa, olha. O <strong>depósito</strong> fica atrás, com a porta fechada: só entra
+quem trabalha ali, e o que está lá dentro é assunto da loja. Ninguém confunde as duas — e é essa separação
+que impede um cliente de sair da vitrine e começar a abrir as caixas do estoque.</p>
+<p>Num site é igual. A pasta <code>public</code> é a vitrine: tudo o que está dentro dela pode ser
+entregue a quem pedir, e nada mais. O código do servidor, o <code>package.json</code>, os arquivos de
+configuração ficam no depósito, fora da pasta pública. Servir arquivo estático é, no fundo, dizer “pegue
+aquilo que está na vitrine e entregue” — e a parte difícil não é ler o arquivo, é garantir que o pedido do
+cliente não consiga apontar para fora dela.</p>
+<p>A analogia tem um terceiro elemento que costuma passar batido: a <strong>etiqueta</strong>. O navegador
+não adivinha o que é um arquivo; ele lê o <code>content-type</code> da resposta para saber se deve aplicar
+como estilo, desenhar como imagem ou exibir como texto. Um CSS entregue com a etiqueta errada é um CSS que
+o navegador joga fora — e é exatamente o que aconteceu com a Ana.</p>
+
+<h2>1. O problema: o CSS não carrega</h2>
+<p>O servidor da Ana responde a página inicial com HTML escrito no código e devolve <code>404</code> para
+todo o resto. O navegador pede o CSS e a logo; os dois viram <code>404</code>: </p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n&lt;link rel="stylesheet" href="/style.css"&gt;\n');
+fs.writeFileSync(path.join(RAIZ, 'style.css'), 'body { font-family: sans-serif; }\n');
+fs.writeFileSync(path.join(RAIZ, 'logo.svg'), '&lt;svg xmlns="http://www.w3.org/2000/svg"&gt;&lt;/svg&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  if (req.url === '/') {
+    res.end('&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+    return;
+  }
+  res.statusCode = 404;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('não achei ' + req.url);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/style.css', '/logo.svg']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', r.headers.get('content-type'));
+  }
+  servidor.close();
+});
+
+$ node soHtml.js
+/ → 200 | text/html; charset=utf-8
+/style.css → 404 | text/plain; charset=utf-8
+/logo.svg → 404 | text/plain; charset=utf-8</pre>
+<p>O começo do programa cria a pasta <code>public</code> com os três arquivos, para o exemplo caber num
+arquivo só dentro da caixa; no projeto da Ana eles já existem no disco. O que importa
+está embaixo: <code>/style.css</code> e <code>/logo.svg</code> existem na pasta e mesmo assim recebem
+<code>404</code>, porque o servidor nunca olha para o disco. Ele decide por conta própria o que responder,
+e a página chega ao navegador sem estilo e sem logo.</p>
+<p>A solução é deixar o disco decidir: pegar o caminho pedido, montar o caminho do arquivo dentro de
+<code>public</code> e ler.</p>
+
+<h2>2. Servir um arquivo: <code>readFile</code> e o <code>content-type</code></h2>
+<p>A primeira versão serve sempre o <code>index.html</code> — o suficiente para o HTML deixar de estar
+escrito no código:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(RAIZ, 'index.html');
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 500;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end('erro ao ler o arquivo');
+      return;
+    }
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('/ →', r.status, '|', r.headers.get('content-type'), '|', (await r.text()).length, 'bytes');
+  servidor.close();
+});
+
+$ node soIndex.js
+/ → 200 | text/html; charset=utf-8 | 37 bytes</pre>
+<p>Duas mudanças conceituais aqui. A primeira: <code>fs.readFile</code> devolve um <code>Buffer</code>, e
+<code>res.end</code> aceita <code>Buffer</code> — bytes vão para a rede sem conversão, que é o certo para
+imagem, fonte e PDF. A segunda: o <code>content-type</code> é declarado pelo servidor, não deduzido pelo
+navegador; se ele diz <code>text/html</code>, o navegador renderiza como HTML.</p>
+<p>E há um erro no exemplo, de propósito: o ramo do <code>erro</code> responde <code>500</code>. Arquivo
+que não existe não é falha do servidor — é <code>404</code>. O exemplo acima só funciona porque o
+<code>index.html</code> está garantido; quando o caminho passa a vir do cliente, esse <code>500</code>
+precisa virar <code>404</code>, como na próxima seção.</p>
+
+<h2>3. O mapa de extensões e o <code>404</code> certo</h2>
+<p>Agora o caminho vem da URL e o tipo vem da extensão. Um objeto faz o papel de tabela, e uma extensão
+desconhecida cai num padrão honesto:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+fs.writeFileSync(path.join(RAIZ, 'style.css'), 'body { font-family: sans-serif; }\n');
+fs.writeFileSync(path.join(RAIZ, 'logo.svg'), '&lt;svg xmlns="http://www.w3.org/2000/svg"&gt;&lt;/svg&gt;\n');
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = new URL(req.url, 'http://loja.test').pathname;
+  const arquivo = path.join(RAIZ, caminho === '/' ? 'index.html' : caminho);
+
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei ' + caminho);
+      return;
+    }
+    const tipo = TIPOS[path.extname(arquivo).toLowerCase()] || 'application/octet-stream';
+    res.setHeader('content-type', tipo);
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/style.css', '/logo.svg', '/nao-existe.html']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', r.headers.get('content-type'), '|', (await r.text()).length, 'bytes');
+  }
+  servidor.close();
+});
+
+$ node estaticos.js
+/ → 200 | text/html; charset=utf-8 | 37 bytes
+/style.css → 200 | text/css; charset=utf-8 | 34 bytes
+/logo.svg → 200 | image/svg+xml | 47 bytes
+/nao-existe.html → 404 | null | 26 bytes</pre>
+<p>Os quatro gestos do handler são o coração do servidor estático: o caminho vira arquivo, o erro vira
+<code>404</code>, a extensão vira <code>content-type</code> e os bytes saem no <code>res.end</code>. A
+última linha do teste mostra um detalhe que costuma passar: a resposta <code>404</code> saiu <strong>sem</strong> <code>content-type</code>
+(<code>null</code>), porque o ramo do erro esqueceu de declarar. O navegador exibe o texto assim mesmo, mas
+o cliente não sabe o que recebeu — é o assunto de <a href="nao-encontrado.html">O 404</a>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>path.extname(arquivo).toLowerCase()</code></dt>
+  <dd>Devolve a extensão com o ponto: <code>'.css'</code>, <code>'.svg'</code>. O
+  <code>toLowerCase()</code> é para ela: <code>'.SVG'</code> e <code>'.svg'</code> viram a mesma chave do
+  mapa. O <em>nome</em> do arquivo não é normalizado — em servidor Linux, <code>LOGO.SVG</code> pedido
+  pelo cliente continua dando <code>404</code>, porque o disco é que decide o nome.</dd>
+  <dt data-n="2"><code>TIPOS[...] || 'application/octet-stream'</code></dt>
+  <dd>O padrão para tipo desconhecido é <code>application/octet-stream</code>, que quer dizer “são bytes,
+  não sei o que é, e o navegador que baixe”. Melhor isso do que chutar <code>text/html</code> e abrir a
+  porta para um arquivo enviado por cliente virar página.</dd>
+  <dt data-n="3"><code>caminho === '/' ? 'index.html' : caminho</code></dt>
+  <dd>A barra sozinha é a home; o arquivo que a representa é o <code>index.html</code>. Sem esse
+  <code>if</code>, <code>/</code> viraria a pasta <code>public</code>, e ler uma pasta como arquivo dá
+  <code>EISDIR</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:text/html;;texto:Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> o servidor da caixa responde JSON para qualquer endereço. Faça
+o <code>GET /</code> entregar o <code>public/index.html</code> com <code>text/html</code> — a resposta
+crua, com os cabeçalhos, aparece no painel.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ ok: true }));
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 11
+
+{"ok":true}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(RAIZ, 'index.html');
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 500;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end('erro ao ler o arquivo');
+      return;
+    }
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>4. O caminho seguro: nada sai de <code>public</code></h2>
+<p>Aqui começa a parte que separa um servidor de arquivos de uma porta aberta. O caminho pedido vem do
+cliente e pode conter <code>..</code> — codificado ou não. O <code>path.join</code> resolve
+<code>..</code>, então o arquivo montado pode cair <em>fora</em> da pasta pública. A defesa é conferir o
+resultado, depois de montar:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = decodeURIComponent(new URL(req.url, 'http://loja.test').pathname);
+  const arquivo = path.join(RAIZ, caminho === '/' ? 'index.html' : caminho);
+
+  if (!arquivo.startsWith(RAIZ + path.sep)) {
+    res.statusCode = 403;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('fora da pasta');
+    return;
+  }
+
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei ' + caminho);
+      return;
+    }
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/..%2fpackage.json']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', r.headers.get('content-type'), '|', (await r.text()).slice(0, 24));
+  }
+  servidor.close();
+});
+
+$ node seguro.js
+/ → 200 | text/html; charset=utf-8 | &lt;!doctype html&gt;
+&lt;h1&gt;Loja
+/..%2fpackage.json → 403 | text/plain; charset=utf-8 | fora da pasta</pre>
+<p>O pedido <code>/..%2fpackage.json</code> é a tentativa clássica: o <code>%2f</code> é uma barra
+codificada, e a ideia é que o servidor a decodifique para <code>/../package.json</code> e suba um nível
+depois de <code>public</code>. Sem a conferência, isso funciona — e o cliente leva o
+<code>package.json</code> da loja. Com a conferência, o arquivo montado não começa com
+<code>/home/ana/loja/public/</code> e o pedido morre em <code>403</code> antes de qualquer leitura.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>decodeURIComponent(url.pathname)</code></dt>
+  <dd>Transforma <code>%2f</code> em <code>/</code> e <code>%20</code> em espaço. Tem de vir
+  <strong>antes</strong> de montar o caminho — decodificar depois de conferir é o erro que anula a
+  conferência.</dd>
+  <dt data-n="2"><code>arquivo.startsWith(RAIZ + path.sep)</code></dt>
+  <dd>O <code>path.sep</code> é a barra do sistema, e ele está ali para o caso de
+  <code>/home/ana/loja/publico</code>: sem o separador, esse caminho também “começa com” a pasta pública e
+  passaria na conferência.</dd>
+  <dt data-n="3"><code>403</code> em vez de <code>404</code></dt>
+  <dd>O cliente pediu algo proibido, não algo inexistente. Alguns servidores preferem responder
+  <code>404</code> para não revelar que existe uma pasta acima; a Ana escolheu <code>403</code> porque
+  dentro da loja não há segredo no nome das pastas, e o log fica mais claro.</dd>
+</dl>
+
+<h2>5. Arquivo grande: <code>createReadStream</code> e <code>pipe</code></h2>
+<p><code>readFile</code> carrega o arquivo inteiro na memória antes de responder. Para uma folha de estilo,
+tanto faz; para um catálogo de 200 MB ou um vídeo, não. O <code>createReadStream</code> entrega aos
+pedaços, e o <code>pipe</code> liga um no outro:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'catalogo.txt'), 'Caneca 29.9\n'.repeat(200));
+console.log('arquivo tem', fs.statSync(path.join(RAIZ, 'catalogo.txt')).size, 'bytes');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(RAIZ, 'catalogo.txt');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+
+  const stream = fs.createReadStream(arquivo);
+  stream.on('error', () =&gt; {
+    res.statusCode = 404;
+    res.end('não achei');
+  });
+  stream.pipe(res);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/catalogo.txt');
+  const texto = await r.text();
+  console.log('/catalogo.txt →', r.status, '|', texto.length, 'caracteres,', texto.split('\n').length - 1, 'linhas');
+  servidor.close();
+});
+
+$ node grande.js
+arquivo tem 2400 bytes
+/catalogo.txt → 200 | 2400 caracteres, 200 linhas</pre>
+<p>O <code>pipe(res)</code> faz três coisas sem que você escreva nenhuma: manda cada pedaço assim que
+chega, chama <code>res.end()</code> quando o arquivo acaba e, se o cliente desistir no meio, fecha o
+arquivo. O <code>stream.on('error')</code> é a rede de segurança para o arquivo que desapareceu entre a
+conferência e a leitura — sem ele, um <code>error</code> sem tratamento derruba o processo.</p>
+<p>Um detalhe importante: o <code>pipe</code> começa a mandar bytes antes de o stream abrir. Se o arquivo
+não existir, o cabeçalho já foi; por isso o erro responde com o que der. Em servidor de verdade, confira
+com <code>fs.stat</code> antes de criar o stream quando o <code>404</code> importa.</p>
+
+<h2>Formas diferentes de servir o mesmo arquivo</h2>
+<p>As três formas devolvem o mesmo conteúdo; o que muda é o que acontece com a memória e com o tempo até
+o primeiro byte.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três jeitos de entregar um arquivo</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td>síncrona</td><td><code>res.end(fs.readFileSync(p))</code></td><td>script curto, arquivo pequeno e garantido; trava o servidor enquanto lê</td></tr>
+<tr><td>callback ou promessa</td><td><code>fs.readFile(p, (e, d) =&gt; res.end(d))</code></td><td>o caso comum: CSS, HTML, imagens pequenas</td></tr>
+<tr><td>stream</td><td><code>fs.createReadStream(p).pipe(res)</code></td><td>arquivo grande, vídeo, catálogo: memória constante</td></tr>
+<tr><td>biblioteca</td><td><code>app.use(express.static('public'))</code></td><td>quando o projeto tem framework e você quer cache, <code>ETag</code> e <code>Range</code> prontos</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença de memória é grosseira: com <code>readFile</code>, o arquivo inteiro fica na memória ocupada
+até a resposta terminar. Com <code>createReadStream</code>, só o pedaço da vez — o resto continua no disco.
+O `Range` (o cabeçalho que permite “começar daqui”, usado para tocar vídeo e retomar download) também só
+faz sentido com stream.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o servidor sem a conferência entrega o <code>package.json</code></strong>
+<p>A versão “mais simples” do servidor, sem <code>startsWith</code>, respondendo ao mesmo pedido:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Loja da Ana&lt;/h1&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = decodeURIComponent(new URL(req.url, 'http://loja.test').pathname);
+  const arquivo = path.join(RAIZ, caminho === '/' ? 'index.html' : caminho);
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei');
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/..%2fpackage.json');
+  const texto = await r.text();
+  console.log('/..%2fpackage.json →', r.status, '|', texto.length, 'bytes');
+  console.log(texto.split('\n').slice(0, 3).join('\n'));
+  servidor.close();
+});
+
+$ node semConferencia.js
+/..%2fpackage.json → 200 | 281 bytes
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",</pre>
+<p><code>200</code> e o <code>package.json</code> inteiro na mão do cliente: nome do projeto, versão,
+dependências. O <code>path.join</code> fez exatamente o que promete — resolveu o <code>..</code> e montou o
+caminho. O que faltou foi conferir o resultado. Esse é o tipo de defeito que não aparece no teste feliz e
+aparece no primeiro robô que varre a internet.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o CSS servido com a etiqueta errada</strong>
+<p>O arquivo vem certo, o status é <code>200</code>, e o estilo não é aplicado:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'style.css'), 'body { font-family: sans-serif; }\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(RAIZ, 'style.css');
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei');
+      return;
+    }
+    res.setHeader('content-type', 'text/plain');
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/style.css');
+  console.log('/style.css →', r.status, '|', r.headers.get('content-type'), '|', (await r.text()).length, 'bytes');
+  servidor.close();
+});
+
+$ node etiquetaErrada.js
+/style.css → 200 | text/plain | 34 bytes</pre>
+<p>Para o navegador, isso é texto comum: ele exibe o CSS como se fosse conteúdo da página, em vez de
+aplicá-lo. Não há erro no console, não há <code>404</code> — só a página sem estilo. O conserto é o mapa de
+extensões: <code>.css</code> é <code>text/css; charset=utf-8</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>ENOENT</code> que virou <code>500</code></strong>
+<p>Quando o arquivo não existe, o erro do <code>fs</code> traz o código e o caminho que ele tentou. Quem
+decide o status é você:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.readFile('public/nao-existe.html', 'utf8', (erro, dados) =&gt; {
+  if (erro) {
+    console.log(erro.code, '|', erro.message);
+    return;
+  }
+  console.log(dados.length);
+});
+
+$ node semArquivo.js
+ENOENT | ENOENT: no such file or directory, open 'public/nao-existe.html'</pre>
+<p><code>ENOENT</code> é “não existe”. Se o seu código responde <code>500</code> para qualquer erro do
+<code>fs</code>, o cliente que digitou um endereço errado recebe “erro interno do servidor” e o log da loja
+enche de alarme falso. Trate <code>ENOENT</code> como <code>404</code> e deixe os outros códigos
+(<code>EACCES</code>, <code>EISDIR</code>) subirem como erro de verdade.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>%</code> que não é código</strong>
+<p>O cliente mandou um caminho com <code>%</code> solto, e o <code>decodeURIComponent</code> não perdoa:</p>
+<pre class="term">try {
+  decodeURIComponent('%E0%A4%A');
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node malformado.js
+URIError: URI malformed</pre>
+<p>A sequência <code>%A4%A</code> não forma bytes válidos em UTF-8, e a função lança. Dentro de um handler
+HTTP, isso é um pedido derrubado — e no Node de verdade, um processo que cai se ninguém pegar. O conserto é
+um <code>try/catch</code> em volta do <code>decodeURIComponent</code>, respondendo <code>400</code> para
+caminho malformado: o cliente escreveu algo que não é URL.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Extensão → <code>content-type</code></caption>
+<thead>
+<tr><th>Extensão</th><th>Cabeçalho</th><th>O navegador faz</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.html</code></td><td><code>text/html; charset=utf-8</code></td><td>renderiza a página</td></tr>
+<tr><td><code>.css</code></td><td><code>text/css; charset=utf-8</code></td><td>aplica o estilo</td></tr>
+<tr><td><code>.js</code></td><td><code>text/javascript; charset=utf-8</code></td><td>executa como módulo ou script</td></tr>
+<tr><td><code>.svg</code></td><td><code>image/svg+xml</code></td><td>desenha como imagem vetorial</td></tr>
+<tr><td><code>.png</code></td><td><code>image/png</code></td><td>desenha como imagem</td></tr>
+<tr><td><code>.json</code></td><td><code>application/json</code></td><td>entrega ao código que pediu</td></tr>
+<tr><td>outro</td><td><code>application/octet-stream</code></td><td>baixa o arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções desta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.join(RAIZ, caminho)</code></td><td>caminho montado</td><td>resolve <code>..</code>; conferir depois</td></tr>
+<tr><td><code>decodeURIComponent(...)</code></td><td>texto decodificado</td><td>lança <code>URIError</code> em <code>%</code> inválido</td></tr>
+<tr><td><code>fs.readFile(p, cb)</code></td><td><code>Buffer</code> ou erro</td><td>arquivo inteiro na memória</td></tr>
+<tr><td><code>fs.createReadStream(p)</code></td><td>stream de leitura</td><td>tratar o evento <code>error</code></td></tr>
+<tr><td><code>path.extname(arquivo)</code></td><td><code>'.css'</code></td><td>vem com o ponto; pode ter maiúsculas</td></tr>
+<tr><td><code>res.end(buffer)</code></td><td>—</td><td>bytes crus, sem conversão</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>página sem estilo</td><td><code>content-type</code> errado ou <code>404</code> no CSS</td><td>mapa de extensões e caminho correto</td></tr>
+<tr><td><code>404</code> num arquivo que existe</td><td><code>RAIZ</code> apontando para outra pasta</td><td><code>path.join(__dirname, 'public')</code></td></tr>
+<tr><td><code>200</code> em <code>/..%2fpackage.json</code></td><td>faltou <code>startsWith(RAIZ + path.sep)</code></td><td>conferir depois do <code>join</code></td></tr>
+<tr><td><code>EISDIR</code> ao pedir <code>/</code></td><td>o caminho virou a pasta, não o <code>index.html</code></td><td>trocar <code>/</code> por <code>index.html</code></td></tr>
+<tr><td>processo cai ao pedir arquivo</td><td><code>error</code> do stream sem tratamento</td><td><code>stream.on('error', …)</code></td></tr>
+<tr><td><code>500</code> para endereço digitado errado</td><td>todo erro do <code>fs</code> tratado como falha</td><td><code>ENOENT</code> vira <code>404</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o tipo do arquivo de estilo:
+<code>'.css': '<input data-answer="text/css; charset=utf-8|text/css">'</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a conferência que impede sair da pasta pública:
+<code>if (!arquivo.<input data-answer="startsWith">(RAIZ + path.sep)) { … }</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O navegador pediu <code>/style.css</code> e a página continua sem estilo, com status <code>200</code>. O que provavelmente aconteceu?</p>
+<label><input type="radio" name="q1"> O arquivo não existe</label>
+<label><input type="radio" name="q1"> O <code>content-type</code> não era <code>text/css</code></label>
+<label><input type="radio" name="q1"> O CSS tem erro de sintaxe</label>
+<label><input type="radio" name="q1"> O navegador não aceita CSS externo</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que conferir <code>arquivo.startsWith(RAIZ + path.sep)</code> antes de ler?</p>
+<label><input type="radio" name="q2"> Para o arquivo abrir mais rápido</label>
+<label><input type="radio" name="q2"> Para o <code>content-type</code> sair certo</label>
+<label><input type="radio" name="q2"> Para impedir que <code>..</code> leve o caminho para fora de <code>public</code></label>
+<label><input type="radio" name="q2"> Para transformar o <code>Buffer</code> em texto</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é a vantagem do <code>createReadStream</code> sobre o <code>readFile</code>?</p>
+<label><input type="radio" name="q3"> Não carrega o arquivo inteiro na memória</label>
+<label><input type="radio" name="q3"> Descobre o <code>content-type</code> sozinho</label>
+<label><input type="radio" name="q3"> Impede acesso a arquivos fora da pasta</label>
+<label><input type="radio" name="q3"> Funciona sem <code>fs</code></label>
+</div>
+
+<h2>Missão final: a pasta que não se abre</h2>
+<p>O servidor da caixa entrega o que o cliente pedir, inclusive o <code>package.json</code> que está um
+nível acima de <code>public</code>. Sua tarefa: recusar o pedido com <code>403</code> antes de ler o
+arquivo.</p>
+<div class="trynode" data-modo="js" data-goal="texto:/..%2fpackage.json → 403">
+<p class="try-task"><strong>Missão:</strong> monte o caminho com <code>path.join</code> e, se ele não
+começar com <code>RAIZ + path.sep</code>, responda <code>403</code> com <code>fora da pasta</code>. O
+pedido <code>/</code> continua devolvendo o <code>index.html</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), 'loja\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = decodeURIComponent(new URL(req.url, 'http://loja.test').pathname);
+  const arquivo = path.join(RAIZ, caminho === '/' ? 'index.html' : caminho);
+
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei');
+      return;
+    }
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/..%2fpackage.json']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', (await r.text()).length, 'bytes');
+  }
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/ → 200 | 5 bytes
+/..%2fpackage.json → 200 | 281 bytes
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, 'index.html'), 'loja\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = decodeURIComponent(new URL(req.url, 'http://loja.test').pathname);
+  const arquivo = path.join(RAIZ, caminho === '/' ? 'index.html' : caminho);
+
+  if (!arquivo.startsWith(RAIZ + path.sep)) {
+    res.statusCode = 403;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('fora da pasta');
+    return;
+  }
+
+  fs.readFile(arquivo, (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.end('não achei');
+      return;
+    }
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/', '/..%2fpackage.json']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '|', (await r.text()).length, 'bytes');
+  }
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Arquivo estático é o que se entrega como veio do disco: HTML, CSS, imagem, fonte, PDF.</li>
+  <li>Uma pasta pública só (<code>public</code>) separa a vitrine do depósito; o resto do projeto não é servido.</li>
+  <li>O caminho se monta com <code>path.join(__dirname, 'public')</code>, nunca relativo ao <code>cwd</code>.</li>
+  <li>O <code>content-type</code> vem da extensão, por um mapa, com <code>application/octet-stream</code> para o desconhecido.</li>
+  <li><code>decodeURIComponent</code> e <code>path.join</code> resolvem <code>..</code>; conferir <code>startsWith(RAIZ + path.sep)</code> é o que impede sair da pasta.</li>
+  <li>Arquivo inexistente é <code>ENOENT</code> e vira <code>404</code>; <code>500</code> é para falha de verdade do servidor.</li>
+  <li><code>createReadStream(...).pipe(res)</code> serve arquivo grande com memória constante — e o evento <code>error</code> precisa de tratamento.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

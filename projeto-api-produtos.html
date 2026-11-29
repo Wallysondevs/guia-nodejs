@@ -1,0 +1,999 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API de produtos | Guia Node.js</title>
+<meta name="description" content="API de produtos em Node.js: CRUD em memória com JSON no disco, rotas /produtos e /produtos/:id, status 200, 201, 204, 404 e 422 — em quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">API de produtos</span></h1>
+<p class="intro">A Ana vende caneca, camiseta e chaveiro, e até agora a lista de produtos morava dentro do
+<code>app.js</code>, num array que o site lia. O sobrinho dela quer fazer um aplicativo para o celular, e o
+aplicativo não lê JavaScript: ele fala HTTP. Neste projeto você vai construir, em quatro versões que rodam,
+a API que lista, busca, cria, altera e apaga produtos — com o status certo em cada caso, o id que não se
+repete e o JSON no disco para a lista não voltar ao começo quando o servidor reiniciar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma API: a mesma loja, respondendo JSON em vez de HTML.</li>
+  <li>As rotas <code>/produtos</code> e <code>/produtos/:id</code>, e o que cada verbo faz nelas.</li>
+  <li>Status que contam a história: <code>200</code>, <code>201</code>, <code>204</code>,
+  <code>400</code>, <code>404</code>, <code>405</code> e <code>422</code>.</li>
+  <li>Como ler o corpo do <code>POST</code> — e o atalho <code>req.body</code> que só existe na caixa.</li>
+  <li>Validar antes de gravar: nome, preço e estoque.</li>
+  <li>Persistir com JSON no disco: carregar no começo, salvar depois de cada mudança.</li>
+  <li>Id que não repete: o maior id + 1, não o tamanho da lista.</li>
+</ul>
+</div>
+
+<h2>O que vamos construir</h2>
+<p>No fim, um <code>node api.js</code> atende os cinco verbos e responde com o status certo em cada um.
+Esta é a execução do programa pronto, com o teste que ele mesmo faz ao subir:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ARQUIVO = path.join(__dirname, 'dados', 'produtos.json');
+const corpoDe = (req) =&gt; req.body || '';
+
+let produtos = [];
+let proximo = 1;
+
+function carregar() {
+  try {
+    produtos = JSON.parse(fs.readFileSync(ARQUIVO, 'utf8'));
+  } catch (erro) {
+    produtos = [];
+  }
+  proximo = produtos.reduce((maior, p) =&gt; Math.max(maior, p.id), 0) + 1;
+}
+
+function salvar() {
+  fs.writeFileSync(ARQUIVO, JSON.stringify(produtos, null, 2));
+}
+
+function responder(res, status, dados, cabecalhos) {
+  res.writeHead(status, Object.assign({ 'content-type': 'application/json; charset=utf-8' }, cabecalhos));
+  res.end(JSON.stringify(dados));
+}
+
+function validar(dados) {
+  if (!dados || typeof dados !== 'object') return 'o corpo precisa ser um objeto';
+  if (typeof dados.nome !== 'string' || !dados.nome.trim()) return 'nome é obrigatório';
+  if (typeof dados.preco !== 'number') return 'preco precisa ser um número';
+  if (dados.preco &lt;= 0) return 'preco precisa ser maior que zero';
+  return null;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+  const partes = url.split('/').filter(Boolean);
+
+  if (url === '/') {
+    return responder(res, 200, {
+      nome: 'API da Loja da Ana',
+      rotas: [
+        'GET /produtos',
+        'GET /produtos/:id',
+        'POST /produtos',
+        'PUT /produtos/:id',
+        'DELETE /produtos/:id'
+      ]
+    });
+  }
+
+  if (url === '/produtos') {
+    if (req.method === 'GET') return responder(res, 200, produtos);
+
+    if (req.method === 'POST') {
+      let dados;
+      try {
+        dados = JSON.parse(corpoDe(req));
+      } catch (erro) {
+        return responder(res, 400, { erro: 'o corpo não é JSON válido' });
+      }
+      const problema = validar(dados);
+      if (problema) return responder(res, 422, { erro: problema });
+
+      const novo = {
+        id: proximo++,
+        nome: dados.nome,
+        preco: dados.preco,
+        estoque: dados.estoque || 0
+      };
+      produtos.push(novo);
+      salvar();
+      return responder(res, 201, novo, { location: '/produtos/' + novo.id });
+    }
+
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos' });
+  }
+
+  if (partes[0] === 'produtos' &amp;&amp; partes[1]) {
+    const indice = produtos.findIndex((p) =&gt; p.id === Number(partes[1]));
+    if (indice === -1) return responder(res, 404, { erro: 'não achei o produto ' + partes[1] });
+
+    if (req.method === 'GET') return responder(res, 200, produtos[indice]);
+
+    if (req.method === 'PUT') {
+      let dados;
+      try {
+        dados = JSON.parse(corpoDe(req));
+      } catch (erro) {
+        return responder(res, 400, { erro: 'o corpo não é JSON válido' });
+      }
+      const problema = validar(dados);
+      if (problema) return responder(res, 422, { erro: problema });
+
+      const atual = produtos[indice];
+      produtos[indice] = {
+        id: atual.id,
+        nome: dados.nome,
+        preco: dados.preco,
+        estoque: dados.estoque === undefined ? atual.estoque : dados.estoque
+      };
+      salvar();
+      return responder(res, 200, produtos[indice]);
+    }
+
+    if (req.method === 'DELETE') {
+      produtos.splice(indice, 1);
+      salvar();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos/:id' });
+  }
+
+  responder(res, 404, { erro: 'rota não encontrada: ' + url });
+});
+
+carregar();
+
+servidor.listen(3000, async () =&gt; {
+  const base = 'http://loja.test:3000';
+  const json = { 'content-type': 'application/json' };
+
+  let r = await fetch(base + '/produtos');
+  console.log('GET /produtos →', r.status, (await r.json()).length, 'produtos');
+
+  r = await fetch(base + '/produtos/2');
+  console.log('GET /produtos/2 →', r.status, (await r.json()).nome);
+
+  r = await fetch(base + '/produtos/9');
+  console.log('GET /produtos/9 →', r.status, (await r.json()).erro);
+
+  r = await fetch(base + '/produtos', {
+    method: 'POST',
+    headers: json,
+    body: JSON.stringify({ nome: 'Boné', preco: 39.9, estoque: 7 })
+  });
+  console.log('POST /produtos →', r.status, r.headers.get('location'));
+  console.log('criado:', JSON.stringify(await r.json()));
+
+  r = await fetch(base + '/produtos/4', {
+    method: 'PUT',
+    headers: json,
+    body: JSON.stringify({ nome: 'Boné azul', preco: 42.9 })
+  });
+  console.log('PUT /produtos/4 →', r.status, JSON.stringify(await r.json()));
+
+  r = await fetch(base + '/produtos/4', { method: 'DELETE' });
+  console.log('DELETE /produtos/4 →', r.status, JSON.stringify(await r.text()));
+
+  r = await fetch(base + '/produtos/4');
+  console.log('GET /produtos/4 →', r.status, (await r.json()).erro);
+
+  r = await fetch(base + '/produtos', {
+    method: 'POST',
+    headers: json,
+    body: JSON.stringify({ nome: 'Sem preço' })
+  });
+  console.log('POST sem preço →', r.status, (await r.json()).erro);
+
+  r = await fetch(base + '/produtos', {
+    method: 'POST',
+    headers: json,
+    body: '{isso não é json'
+  });
+  console.log('POST quebrado →', r.status, (await r.json()).erro);
+
+  r = await fetch(base + '/produtos');
+  console.log('no disco depois do DELETE:', JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8')).length, 'produtos');
+
+  servidor.close();
+});
+
+
+$ node api.js
+GET /produtos → 200 3 produtos
+GET /produtos/2 → 200 Camiseta
+GET /produtos/9 → 404 não achei o produto 9
+POST /produtos → 201 /produtos/4
+criado: {"id":4,"nome":"Boné","preco":39.9,"estoque":7}
+PUT /produtos/4 → 200 {"id":4,"nome":"Boné azul","preco":42.9,"estoque":7}
+DELETE /produtos/4 → 204 ""
+GET /produtos/4 → 404 não achei o produto 4
+POST sem preço → 422 preco precisa ser um número
+POST quebrado → 400 o corpo não é JSON válido
+no disco depois do DELETE: 3 produtos</pre>
+<p>Repare no que o teste mostra: o <code>POST</code> devolve <code>201</code> com o endereço do produto
+novo no cabeçalho <code>location</code>; o <code>DELETE</code> devolve <code>204</code> e um corpo vazio; o
+<code>GET</code> que vem depois devolve <code>404</code>; o corpo sem preço devolve <code>422</code>; e o
+JSON quebrado devolve <code>400</code> em vez de derrubar o servidor. Cada versão acrescenta um verbo —
+você nunca fica com uma API quebrada no meio do caminho.</p>
+
+<h2>Você vai praticar</h2>
+<p>As aulas que sustentam este projeto, na ordem em que você vai precisar delas:</p>
+<ul>
+  <li><a href="primeiro-servidor.html">O primeiro servidor</a> — <code>createServer</code>,
+  <code>listen</code> e a resposta.</li>
+  <li><a href="rotas.html">Rotas</a> — separar o caminho de <code>req.url</code> e escolher o que
+  responder.</li>
+  <li><a href="metodos.html">Métodos</a> — <code>req.method</code> e o <code>405</code>.</li>
+  <li><a href="status-e-headers.html">Status e cabeçalhos</a> — <code>writeHead</code> e o
+  <code>location</code>.</li>
+  <li><a href="resposta-json.html">Resposta JSON</a> — <code>JSON.stringify</code> e o
+  <code>content-type</code>.</li>
+  <li><a href="corpo-json.html">Corpo JSON</a> — <code>JSON.parse</code> e o corpo do <code>POST</code>.</li>
+  <li><a href="json-no-disco.html">JSON no disco</a> — <code>readFileSync</code>,
+  <code>writeFileSync</code> e o formato do arquivo.</li>
+</ul>
+
+<h2>Antes da versão 1: a rota que carrega o id</h2>
+<p>Toda API de lista tem duas rotas: a coleção e o item. A coleção é <code>/produtos</code>; o item é
+<code>/produtos/3</code>, onde o três é o id. Antes de escrever o servidor, vale ver como o caminho se
+parte — e o que acontece com o id que não é número:</p>
+<pre class="term">const urls = ['/produtos', '/produtos/3', '/produtos/3?cor=azul', '/produtos/abc', '/clientes/3'];
+
+for (const url of urls) {
+  const caminho = url.split('?')[0];
+  const partes = caminho.split('/').filter(Boolean);
+  console.log(url, '→', JSON.stringify(partes), 'id:', Number(partes[1]));
+}
+
+
+$ node rotas.js
+/produtos → ["produtos"] id: NaN
+/produtos/3 → ["produtos","3"] id: 3
+/produtos/3?cor=azul → ["produtos","3"] id: 3
+/produtos/abc → ["produtos","abc"] id: NaN
+/clientes/3 → ["clientes","3"] id: 3</pre>
+<p>O <code>filter(Boolean)</code> tira os pedaços vazios que o <code>split('/')</code> produz no começo e no
+fim, e a query string sai antes, com <code>split('?')[0]</code> — <code>/produtos/3?cor=azul</code> é o
+produto 3, não um caminho novo. O detalhe esperto é o último: <code>Number('abc')</code> é
+<code>NaN</code>, e <code>NaN</code> nunca é igual a id nenhum, então <code>/produtos/abc</code> cai no
+<code>404</code> sem você escrever um <code>if</code> para isso.</p>
+
+<h2>Versão 1 — a lista e o item</h2>
+<p>A primeira versão responde os dois <code>GET</code>. A lista vira JSON com
+<code>JSON.stringify</code>, e o item é procurado com <code>find</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { id: 2, nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { id: 3, nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+const responder = (res, status, dados) =&gt; {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(dados));
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+  const partes = url.split('/').filter(Boolean);
+
+  if (url === '/produtos') {
+    responder(res, 200, produtos);
+    return;
+  }
+
+  if (partes[0] === 'produtos' &amp;&amp; partes[1]) {
+    const produto = produtos.find((p) =&gt; p.id === Number(partes[1]));
+    if (!produto) {
+      responder(res, 404, { erro: 'não achei o produto ' + partes[1] });
+      return;
+    }
+    responder(res, 200, produto);
+    return;
+  }
+
+  responder(res, 404, { erro: 'rota não encontrada: ' + url });
+});
+
+servidor.listen(3000, async () =&gt; {
+  let r = await fetch('http://loja.test:3000/produtos');
+  console.log('GET /produtos →', r.status, (await r.json()).length, 'produtos');
+
+  r = await fetch('http://loja.test:3000/produtos/2');
+  console.log('GET /produtos/2 →', r.status, (await r.json()).nome);
+
+  r = await fetch('http://loja.test:3000/produtos/9');
+  console.log('GET /produtos/9 →', r.status, (await r.json()).erro);
+
+  r = await fetch('http://loja.test:3000/clientes');
+  console.log('GET /clientes →', r.status, (await r.json()).erro);
+
+  servidor.close();
+});
+
+
+$ node api.js
+GET /produtos → 200 3 produtos
+GET /produtos/2 → 200 Camiseta
+GET /produtos/9 → 404 não achei o produto 9
+GET /clientes → 404 rota não encontrada: /clientes</pre>
+<p>O <code>content-type: application/json</code> é o que diz ao aplicativo que aquilo é dado, não página. O
+<code>responder</code> junta as três linhas que toda resposta JSON repete — status, cabeçalho e corpo — e é
+ele que vai carregar o <code>location</code> daqui a pouco. O <code>404</code> do produto 9 e o da rota
+<code>/clientes</code> têm mensagens diferentes de propósito: uma diz que o produto não existe, a outra que
+a rota não existe.</p>
+<p>O que ainda falta é tudo o que muda a lista. Um <code>POST</code> nesta versão cai no
+<code>404</code> — e é o que a versão 2 conserta.</p>
+
+<h2>Versão 2 — o POST e os status que contam</h2>
+<p>Criar é o verbo que mais cuidado pede: o corpo chega como texto, pode não ser JSON, pode ser JSON sem os
+campos obrigatórios, e cada um desses casos tem um status diferente.</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { id: 2, nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { id: 3, nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+let proximo = 4;
+
+const corpoDe = (req) =&gt; req.body || '';
+
+function responder(res, status, dados, cabecalhos) {
+  res.writeHead(status, Object.assign({ 'content-type': 'application/json; charset=utf-8' }, cabecalhos));
+  res.end(JSON.stringify(dados));
+}
+
+function validar(dados) {
+  if (!dados || typeof dados !== 'object') return 'o corpo precisa ser um objeto';
+  if (typeof dados.nome !== 'string' || !dados.nome.trim()) return 'nome é obrigatório';
+  if (typeof dados.preco !== 'number') return 'preco precisa ser um número';
+  if (dados.preco &lt;= 0) return 'preco precisa ser maior que zero';
+  return null;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+  const partes = url.split('/').filter(Boolean);
+
+  if (url === '/produtos') {
+    if (req.method === 'GET') return responder(res, 200, produtos);
+
+    if (req.method === 'POST') {
+      let dados;
+      try {
+        dados = JSON.parse(corpoDe(req));
+      } catch (erro) {
+        return responder(res, 400, { erro: 'o corpo não é JSON válido' });
+      }
+      const problema = validar(dados);
+      if (problema) return responder(res, 422, { erro: problema });
+
+      const novo = {
+        id: proximo++,
+        nome: dados.nome,
+        preco: dados.preco,
+        estoque: dados.estoque || 0
+      };
+      produtos.push(novo);
+      return responder(res, 201, novo, { location: '/produtos/' + novo.id });
+    }
+
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos' });
+  }
+
+  if (partes[0] === 'produtos' &amp;&amp; partes[1]) {
+    const produto = produtos.find((p) =&gt; p.id === Number(partes[1]));
+    if (!produto) return responder(res, 404, { erro: 'não achei o produto ' + partes[1] });
+    if (req.method === 'GET') return responder(res, 200, produto);
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos/:id' });
+  }
+
+  responder(res, 404, { erro: 'rota não encontrada: ' + url });
+});
+
+servidor.listen(3000, async () =&gt; {
+  let r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Boné', preco: 39.9, estoque: 7 })
+  });
+  console.log('POST /produtos →', r.status, r.headers.get('location'));
+
+  const criado = await r.json();
+  console.log('criado:', JSON.stringify(criado));
+
+  r = await fetch('http://loja.test:3000/produtos');
+  console.log('agora são', (await r.json()).length, 'produtos');
+
+  r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Sem preço' })
+  });
+  console.log('POST sem preço →', r.status, (await r.json()).erro);
+
+  r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{isso não é json'
+  });
+  console.log('POST com JSON quebrado →', r.status, (await r.json()).erro);
+
+  r = await fetch('http://loja.test:3000/produtos', { method: 'DELETE' });
+  console.log('DELETE /produtos →', r.status, (await r.json()).erro);
+
+  servidor.close();
+});
+
+
+$ node api.js
+POST /produtos → 201 /produtos/4
+criado: {"id":4,"nome":"Boné","preco":39.9,"estoque":7}
+agora são 4 produtos
+POST sem preço → 422 preco precisa ser um número
+POST com JSON quebrado → 400 o corpo não é JSON válido
+DELETE /produtos → 405 DELETE não é aceito em /produtos</pre>
+<p>A ordem das respostas conta a história: <code>201</code> com <code>location</code> quando deu certo,
+<code>422</code> quando o JSON é válido mas os dados não, <code>400</code> quando nem JSON é, e
+<code>405</code> quando o verbo não pertence àquela rota. O <code>422</code> é o status que muita gente
+esquece e troca por <code>400</code>: os dois recusam, mas só o primeiro diz “entendi o corpo, o problema
+está no conteúdo”.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.method</code></dt>
+  <dd>O verbo diz o que fazer com a mesma URL. <code>/produtos</code> aceita <code>GET</code> e
+  <code>POST</code>; qualquer outro cai no <code>405</code>, que é diferente de <code>404</code>: a rota
+  existe, o verbo é que não.</dd>
+  <dt data-n="2"><code>JSON.parse(corpoDe(req))</code></dt>
+  <dd>Transforma o texto do corpo em objeto — e lança exceção quando o texto não é JSON. Por isso vive
+  dentro de um <code>try</code>, e o <code>catch</code> responde <code>400</code> em vez de deixar o erro
+  subir.</dd>
+  <dt data-n="3"><code>validar(dados)</code></dt>
+  <dd>A regra de negócio separada do transporte. Devolve o problema em texto ou <code>null</code>, e o
+  servidor só precisa decidir entre <code>422</code> e seguir. É a mesma função que o <code>PUT</code> vai
+  reaproveitar.</dd>
+  <dt data-n="4"><code>responder(res, 201, novo, { location })</code></dt>
+  <dd>Status, corpo e um cabeçalho a mais: o endereço do recurso criado. Quem criou não precisa adivinhar o
+  id — ele vem no <code>location</code> e no corpo.</dd>
+</dl>
+<div class="trynode" data-modo="js" data-goal="texto:ok;;texto:preco precisa ser um número">
+<p class="try-task"><strong>Missão:</strong> o <code>validar</code> abaixo aceita tudo, e por isso o
+<code>POST</code> grava produto sem preço. Faça ele recusar o produto sem <code>preco</code> com a
+mensagem <code>preco precisa ser um número</code> — e continuar aceitando o produto completo.</p>
+<pre class="net">
+const validar = (dados) =&gt; null;
+
+for (const produto of [
+  { nome: 'Boné', preco: 39.9 },
+  { nome: 'Sem preço' }
+]) {
+  const problema = validar(produto);
+  console.log(problema || 'ok');
+}
+</pre>
+<pre class="out">
+ok
+ok
+</pre>
+<pre class="solucao">
+function validar(dados) {
+  if (!dados || typeof dados !== 'object') return 'o corpo precisa ser um objeto';
+  if (typeof dados.nome !== 'string' || !dados.nome.trim()) return 'nome é obrigatório';
+  if (typeof dados.preco !== 'number') return 'preco precisa ser um número';
+  if (dados.preco &lt;= 0) return 'preco precisa ser maior que zero';
+  return null;
+}
+
+for (const produto of [
+  { nome: 'Boné', preco: 39.9 },
+  { nome: 'Sem preço' }
+]) {
+  const problema = validar(produto);
+  console.log(problema || 'ok');
+}
+</pre>
+</div>
+<div class="note">
+<strong>A caixa e o seu computador</strong>
+<p>Nesta página, os programas usam <code>corpoDe(req)</code>, que devolve <code>req.body</code> — na caixa,
+o corpo já chega pronto quando o seu código começa. No Node puro <code>req.body</code>
+<strong>não existe</strong>: o corpo vem aos pedaços pelos eventos <code>data</code> e <code>end</code>,
+como em <a href="corpo-json.html">Corpo JSON</a>. O código de verdade está no fim de <em>Formas diferentes de guardar os produtos</em>, logo abaixo da tabela.</p>
+</div>
+
+<h2>Versão 3 — PUT e DELETE</h2>
+<p>Alterar e apagar usam o id do caminho e o mesmo <code>validar</code>. O <code>PUT</code> responde
+<code>200</code> com o produto atualizado; o <code>DELETE</code> responde <code>204</code>, que é “deu
+certo e não tenho corpo para mandar”.</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { id: 2, nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { id: 3, nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+let proximo = 4;
+
+const corpoDe = (req) =&gt; req.body || '';
+
+function responder(res, status, dados, cabecalhos) {
+  res.writeHead(status, Object.assign({ 'content-type': 'application/json; charset=utf-8' }, cabecalhos));
+  res.end(JSON.stringify(dados));
+}
+
+function validar(dados) {
+  if (!dados || typeof dados !== 'object') return 'o corpo precisa ser um objeto';
+  if (typeof dados.nome !== 'string' || !dados.nome.trim()) return 'nome é obrigatório';
+  if (typeof dados.preco !== 'number') return 'preco precisa ser um número';
+  if (dados.preco &lt;= 0) return 'preco precisa ser maior que zero';
+  return null;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+  const partes = url.split('/').filter(Boolean);
+
+  if (url === '/produtos') {
+    if (req.method === 'GET') return responder(res, 200, produtos);
+
+    if (req.method === 'POST') {
+      let dados;
+      try {
+        dados = JSON.parse(corpoDe(req));
+      } catch (erro) {
+        return responder(res, 400, { erro: 'o corpo não é JSON válido' });
+      }
+      const problema = validar(dados);
+      if (problema) return responder(res, 422, { erro: problema });
+
+      const novo = {
+        id: proximo++,
+        nome: dados.nome,
+        preco: dados.preco,
+        estoque: dados.estoque || 0
+      };
+      produtos.push(novo);
+      return responder(res, 201, novo, { location: '/produtos/' + novo.id });
+    }
+
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos' });
+  }
+
+  if (partes[0] === 'produtos' &amp;&amp; partes[1]) {
+    const indice = produtos.findIndex((p) =&gt; p.id === Number(partes[1]));
+    if (indice === -1) return responder(res, 404, { erro: 'não achei o produto ' + partes[1] });
+
+    if (req.method === 'GET') return responder(res, 200, produtos[indice]);
+
+    if (req.method === 'PUT') {
+      let dados;
+      try {
+        dados = JSON.parse(corpoDe(req));
+      } catch (erro) {
+        return responder(res, 400, { erro: 'o corpo não é JSON válido' });
+      }
+      const problema = validar(dados);
+      if (problema) return responder(res, 422, { erro: problema });
+
+      const atual = produtos[indice];
+      produtos[indice] = {
+        id: atual.id,
+        nome: dados.nome,
+        preco: dados.preco,
+        estoque: dados.estoque === undefined ? atual.estoque : dados.estoque
+      };
+      return responder(res, 200, produtos[indice]);
+    }
+
+    if (req.method === 'DELETE') {
+      produtos.splice(indice, 1);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    return responder(res, 405, { erro: req.method + ' não é aceito em /produtos/:id' });
+  }
+
+  responder(res, 404, { erro: 'rota não encontrada: ' + url });
+});
+
+servidor.listen(3000, async () =&gt; {
+  let r = await fetch('http://loja.test:3000/produtos/1', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Caneca azul', preco: 31.9 })
+  });
+  console.log('PUT /produtos/1 →', r.status, JSON.stringify(await r.json()));
+
+  r = await fetch('http://loja.test:3000/produtos/2', { method: 'DELETE' });
+  console.log('DELETE /produtos/2 →', r.status, JSON.stringify(await r.text()));
+
+  r = await fetch('http://loja.test:3000/produtos/2');
+  console.log('GET /produtos/2 →', r.status, (await r.json()).erro);
+
+  r = await fetch('http://loja.test:3000/produtos');
+  console.log('GET /produtos →', r.status, (await r.json()).length, 'produtos');
+
+  servidor.close();
+});
+
+
+$ node api.js
+PUT /produtos/1 → 200 {"id":1,"nome":"Caneca azul","preco":31.9,"estoque":12}
+DELETE /produtos/2 → 204 ""
+GET /produtos/2 → 404 não achei o produto 2
+GET /produtos → 200 2 produtos</pre>
+<p>Duas decisões aparecem no código. A primeira é o <code>indice</code> em vez do objeto: para trocar ou
+remover, você precisa da posição no array, e o <code>findIndex</code> devolve exatamente isso — <code>-1</code>
+quando não achou. A segunda é o estoque no <code>PUT</code>: se o corpo não trouxe
+<code>estoque</code>, o valor antigo é mantido. Sem essa linha, editar só o preço apagaria o estoque do
+produto, e o cenário 3 mostra o estrago.</p>
+
+<h2>Versão 4 — o disco</h2>
+<p>Até aqui a lista vive na memória: cada reinício devolve os três produtos do começo, e o Boné criado
+some. A última peça são duas funções — uma que lê o arquivo no boot, outra que grava depois de cada
+mudança:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const ARQUIVO = path.join(__dirname, 'dados', 'produtos.json');
+
+let produtos = [];
+
+function carregar() {
+  try {
+    produtos = JSON.parse(fs.readFileSync(ARQUIVO, 'utf8'));
+  } catch (erro) {
+    produtos = [];
+  }
+}
+
+function salvar() {
+  fs.writeFileSync(ARQUIVO, JSON.stringify(produtos, null, 2));
+}
+
+carregar();
+console.log('carregados:', produtos.length);
+
+produtos.push({ id: 4, nome: 'Boné', preco: 39.9, estoque: 7 });
+salvar();
+
+produtos = [];
+carregar();
+console.log('depois de reiniciar:', produtos.length, 'produtos');
+console.log('último:', produtos[produtos.length - 1].nome);
+
+
+$ node dados.js
+carregados: 3
+depois de reiniciar: 4 produtos
+último: Boné</pre>
+<p>O <code>try/catch</code> do <code>carregar</code> não é preguiça: na primeira execução o arquivo pode não
+existir, e um servidor que não sobe porque o arquivo de dados está vazio é pior do que um servidor que sobe
+com a lista vazia. Depois de cada mudança — <code>POST</code>, <code>PUT</code> e <code>DELETE</code> —,
+<code>salvar()</code> reescreve o <code>dados/produtos.json</code> com a lista inteira. O arquivo é pequeno e
+a escrita é simples; quando a lista crescer, a conversa muda de banco.</p>
+<div class="trynode" data-modo="js" data-goal="texto:próximo id: 5">
+<p class="try-task"><strong>Missão:</strong> o id novo está saindo do tamanho da lista, e depois de um
+<code>DELETE</code> isso repete um id que já existe. Tire o próximo id do maior id da lista, e não da
+quantidade.</p>
+<pre class="net">
+const produtos = [{ id: 1 }, { id: 2 }, { id: 4 }];
+
+const proximo = produtos.length + 1;
+
+console.log('próximo id:', proximo);
+</pre>
+<pre class="out">
+próximo id: 4
+</pre>
+<pre class="solucao">
+const produtos = [{ id: 1 }, { id: 2 }, { id: 4 }];
+
+const proximo = Math.max(...produtos.map((p) =&gt; p.id), 0) + 1;
+
+console.log('próximo id:', proximo);
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos">
+<p class="try-task"><strong>Missão:</strong> o <code>carregar</code> abaixo devolve uma lista vazia e a API
+sobe sem os produtos da Ana. Leia o <code>dados/produtos.json</code> e devolva o que está lá — sem quebrar
+quando o arquivo não existir.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+function carregar() {
+  return [];
+}
+
+console.log(carregar().length, 'produtos');
+</pre>
+<pre class="out">
+0 produtos
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+function carregar() {
+  try {
+    return JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+  } catch (erro) {
+    return [];
+  }
+}
+
+console.log(carregar().length, 'produtos');
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o id que se repete</strong>
+<p>Trocar o contador pelo tamanho da lista parece elegante e funciona até o primeiro <code>DELETE</code>.
+Com os ids 1, 2 e 4 na lista, o tamanho é três, e o próximo id vira quatro outra vez:</p>
+<pre class="term">const produtos = [
+  { id: 1, nome: 'Caneca' },
+  { id: 2, nome: 'Camiseta' },
+  { id: 4, nome: 'Boné' }
+];
+
+const proximo = produtos.length + 1;
+produtos.push({ id: proximo, nome: 'Cinto' });
+
+console.log('ids:', produtos.map((p) =&gt; p.id).join(', '));
+console.log('próximo id foi', proximo);
+
+
+$ node ids.js
+ids: 1, 2, 4, 4
+próximo id foi 4</pre>
+<p>Dois produtos com o mesmo id, e o <code>find</code> sempre devolve o primeiro: o Cinto fica inalcançável
+pelo <code>GET /produtos/4</code>. <strong>Como consertar:</strong> o próximo id nasce do maior id da lista —
+<code>Math.max(...produtos.map((p) =&gt; p.id), 0) + 1</code> — e não da quantidade.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o JSON quebrado derruba o servidor</strong>
+<p>Sem o <code>try/catch</code>, o <code>JSON.parse</code> de um corpo inválido lança a exceção para fora do
+handler. Na caixa, ela vira um <code>500</code>; no Node de verdade, o processo inteiro cai:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const dados = JSON.parse(req.body || '');
+  res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(dados));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{isso não é json'
+  });
+  console.log('status:', r.status);
+  console.log('corpo:', await r.text());
+  servidor.close();
+});
+
+
+$ node quebrado.js
+status: 500
+corpo: Erro: Expected property name or '}' in JSON at position 1</pre>
+<p>O cliente recebe um erro que não explica nada, e o servidor morre por causa de um corpo malformado —
+qualquer um pode derrubar a loja com um <code>curl</code>. <strong>Como consertar:</strong> o
+<code>try/catch</code> em volta do <code>JSON.parse</code> e a resposta <code>400</code> com
+<code>{ erro: 'o corpo não é JSON válido' }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o PUT que apaga o estoque</strong>
+<p>Trocar o produto inteiro pelo que veio no corpo parece certo até alguém editar só o preço. O campo que
+não veio no corpo chega como <code>undefined</code>, e o <code>JSON.stringify</code> simplesmente o
+omite:</p>
+<pre class="term">const produtos = [{ id: 1, nome: 'Caneca', preco: 29.9, estoque: 12 }];
+const dados = JSON.parse('{"nome":"Caneca azul","preco":31.9}');
+
+produtos[0] = { id: 1, nome: dados.nome, preco: dados.preco, estoque: dados.estoque };
+
+console.log(JSON.stringify(produtos[0]));
+console.log('estoque:', produtos[0].estoque);
+
+
+$ node put.js
+{"id":1,"nome":"Caneca azul","preco":31.9}
+estoque: undefined</pre>
+<p>O produto volta sem <code>estoque</code>, e a próxima leitura mostra <code>undefined</code> onde havia
+12. <strong>Como consertar:</strong> juntar o antigo com o novo, mantendo o que não veio —
+<code>estoque: dados.estoque === undefined ? atual.estoque : dados.estoque</code>. Se você quiser que o
+<code>PUT</code> exija todos os campos, valide o estoque também e responda <code>422</code>; o importante é
+não apagar dado por omissão.</p>
+</div>
+
+<h2>Formas diferentes de guardar os produtos</h2>
+<p>O array em memória some no reinício, o JSON no disco sobrevive a ele, e um banco de verdade sobrevive a
+duas pessoas escrevendo ao mesmo tempo. A escolha depende de quanta gente escreve e de quanto você aceita
+perder.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde a lista pode morar</caption>
+<thead>
+<tr><th>Forma</th><th>O que é</th><th>Aguenta reinício?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>array em memória</td><td>a lista dentro do processo</td><td>não</td><td>protótipo, teste, dado que se recria</td></tr>
+<tr><td>JSON no disco</td><td>um arquivo reescrito a cada mudança</td><td>sim</td><td>uma loja pequena, um processo só — é o que este projeto usa</td></tr>
+<tr><td>um arquivo por produto</td><td><code>dados/produtos/3.json</code></td><td>sim</td><td>quando a lista é grande e você quer escrever só o que mudou</td></tr>
+<tr><td>SQLite</td><td>um banco em arquivo</td><td>sim</td><td>quando precisa consultar e filtrar sem carregar tudo</td></tr>
+<tr><td>Postgres ou MySQL</td><td>um servidor de banco</td><td>sim</td><td>várias pessoas e processos escrevendo junto</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>better-sqlite3</code> e o <code>pg</code> não instalam na caixa do guia, então os dois últimos
+ficam para o seu computador. O JSON no disco tem um limite conhecido: se dois processos escreverem ao mesmo
+tempo, um sobrescreve o outro. Para a Ana, com um servidor só, é o suficiente — e é o mesmo formato que o
+site já lê.</p>
+<p>Falta combinar as duas pontas: o corpo que o <code>corpoDe</code> entrega na caixa e o que o Node puro
+entrega aos pedaços. No seu computador, a leitura do corpo é esta — com limite, porque um corpo de tamanho
+desconhecido é uma porta aberta:</p>
+<pre>const LIMITE = 10_000;
+
+function lerCorpo(req) {
+  return new Promise((resolve, reject) =&gt; {
+    let corpo = '';
+    let bytes = 0;
+    req.setEncoding('utf8');
+
+    req.on('data', (pedaco) =&gt; {
+      bytes += pedaco.length;
+      if (bytes &gt; LIMITE) {
+        reject(new Error('corpo grande demais'));
+        req.destroy();
+        return;
+      }
+      corpo += pedaco;
+    });
+
+    req.on('end', () =&gt; resolve(corpo));
+    req.on('error', reject);
+  });
+}</pre>
+<p>Com ela, o handler do <code>POST</code> vira <code>async</code> e o <code>JSON.parse</code> recebe
+<code>await lerCorpo(req)</code> no lugar de <code>corpoDe(req)</code>. O resto — validação, status,
+<code>location</code> — não muda uma linha.</p>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong><code>PATCH</code> de verdade:</strong> aceite alterar só um campo e valide apenas o que veio,
+  sem exigir nome e preço em toda requisição.</li>
+  <li><strong>Busca:</strong> <code>GET /produtos?busca=caneca</code> filtrando por
+  <code>nome.toLowerCase().includes(...)</code>.</li>
+  <li><strong>Paginação:</strong> <code>?pagina=1&amp;porPagina=2</code> com <code>slice</code> e um
+  <code>total</code> na resposta.</li>
+  <li><strong>Estoque:</strong> <code>POST /produtos/1/estoque</code> com <code>{ delta: -1 }</code> para a
+  loja dar baixa na venda.</li>
+  <li><strong>Erros padronizados:</strong> sempre <code>{ erro: '...' }</code>, nunca texto solto — o
+  aplicativo do sobrinho agradece.</li>
+  <li><strong>Teste de fumaça:</strong> um <code>teste.js</code> que sobe o servidor, faz os cinco pedidos e
+  confere os status, como o teste do começo da página.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Verbo e rota → status de sucesso</caption>
+<thead>
+<tr><th>Verbo e rota</th><th>O que faz</th><th>Sucesso</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET /produtos</code></td><td>lista tudo</td><td><code>200</code> com o array</td></tr>
+<tr><td><code>GET /produtos/:id</code></td><td>busca um</td><td><code>200</code> com o objeto</td></tr>
+<tr><td><code>POST /produtos</code></td><td>cria</td><td><code>201</code> + <code>location</code></td></tr>
+<tr><td><code>PUT /produtos/:id</code></td><td>altera</td><td><code>200</code> com o objeto novo</td></tr>
+<tr><td><code>DELETE /produtos/:id</code></td><td>apaga</td><td><code>204</code> sem corpo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Status → quando usar → corpo</caption>
+<thead>
+<tr><th>Status</th><th>Quando usar</th><th>Corpo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>leitura ou alteração deu certo</td><td>o recurso</td></tr>
+<tr><td><code>201</code></td><td>criou um recurso</td><td>o recurso + <code>location</code></td></tr>
+<tr><td><code>204</code></td><td>apagou e não tem o que dizer</td><td>vazio</td></tr>
+<tr><td><code>400</code></td><td>o corpo não é JSON</td><td><code>{ erro }</code></td></tr>
+<tr><td><code>404</code></td><td>id ou rota não existe</td><td><code>{ erro }</code></td></tr>
+<tr><td><code>405</code></td><td>o verbo não pertence à rota</td><td><code>{ erro }</code></td></tr>
+<tr><td><code>422</code></td><td>JSON válido, dados inválidos</td><td><code>{ erro }</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável → conserto</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>dois produtos com o mesmo id</td><td>id veio do tamanho da lista</td><td>maior id + 1</td></tr>
+<tr><td>o servidor cai no <code>POST</code></td><td><code>JSON.parse</code> sem <code>try</code></td><td><code>400</code> no <code>catch</code></td></tr>
+<tr><td>o produto perde o estoque no <code>PUT</code></td><td>trocou o objeto inteiro</td><td>manter o campo que não veio</td></tr>
+<tr><td>o aplicativo não consegue ler a resposta</td><td>faltou <code>content-type: application/json</code></td><td><code>writeHead</code> com o cabeçalho</td></tr>
+<tr><td>a lista volta ao começo no reinício</td><td>nada foi salvo no disco</td><td><code>salvar()</code> depois de cada mudança</td></tr>
+<tr><td><code>404</code> em <code>/produtos/3</code></td><td>o id virou string na comparação</td><td><code>Number(partes[1])</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para o id do caminho virar número antes do <code>find</code>:
+<code>const produto = produtos.find((p) =&gt; p.id === <input data-answer="Number">(partes[1]));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o status do <code>DELETE</code> que deu certo e não tem corpo:
+<code>res.writeHead(<input data-answer="204">);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual status devolve um <code>POST</code> que criou o produto?</p>
+<label><input type="radio" name="q1"> <code>200</code></label>
+<label><input type="radio" name="q1"> <code>201</code>, com o <code>location</code> do recurso</label>
+<label><input type="radio" name="q1"> <code>204</code></label>
+<label><input type="radio" name="q1"> <code>302</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O corpo é JSON válido, mas veio sem o preço. Qual status?</p>
+<label><input type="radio" name="q2"> <code>400</code></label>
+<label><input type="radio" name="q2"> <code>404</code></label>
+<label><input type="radio" name="q2"> <code>422</code></label>
+<label><input type="radio" name="q2"> <code>500</code></label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma API responde JSON no lugar de HTML: o mesmo servidor, outro <code>content-type</code>.</li>
+  <li><code>/produtos</code> é a coleção; <code>/produtos/:id</code> é o item, e o id precisa virar número
+  antes da comparação.</li>
+  <li>O verbo decide a ação: <code>GET</code> lê, <code>POST</code> cria, <code>PUT</code> altera,
+  <code>DELETE</code> apaga.</li>
+  <li><code>201</code> com <code>location</code> para o que nasceu; <code>204</code> para o que sumiu;
+  <code>404</code> para o que não existe.</li>
+  <li><code>400</code> é corpo malformado; <code>422</code> é corpo válido com dado inválido; não troque um
+  pelo outro.</li>
+  <li>O id novo vem do maior id da lista + 1, nunca do tamanho — um <code>DELETE</code> no meio muda o
+  tamanho e não muda os ids.</li>
+  <li>Carregar no boot e salvar depois de cada mudança é o que faz a lista sobreviver ao reinício.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

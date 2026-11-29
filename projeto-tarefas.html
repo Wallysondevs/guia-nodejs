@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lista de tarefas | Guia Node.js</title>
+<meta name="description" content="Projeto de lista de tarefas no terminal: ler e gravar JSON no disco, ids, concluir, remover e contar pendentes — em quatro versões que rodam de verdade.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Lista de <span class="hl">tarefas</span>: o que fica no disco</h1>
+<p class="intro">A Ana mantém três listas de papel: o que comprar, o que pagar e o que ligar. O problema não
+é anotar — é que a lista de papel não sabe o que já foi feito, some da bancada e nunca diz quantas coisas
+faltam. Ela quer um programa de terminal em que <code>node tarefas.js adicionar "comprar canecas"</code>
+acrescente um item, <code>listar</code> mostre tudo, <code>concluir 2</code> risque o segundo e
+<code>limpar</code> tire o que já foi feito. O difícil aqui não é ler o comando: é que a lista precisa
+<strong>sobreviver</strong> ao fim do programa. Este projeto é sobre guardar dados no disco sem apagar o que
+já estava lá.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Separar comando e texto com <code>process.argv.slice(2)</code> e <code>join(' ')</code> — <a href="process-argv.html">process.argv</a>.</li>
+  <li>Ler e gravar uma lista com <code>JSON.parse</code> e <code>JSON.stringify</code> — <a href="json.html">JSON</a>.</li>
+  <li>O ciclo ler → mudar → gravar que mantém o arquivo inteiro coerente — <a href="json-no-disco.html">JSON no disco</a>.</li>
+  <li>Dar identidade a um item pelo índice, e cuidar do índice que não existe.</li>
+  <li>Filtrar e cortar listas com <code>filter</code> e <code>splice</code> — <a href="map-filter-reduce.html">Map, filter e reduce</a>.</li>
+  <li>Explicar o uso do programa e marcar falha com <code>process.exitCode</code> — <a href="exit-codes.html">Exit codes</a>.</li>
+</ul>
+</div>
+
+<h2>A ideia: a lista na porta da geladeira</h2>
+<p>Na geladeira da Ana tem um bloco de papel com a lista da semana. Quem chega do mercado risca o que
+comprou; quem vê que acabou o café escreve embaixo. Ninguém arranca a folha para acrescentar uma linha: a
+folha é <strong>uma só</strong>, e toda mudança é uma reescrita dela inteira.</p>
+<p>O arquivo <code>dados/tarefas.json</code> é essa folha. Dentro dele está a lista completa, em texto que o
+programa sabe interpretar. Gravar uma tarefa nova não é "acrescentar uma linha no fim": é ler a folha,
+reescrevê-la com a linha nova no lugar certo e colocá-la de volta na porta. Quem se esquece de ler antes de
+gravar escreve uma folha nova por cima da antiga — e as tarefas de ontem somem sem erro nenhum.</p>
+<p>O segundo assunto do projeto é a <strong>identidade</strong> dos itens. No papel, a Ana risca a linha do
+"pão". No programa, a linha tem um número — e o número é a posição na lista, que muda quando alguém remove
+um item. Guardar a lista inteira a cada comando é o que mantém posição e conteúdo contando a mesma
+história.</p>
+
+<h2>O que vamos construir</h2>
+<p>A transcrição abaixo é a da lista pronta, no terminal da Ana: ela acrescenta três tarefas, lista, conclui
+a segunda, remove a terceira, limpa o que já foi feito e lista de novo. O <code>tarefas.js</code> da
+sessão é o da Versão 4.</p>
+<pre class="term">$ cat &gt; tarefas.js &lt;&lt;'EOF'
+$ node tarefas.js adicionar "Comprar canecas"
+adicionada: Comprar canecas
+$ node tarefas.js adicionar "Pagar o fornecedor"
+adicionada: Pagar o fornecedor
+$ node tarefas.js adicionar "Ligar para o contador"
+adicionada: Ligar para o contador
+$ node tarefas.js listar
+1. [ ] Comprar canecas
+2. [ ] Pagar o fornecedor
+3. [ ] Ligar para o contador
+0 de 3 feitas
+$ node tarefas.js concluir 2
+feita: Pagar o fornecedor
+$ node tarefas.js remover 3
+removida: Ligar para o contador
+$ node tarefas.js limpar
+removidas 1 concluída(s)
+$ node tarefas.js listar
+1. [ ] Comprar canecas
+0 de 1 feitas</pre>
+<p>Repare que cada comando é uma execução separada do programa — e a lista continua lá, na terceira,
+quarta, quinta vez. Esse é o teste de verdade de um programa que guarda dados: <strong>rodar de novo e
+encontrar o que ficou</strong>.</p>
+
+<h2>Antes da versão 1: gravar por cima apaga o que existia</h2>
+<p>O primeiro programa da Ana não lia nada: montava um array com a tarefa nova e gravava. Parecia certo
+enquanto ela rodava uma vez.</p>
+<pre class="term">$ cat &gt; t.js &lt;&lt;'EOF'
+$ cat t.js
+const fs = require('node:fs');
+
+const nova = { texto: process.argv[2], feita: false };
+fs.writeFileSync('dados/tarefas.json', JSON.stringify([nova], null, 2) + '\n');
+console.log('gravado:', nova.texto);
+$ node t.js "Comprar canecas"
+gravado: Comprar canecas
+$ node t.js "Pagar o fornecedor"
+gravado: Pagar o fornecedor
+$ cat dados/tarefas.json
+[
+  {
+    "texto": "Pagar o fornecedor",
+    "feita": false
+  }
+]</pre>
+<p>Duas execuções, uma tarefa no arquivo. O <code>writeFileSync</code> não acrescenta: ele
+<strong>abre e trunca</strong> — o conteúdo anterior deixa de existir no instante em que o arquivo é aberto
+para escrita. Não houve aviso, não houve erro: a lista de ontem foi substituída pela de hoje.</p>
+<p>O conserto é o ciclo de três passos que o projeto inteiro usa: <strong>ler o arquivo</strong> (ou começar
+com uma lista vazia, se ele não existe), <strong>mudar o array em memória</strong> e <strong>gravar o array
+inteiro de volta</strong>. O disco guarda a versão mais nova da folha; a memória faz as edições.</p>
+
+<h2>Versão 1: a lista na tela</h2>
+<p>Antes de guardar, a Ana quis ver a lista. Um array fixo no código e um laço que imprime um marcador por
+item.</p>
+<pre class="term">$ cat &gt; tarefas.js &lt;&lt;'EOF'
+$ cat tarefas.js
+const tarefas = [
+  { texto: 'Comprar canecas', feita: false },
+  { texto: 'Pagar o fornecedor', feita: true }
+];
+
+for (const t of tarefas) {
+  console.log((t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+}
+$ node tarefas.js
+[ ] Comprar canecas
+[x] Pagar o fornecedor</pre>
+<p>O marcador é um <code>ternário</code>: <code>t.feita ? '[x]' : '[ ]'</code> escolhe o texto conforme o
+booleano. O item é um objeto com duas propriedades — o texto e o estado —, e é essa forma que vai para o
+JSON daqui a pouco, sem mudar nada.</p>
+<p>O que falta é óbvio: o array mora dentro do programa. Fechou o terminal, a lista evaporou. A Versão 2
+tira o array do código e o põe num arquivo.</p>
+
+<h2>Versão 2: a lista no arquivo, com <code>adicionar</code> e <code>listar</code></h2>
+<pre class="term">$ cat &gt; tarefas.js &lt;&lt;'EOF'
+$ cat tarefas.js
+const fs = require('node:fs');
+
+const caminho = 'dados/tarefas.json';
+const [comando, ...resto] = process.argv.slice(2);
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function gravar(tarefas) {
+  fs.writeFileSync(caminho, JSON.stringify(tarefas, null, 2) + '\n');
+}
+
+function listar() {
+  const tarefas = ler();
+  if (tarefas.length === 0) {
+    console.log('nenhuma tarefa ainda');
+    return;
+  }
+  for (const t of tarefas) console.log((t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+}
+
+if (comando === 'adicionar') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node tarefas.js adicionar "o que fazer"');
+    process.exitCode = 1;
+  } else {
+    const tarefas = ler();
+    tarefas.push({ texto, feita: false });
+    gravar(tarefas);
+    console.log('adicionada:', texto);
+  }
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node tarefas.js listar
+nenhuma tarefa ainda
+$ node tarefas.js adicionar "Comprar canecas"
+adicionada: Comprar canecas
+$ node tarefas.js adicionar "Pagar o fornecedor"
+adicionada: Pagar o fornecedor
+$ node tarefas.js listar
+[ ] Comprar canecas
+[ ] Pagar o fornecedor
+$ cat dados/tarefas.json
+[
+  {
+    "texto": "Comprar canecas",
+    "feita": false
+  },
+  {
+    "texto": "Pagar o fornecedor",
+    "feita": false
+  }
+]</pre>
+<p>Agora sim: duas execuções separadas e as duas tarefas no arquivo. O programa virou um <em>comando</em>
+com subcomandos — <code>adicionar</code>, <code>listar</code> —, cada um com a sua função. E a listagem
+começou com "nenhuma tarefa ainda", porque o arquivo ainda não existia.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>const [comando, ...resto] = process.argv.slice(2)</code></dt>
+  <dd>Desestruturação com rest: o primeiro argumento vira o subcomando e o resto cai num array. Em
+  <code>adicionar "Comprar canecas"</code>, <code>comando</code> é <code>'adicionar'</code> e
+  <code>resto</code> é <code>['Comprar canecas']</code> — uma frase com espaço chega como um argumento só
+  porque estava entre aspas.</dd>
+  <dt data-n="2"><code>fs.existsSync(caminho)</code></dt>
+  <dd>Pergunta se o arquivo existe antes de ler. Sem essa linha, a primeira execução de todo programa novo
+  termina em <code>ENOENT</code>. Devolver <code>[]</code> é dizer "lista vazia", que é diferente de erro.</dd>
+  <dt data-n="3"><code>JSON.stringify(tarefas, null, 2)</code></dt>
+  <dd>O caminho de volta: array → texto. O <code>null</code> é o substituto (não há) e o <code>2</code> é a
+  indentação, que deixa o arquivo legível para quem abrir no editor. O <code>+ '\n'</code> no fim é o
+  detalhe que evita o "no newline at end of file" em qualquer diff.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:2 tarefa(s) no arquivo">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo grava só a tarefa nova — a segunda execução
+apaga a primeira, e a contagem fica em 1. Faça a segunda execução terminar com
+<code>2 tarefa(s) no arquivo</code>.</p>
+<pre class="net">
+cat &gt; t.js &lt;&lt;'EOF'
+const fs = require('node:fs');
+const caminho = 'dados/tarefas.json';
+
+const nova = { texto: process.argv[2], feita: false };
+fs.writeFileSync(caminho, JSON.stringify([nova], null, 2));
+
+const tarefas = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log(tarefas.length + ' tarefa(s) no arquivo');
+EOF
+node t.js Caneca
+node t.js Camiseta
+</pre>
+<pre class="out">
+$ cat &gt; t.js &lt;&lt;'EOF'
+$ node t.js Caneca
+1 tarefa(s) no arquivo
+$ node t.js Camiseta
+1 tarefa(s) no arquivo
+</pre>
+<pre class="solucao">
+cat &gt; t.js &lt;&lt;'EOF'
+const fs = require('node:fs');
+const caminho = 'dados/tarefas.json';
+
+const nova = { texto: process.argv[2], feita: false };
+const tarefas = fs.existsSync(caminho) ? JSON.parse(fs.readFileSync(caminho, 'utf8')) : [];
+tarefas.push(nova);
+fs.writeFileSync(caminho, JSON.stringify(tarefas, null, 2));
+
+console.log(tarefas.length + ' tarefa(s) no arquivo');
+EOF
+node t.js Caneca
+node t.js Camiseta
+</pre>
+</div>
+
+<h2>Versão 3: número na frente e o comando <code>concluir</code></h2>
+<pre class="term">$ cat &gt; tarefas.js &lt;&lt;'EOF'
+$ cat tarefas.js
+const fs = require('node:fs');
+
+const caminho = 'dados/tarefas.json';
+const [comando, ...resto] = process.argv.slice(2);
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function gravar(tarefas) {
+  fs.writeFileSync(caminho, JSON.stringify(tarefas, null, 2) + '\n');
+}
+
+function listar() {
+  const tarefas = ler();
+  if (tarefas.length === 0) {
+    console.log('nenhuma tarefa ainda');
+    return;
+  }
+  tarefas.forEach((t, i) =&gt; {
+    console.log((i + 1) + '. ' + (t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+  });
+  const feitas = tarefas.filter((t) =&gt; t.feita).length;
+  console.log(feitas + ' de ' + tarefas.length + ' feitas');
+}
+
+if (comando === 'adicionar') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node tarefas.js adicionar "o que fazer"');
+    process.exitCode = 1;
+  } else {
+    const tarefas = ler();
+    tarefas.push({ texto, feita: false });
+    gravar(tarefas);
+    console.log('adicionada:', texto);
+  }
+} else if (comando === 'concluir') {
+  const id = Number(resto[0]);
+  const tarefas = ler();
+  if (!tarefas[id - 1]) {
+    console.error('não existe tarefa', resto[0]);
+    process.exitCode = 1;
+  } else {
+    tarefas[id - 1].feita = true;
+    gravar(tarefas);
+    console.log('feita:', tarefas[id - 1].texto);
+  }
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node tarefas.js adicionar "Comprar canecas"
+adicionada: Comprar canecas
+$ node tarefas.js adicionar "Pagar o fornecedor"
+adicionada: Pagar o fornecedor
+$ node tarefas.js adicionar "Ligar para o contador"
+adicionada: Ligar para o contador
+$ node tarefas.js listar
+1. [ ] Comprar canecas
+2. [ ] Pagar o fornecedor
+3. [ ] Ligar para o contador
+0 de 3 feitas
+$ node tarefas.js concluir 2
+feita: Pagar o fornecedor
+$ node tarefas.js listar
+1. [ ] Comprar canecas
+2. [x] Pagar o fornecedor
+3. [ ] Ligar para o contador
+1 de 3 feitas
+$ node tarefas.js concluir 9
+não existe tarefa 9</pre>
+<p>O número que aparece na tela é <code>i + 1</code>, porque o índice do array começa em zero e o olho
+humano começa em um. A consequência está em <code>concluir</code>: para mexer na tarefa 2, o programa usa
+<code>tarefas[1]</code> — <code>id - 1</code>, sempre.</p>
+<p>A validação <code>if (!tarefas[id - 1])</code> cobre três casos de uma vez: o número que não existe, o
+<code>0</code> (que vira <code>-1</code>, posição inexistente) e o texto que virou <code>NaN</code>. Todos
+caem no mesmo lugar, e o programa responde com uma frase em vez de estourar.</p>
+
+<h2>Versão 4: <code>remover</code>, <code>limpar</code> e a contagem final</h2>
+<pre class="term">$ cat &gt; tarefas.js &lt;&lt;'EOF'
+$ cat tarefas.js
+const fs = require('node:fs');
+
+const caminho = 'dados/tarefas.json';
+const [comando, ...resto] = process.argv.slice(2);
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function gravar(tarefas) {
+  fs.writeFileSync(caminho, JSON.stringify(tarefas, null, 2) + '\n');
+}
+
+function listar() {
+  const tarefas = ler();
+  if (tarefas.length === 0) {
+    console.log('nenhuma tarefa ainda');
+    return;
+  }
+  tarefas.forEach((t, i) =&gt; {
+    console.log((i + 1) + '. ' + (t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+  });
+  const feitas = tarefas.filter((t) =&gt; t.feita).length;
+  console.log(feitas + ' de ' + tarefas.length + ' feitas');
+}
+
+if (comando === 'adicionar') {
+  const texto = resto.join(' ');
+  if (!texto) {
+    console.error('uso: node tarefas.js adicionar "o que fazer"');
+    process.exitCode = 1;
+  } else {
+    const tarefas = ler();
+    tarefas.push({ texto, feita: false });
+    gravar(tarefas);
+    console.log('adicionada:', texto);
+  }
+} else if (comando === 'concluir') {
+  const id = Number(resto[0]);
+  const tarefas = ler();
+  if (!tarefas[id - 1]) {
+    console.error('não existe tarefa', resto[0]);
+    process.exitCode = 1;
+  } else {
+    tarefas[id - 1].feita = true;
+    gravar(tarefas);
+    console.log('feita:', tarefas[id - 1].texto);
+  }
+} else if (comando === 'remover') {
+  const id = Number(resto[0]);
+  const tarefas = ler();
+  if (!tarefas[id - 1]) {
+    console.error('não existe tarefa', resto[0]);
+    process.exitCode = 1;
+  } else {
+    const [saiu] = tarefas.splice(id - 1, 1);
+    gravar(tarefas);
+    console.log('removida:', saiu.texto);
+  }
+} else if (comando === 'limpar') {
+  const tarefas = ler();
+  const ficam = tarefas.filter((t) =&gt; !t.feita);
+  gravar(ficam);
+  console.log('removidas', tarefas.length - ficam.length, 'concluída(s)');
+} else if (comando === 'listar' || !comando) {
+  listar();
+} else {
+  console.error('comando desconhecido:', comando);
+  process.exitCode = 1;
+}
+$ node tarefas.js adicionar "Comprar canecas"
+adicionada: Comprar canecas
+$ node tarefas.js adicionar "Pagar o fornecedor"
+adicionada: Pagar o fornecedor
+$ node tarefas.js adicionar "Ligar para o contador"
+adicionada: Ligar para o contador
+$ node tarefas.js concluir 2
+feita: Pagar o fornecedor
+$ node tarefas.js remover 3
+removida: Ligar para o contador
+$ node tarefas.js limpar
+removidas 1 concluída(s)
+$ node tarefas.js listar
+1. [ ] Comprar canecas
+0 de 1 feitas</pre>
+<p>Duas maneiras de tirar item da lista, e a diferença entre elas é o que fica. <code>splice(id - 1, 1)</code>
+corta <strong>uma</strong> posição e devolve o que saiu — por isso a desestruturação
+<code>const [saiu]</code>. <code>filter</code> monta uma lista <strong>nova</strong> com o que passa no
+teste, e é o caminho quando o critério é o estado (<code>t.feita</code>) e não a posição.</p>
+<p>Depois do <code>limpar</code>, a lista ficou com um item e a contagem conversa com ela: "0 de 1 feitas".
+Esse é o tipo de detalhe que faz o programa parecer confiável — o número na tela é calculado a partir do
+array, nunca guardado à parte.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:[x] Camiseta">
+<p class="try-task"><strong>Missão:</strong> o comando <code>node t.js 2</code> deveria marcar a
+<strong>segunda</strong> tarefa, mas o programa marca sempre a primeira. Corrija para aparecer
+<code>[x] Camiseta</code>.</p>
+<pre class="net">
+cat &gt; t.js &lt;&lt;'EOF'
+const tarefas = [
+  { texto: 'Caneca', feita: false },
+  { texto: 'Camiseta', feita: false }
+];
+const id = Number(process.argv[2]);
+tarefas[0].feita = true;
+for (const t of tarefas) console.log((t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+EOF
+node t.js 2
+</pre>
+<pre class="out">
+$ cat &gt; t.js &lt;&lt;'EOF'
+$ node t.js 2
+[x] Caneca
+[ ] Camiseta
+</pre>
+<pre class="solucao">
+cat &gt; t.js &lt;&lt;'EOF'
+const tarefas = [
+  { texto: 'Caneca', feita: false },
+  { texto: 'Camiseta', feita: false }
+];
+const id = Number(process.argv[2]);
+tarefas[id - 1].feita = true;
+for (const t of tarefas) console.log((t.feita ? '[x]' : '[ ]') + ' ' + t.texto);
+EOF
+node t.js 2
+</pre>
+</div>
+
+<h2>Formas diferentes de guardar uma lista</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro formatos, e o preço de cada um</caption>
+<thead>
+<tr><th>Formato</th><th>Como fica no disco</th><th>Ler com</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>uma linha por item</td><td><code>Comprar canecas</code></td><td><code>split('\n')</code></td><td>nunca guarda estado nem campo opcional</td></tr>
+<tr><td>CSV</td><td><code>Comprar canecas;false</code></td><td><code>split(';')</code></td><td>a lista vai abrir no Excel</td></tr>
+<tr><td>array JSON</td><td><code>[{ "texto": … }]</code></td><td><code>JSON.parse</code></td><td>o programa é o único que lê e grava</td></tr>
+<tr><td>um JSON por linha</td><td><code>{"texto":…}\n{"texto":…}</code></td><td><code>split('\n').map(JSON.parse)</code></td><td>a lista cresce muito e se acrescenta no fim</td></tr>
+</tbody>
+</table>
+</div>
+<p>O array JSON é o formato deste projeto porque o programa lê <em>e</em> grava a lista inteira, e porque
+qualquer editor de texto mostra o resultado de forma legível. O CSV só vale quando alguém vai abrir a lista
+no Excel — e aí o trabalho de escapar ponto e vírgula dentro do texto vem junto.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o JSON com vírgula sobrando</strong>
+<p>Alguém abriu o arquivo no editor e apagou um item na mão, deixando a vírgula para trás. O programa não
+consegue interpretar e para:</p>
+<pre class="term">$ node t.js
+SyntaxError: Unexpected token ']', ..." false }, ]
+" is not valid JSON
+    at Object.&lt;anonymous&gt; (/home/ana/loja/t.js:4:22)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>JSON.parse</code> lança <code>SyntaxError</code>, e a mensagem aponta o trecho problemático. Como
+consertar: abrir o arquivo e corrigir a vírgula — ou envolver a leitura num <code>try/catch</code> que
+avisa "lista ilegível" em vez de derrubar o programa. O arquivo é dado do usuário, e dado do usuário
+quebra.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a tarefa zero</strong>
+<p>O comando veio com <code>0</code> — provavelmente alguém contou a partir do zero, como programador:</p>
+<pre class="term">$ node tarefas.js concluir 0
+não existe tarefa 0</pre>
+<p><code>Number('0')</code> menos 1 dá <code>-1</code>, e <code>tarefas[-1]</code> é
+<code>undefined</code>. Sem a validação, a próxima linha seria
+<code>Cannot set properties of undefined</code> e o programa morreria com uma mensagem técnica. Como
+consertar: a validação que já existe — e, se quiser ser gentil, avisar que a contagem começa em 1.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>adicionar</code> sem texto</strong>
+<p>A Ana digitou o comando e esqueceu a frase:</p>
+<pre class="term">$ node tarefas.js adicionar
+uso: node tarefas.js adicionar "o que fazer"</pre>
+<p><code>resto.join(' ')</code> de um array vazio é <code>''</code>, que é falso no <code>if (!texto)</code>.
+Como consertar: nada — o programa fez o certo. Um item com texto vazio entraria na lista e nunca poderia
+ser encontrado; melhor recusar na porta e mostrar o uso.</p>
+</div>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Prioridade:</strong> <code>adicionar "pagar luz" --urgente</code> guarda
+  <code>urgente: true</code> e a listagem põe um <code>!</code> na frente.</li>
+  <li><strong>Busca:</strong> <code>node tarefas.js buscar caneca</code> mostra só os itens que contêm o
+  termo, com <code>filter(t =&gt; t.texto.includes(termo))</code>.</li>
+  <li><strong>Ordem:</strong> <code>listar</code> mostra primeiro as pendentes e depois as feitas, sem
+  mudar o arquivo.</li>
+  <li><strong>Data:</strong> guardar <code>criadaEm: new Date().toISOString()</code> em cada item e mostrar
+  a data na listagem.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos da lista</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Saída</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node tarefas.js adicionar "texto"</code></td><td>acrescenta no fim da lista</td><td><code>adicionada: texto</code></td></tr>
+<tr><td><code>node tarefas.js listar</code></td><td>numera, marca e conta</td><td>uma linha por item + <code>0 de 3 feitas</code></td></tr>
+<tr><td><code>node tarefas.js concluir 2</code></td><td>marca a tarefa 2 como feita</td><td><code>feita: …</code></td></tr>
+<tr><td><code>node tarefas.js remover 3</code></td><td>corta a tarefa 3 da lista</td><td><code>removida: …</code></td></tr>
+<tr><td><code>node tarefas.js limpar</code></td><td>tira todas as concluídas</td><td><code>removidas 1 concluída(s)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções por trás dos comandos</caption>
+<thead>
+<tr><th>Função</th><th>O que faz</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ler()</code></td><td>arquivo → array</td><td><code>existsSync</code> antes; lista vazia se não existe</td></tr>
+<tr><td><code>gravar(lista)</code></td><td>array → arquivo</td><td>reescreve tudo: precisa do array completo</td></tr>
+<tr><td><code>push</code></td><td>acrescenta no fim</td><td>mexe no array lido, não no arquivo</td></tr>
+<tr><td><code>splice(i, 1)</code></td><td>corta por posição</td><td>devolve o que saiu, em array</td></tr>
+<tr><td><code>filter(t =&gt; …)</code></td><td>lista nova por critério</td><td>não altera o array original</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a lista tem só o último item</td><td>gravou sem ler antes</td><td>ler → mudar → gravar</td></tr>
+<tr><td><code>ENOENT … open 'dados/tarefas.json'</code></td><td>leu na primeira execução, sem o arquivo</td><td><code>existsSync</code> e <code>[]</code></td></tr>
+<tr><td><code>SyntaxError … is not valid JSON</code></td><td>arquivo editado à mão com erro</td><td>corrigir o JSON ou tratar com <code>try/catch</code></td></tr>
+<tr><td>a tarefa errada foi marcada</td><td>índice sem <code>- 1</code></td><td><code>tarefas[id - 1]</code></td></tr>
+<tr><td><code>Cannot read properties of undefined</code></td><td>id que não existe</td><td>conferir antes de acessar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete a leitura do arquivo como lista:
+<code>const tarefas = JSON.<input data-answer="parse">(fs.readFileSync(caminho, 'utf8'));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a gravação legível, com duas casas de indentação:
+<code>fs.writeFileSync(caminho, JSON.<input data-answer="stringify">(tarefas, null, 2));</code></div>
+</div>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que <code>fs.writeFileSync</code> faz com o conteúdo que já estava no arquivo?</p>
+<label><input type="radio" name="q1"> Acrescenta no fim</label>
+<label><input type="radio" name="q1"> Apaga e escreve do zero</label>
+<label><input type="radio" name="q1"> Faz uma cópia de segurança antes</label>
+<label><input type="radio" name="q1"> Recusa a gravação se o arquivo existe</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">4. A tarefa número 2 da lista está em qual posição do array?</p>
+<label><input type="radio" name="q2"> 2</label>
+<label><input type="radio" name="q2"> 3</label>
+<label><input type="radio" name="q2"> Depende do tamanho da lista</label>
+<label><input type="radio" name="q2"> 1</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>writeFileSync</code> trunca o arquivo ao abrir: gravar sem ler antes apaga o que existia.</li>
+  <li>O ciclo do projeto é ler o arquivo, mudar o array em memória e gravar o array inteiro de volta.</li>
+  <li><code>existsSync</code> com uma lista vazia como resposta transforma "primeira execução" em estado normal.</li>
+  <li><code>JSON.parse</code> traz texto para array e <code>JSON.stringify(lista, null, 2)</code> devolve com indentação legível.</li>
+  <li>O número mostrado ao usuário é <code>índice + 1</code>; toda busca por id usa <code>id - 1</code>, com validação.</li>
+  <li><code>splice</code> corta por posição e devolve o que saiu; <code>filter</code> cria lista nova por critério.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

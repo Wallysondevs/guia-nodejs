@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>http — servidor e resposta | Guia Node.js</title>
+<meta name="description" content="Referência do módulo http no Node.js: createServer, listen, req.method, req.url, statusCode, setHeader e res.end, com a resposta real do motor e o link da aula.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Módulo <span class="hl">http</span>: o servidor e a resposta</h1>
+<p class="intro">Esta página é a consulta do <code>http</code>, o módulo com que a Ana põe a loja no ar pela
+primeira vez. As tabelas seguem a mesma ordem de sempre — <strong>Função</strong>, <strong>Faz</strong>,
+<strong>Exemplo</strong>, <strong>Resultado</strong> e <strong>Aula</strong> —, e o resultado é o que o motor
+devolveu ao rodar aquele exemplo: no caso do servidor, a troca crua de requisição e resposta que a caixa
+mostra. Repare que o <code>http</code> não decide nada por você: ele entrega o pedido em <code>req</code>,
+espera você preencher <code>res</code> e encerrar com <code>res.end()</code> — enquanto isso, o cliente fica
+esperando. A caixa desta página faz sempre <code>GET /</code> com <code>Host: loja.test</code>, e é por isso
+que esses são os valores de <code>req</code> nas linhas abaixo.</p>
+
+<h2>1. Subir o servidor</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Criar, escutar e fechar</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>http.createServer(cb)</code></td><td>cria o servidor e chama <code>cb</code> a cada pedido</td><td><code>http.createServer((req, res) =&gt; { … })</code></td><td>objeto <code>Server</code> (não abre porta sozinho)</td><td><a href="primeiro-servidor.html">O primeiro servidor</a></td></tr>
+<tr><td><code>servidor.listen(porta)</code></td><td>começa a escutar a porta</td><td><code>servidor.listen(3000)</code></td><td>a caixa faz <code>GET /</code> e recebe <code>HTTP/1.1 200 OK</code></td><td><a href="primeiro-servidor.html">O primeiro servidor</a></td></tr>
+<tr><td><code>servidor.close()</code></td><td>para de aceitar conexões novas</td><td><code>servidor.close()</code></td><td><code>undefined</code></td><td><a href="primeiro-servidor.html">O primeiro servidor</a></td></tr>
+<tr><td><code>http.STATUS_CODES[código]</code></td><td>a frase oficial de cada status</td><td><code>http.STATUS_CODES[404]</code></td><td><code>'Not Found'</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>createServer</code> devolve um objeto e <strong>não</strong> abre porta nenhuma: quem faz o programa
+ficar escutando é o <code>listen</code>. É por isso que um script que só cria o servidor termina na hora, sem
+responder nada — e é o primeiro erro de quem está começando.</p>
+<pre class="term">const http = require('node:http');
+
+console.log(typeof http.createServer);
+console.log(http.STATUS_CODES[200]);
+console.log(http.STATUS_CODES[201]);
+console.log(http.STATUS_CODES[302]);
+console.log(http.STATUS_CODES[404]);
+console.log(http.STATUS_CODES[500]);
+
+$ node tabela.js
+function
+OK
+Created
+Found
+Not Found
+Internal Server Error</pre>
+<p>Vale decorar os cinco: <code>200</code> é "deu certo", <code>201</code> é "criei algo",
+<code>302</code> é "olhe em outro endereço", <code>404</code> é "não existe" e <code>500</code> é "eu
+quebrei". O <code>http.STATUS_CODES</code> tem a lista inteira, e consultar é mais barato do que decorar
+todos.</p>
+
+<h2>2. O pedido que chega: <code>req</code></h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o cliente mandou</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.method</code></td><td>o verbo do pedido</td><td><code>req.method</code></td><td><code>'GET'</code></td><td><a href="rotas.html">Rotas</a></td></tr>
+<tr><td><code>req.url</code></td><td>o caminho pedido, com a query junto</td><td><code>req.url</code></td><td><code>'/'</code></td><td><a href="rotas.html">Rotas</a></td></tr>
+<tr><td><code>req.headers.host</code></td><td>o domínio que o cliente usou</td><td><code>req.headers.host</code></td><td><code>'loja.test'</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>req.headers['user-agent']</code></td><td>o programa que pediu</td><td><code>req.headers['user-agent']</code></td><td><code>undefined</code> quando não veio</td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>req.on('data', cb)</code></td><td>entrega o corpo aos pedaços</td><td><code>req.on('data', (pedaço) =&gt; …)</code></td><td>cada chamada recebe um <code>Buffer</code></td><td><a href="corpo-json.html">Corpo JSON</a></td></tr>
+<tr><td><code>req.on('end', cb)</code></td><td>avisa que o corpo acabou</td><td><code>req.on('end', () =&gt; …)</code></td><td>roda uma vez, no fim</td><td><a href="corpo-json.html">Corpo JSON</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Três valores explicam quase todo roteamento: <code>method</code> diz <em>o que</em> o cliente quer,
+<code>url</code> diz <em>onde</em>, e os cabeçalhos dizem <em>com quem</em>. A query não vem separada — ela
+está dentro de <code>req.url</code>, depois do <code>?</code>, e quem separa é você (com <code>URL</code> ou
+com <code>querystring</code>).</p>
+
+<h2>3. A resposta: <code>res</code></h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Preencher e fechar a resposta</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>res.statusCode = 404</code></td><td>define o status antes de fechar</td><td><code>res.statusCode = 404; res.end('…');</code></td><td><code>HTTP/1.1 404 Not Found</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>res.setHeader(nome, valor)</code></td><td>manda um cabeçalho</td><td><code>res.setHeader('content-type', 'application/json')</code></td><td><code>Content-Type: application/json</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>res.writeHead(status, cabeçalhos)</code></td><td>status e cabeçalhos de uma vez</td><td><code>res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' })</code></td><td><code>HTTP/1.1 200 OK</code> + <code>Content-Type: text/plain; charset=utf-8</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>res.write(pedaço)</code></td><td>escreve parte do corpo</td><td><code>res.write('Caneca'); res.write(' e Camiseta'); res.end();</code></td><td>corpo <code>Caneca e Camiseta</code>, <code>Content-Length: 17</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>res.end(texto)</code></td><td>fecha a resposta levando o corpo</td><td><code>res.end('Loja da Ana')</code></td><td><code>Content-Length: 11</code> e o texto no fim</td><td><a href="primeiro-servidor.html">O primeiro servidor</a></td></tr>
+<tr><td><code>res.end(texto)</code></td><td>o tamanho é contado em <strong>bytes</strong></td><td><code>res.end('Caneca não encontrada')</code></td><td><code>Content-Length: 22</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>res.end(JSON.stringify(obj))</code></td><td>responde JSON de verdade</td><td><code>res.end(JSON.stringify({ itens: 3 }))</code></td><td>corpo <code>{"itens":3}</code></td><td><a href="resposta-json.html">Responder JSON</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A ordem importa: status e cabeçalhos precisam estar definidos <strong>antes</strong> do primeiro
+<code>write</code>, porque é aí que a resposta começa a ser enviada. Depois disso, só corpo. E
+<code>Content-Length</code> é sempre byte, não caractere: "Caneca não encontrada" tem 20 letras e 22 bytes por
+causa do <code>ã</code>.</p>
+<pre class="term">const corpo = JSON.stringify({ loja: 'Loja da Ana', itens: 3 });
+
+console.log(corpo);
+console.log('Content-Length:', Buffer.byteLength(corpo));
+
+$ node corpo.js
+{"loja":"Loja da Ana","itens":3}
+Content-Length: 32</pre>
+<p>Essa conta é a que o servidor faz sozinho ao receber <code>res.end(corpo)</code>. Quando você escreve o
+corpo com <code>res.write</code> em pedaços, o Node não tem como saber o total de antemão e manda a resposta
+em partes — o cliente recebe igual, só não há <code>Content-Length</code> fixo.</p>
+
+<div class="trynode" data-modo="http" data-goal='texto:{"metodo":"GET","url":"/","host":"loja.test"}'>
+<p class="try-task"><strong>Missão:</strong> o servidor responde texto puro. Faça ele responder JSON com o que
+chegou no pedido — exatamente <code>{"metodo":"GET","url":"/","host":"loja.test"}</code> — e com
+<code>content-type</code> de JSON.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const corpo = JSON.stringify({
+    metodo: req.method,
+    url: req.url,
+    host: req.headers.host
+  });
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(corpo);
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>4. Status que aparecem de verdade</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os cinco códigos do dia a dia</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>deu certo, com corpo</td><td><code>res.writeHead(200, { … })</code></td><td><code>HTTP/1.1 200 OK</code></td><td><a href="status-e-headers.html">Status e cabeçalhos</a></td></tr>
+<tr><td><code>201</code></td><td>criou algo novo</td><td><code>res.writeHead(201, { 'content-type': 'application/json' })</code></td><td><code>HTTP/1.1 201 Created</code></td><td><a href="resposta-json.html">Responder JSON</a></td></tr>
+<tr><td><code>302</code></td><td>manda o cliente para outro endereço</td><td><code>res.writeHead(302, { location: '/produtos' }); res.end();</code></td><td><code>HTTP/1.1 302 Found</code> + <code>Location: /produtos</code> + <code>Content-Length: 0</code></td><td><a href="rotas.html">Rotas</a></td></tr>
+<tr><td><code>404</code></td><td>o caminho não existe</td><td><code>res.statusCode = 404; res.end('Caneca não encontrada');</code></td><td><code>HTTP/1.1 404 Not Found</code></td><td><a href="nao-encontrado.html">O 404</a></td></tr>
+<tr><td><code>500</code></td><td>o servidor quebrou no meio</td><td>exceção dentro do handler</td><td><code>HTTP/1.1 500 Internal Server Error</code> + corpo <code>Erro: …</code></td><td><a href="erros-http.html">Erros HTTP</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A linha do <code>500</code> é a mais instrutiva: quando o código do handler lança uma exceção, a caixa não
+deixa a conexão pendurada — ela responde <code>500</code> com o começo da mensagem no corpo. Em produção quem
+registra isso é o log, e o cliente não deveria ver o texto do erro.</p>
+
+<h2>Quando dá errado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a caixa não mostra resposta nenhuma</td><td>faltou <code>res.end()</code> no handler</td><td>terminar a resposta com <code>res.end(…)</code></td></tr>
+<tr><td><code>HTTP/1.1 500 Internal Server Error</code> e corpo <code>Erro: …</code></td><td>exceção dentro do handler</td><td><code>try/catch</code> e responder 500 explícito</td></tr>
+<tr><td>o navegador mostra o JSON como texto</td><td>faltou <code>content-type: application/json</code></td><td>definir o cabeçalho antes do <code>end</code></td></tr>
+<tr><td>status 200 quando devia ser 404</td><td><code>statusCode</code> não foi alterado</td><td><code>res.statusCode = 404</code> antes de escrever</td></tr>
+<tr><td>cabeçalho não sai na resposta</td><td><code>setHeader</code> chamado depois do primeiro <code>write</code></td><td>definir status e cabeçalhos primeiro</td></tr>
+<tr><td><code>Content-Length</code> menor que o texto</td><td>contou caracteres em vez de bytes</td><td>usar <code>Buffer.byteLength(texto)</code></td></tr>
+<tr><td>o programa termina e nada escuta</td><td>criou o servidor sem <code>listen</code></td><td>chamar <code>servidor.listen(3000)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>http.createServer(cb)</code> devolve o servidor; quem abre a porta é <code>servidor.listen(porta)</code>.</li>
+  <li>O handler recebe <code>req</code> (o pedido) e <code>res</code> (a resposta), e roda uma vez por requisição.</li>
+  <li><code>req.method</code>, <code>req.url</code> e <code>req.headers</code> são o que o cliente mandou; a query vem dentro de <code>req.url</code>.</li>
+  <li>Status e cabeçalhos (<code>statusCode</code>, <code>setHeader</code>, <code>writeHead</code>) vêm antes do primeiro <code>write</code>.</li>
+  <li><code>res.end()</code> é obrigatório: sem ele a resposta não termina e o cliente fica esperando.</li>
+  <li><code>Content-Length</code> é byte, não caractere — acento conta dois.</li>
+  <li>Exceção dentro do handler vira <code>500 Internal Server Error</code> com <code>Erro: …</code> no corpo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

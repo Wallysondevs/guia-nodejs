@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploy | Guia Node.js</title>
+<meta name="description" content="Deploy no Node.js: o que muda quando o servidor sai do notebook — PORT e NODE_ENV, escutar em 0.0.0.0, /saude com a versão, o pacote e o rollback, com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Deploy</span></h1>
+<p class="intro">O servidor da Ana funcionava — no notebook dela. Ela abria o terminal, digitava
+<code>npm start</code>, e a loja respondia em <code>localhost:3000</code>. O problema apareceu num sábado:
+ela fechou a tampa do notebook para almoçar e, do outro lado da cidade, a cliente viu “não foi possível
+conectar”. O programa estava certo; a <em>casa</em> dele é que não servia. Nesta aula a Ana muda o servidor
+de lugar: o que precisa virar configuração, o endereço que o monitoramento consulta, o que vai (e o que
+não vai) no pacote, como se sobe a nova versão e como se volta atrás quando ela dá errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que “deploy” significa de verdade: copiar o código e deixar um processo vivo que não depende de você.</li>
+  <li>Por que <code>PORT</code> e <code>NODE_ENV</code> vêm do ambiente e nunca do código.</li>
+  <li>A diferença entre escutar em <code>127.0.0.1</code> e em <code>0.0.0.0</code>.</li>
+  <li>O <code>/saude</code> que o monitoramento chama — e que carrega a versão no corpo.</li>
+  <li>O que entra no pacote: <code>node_modules</code> não embarca, <code>package-lock.json</code> sim.</li>
+  <li>Subir a versão nova sem perder a anterior, e voltar atrás em um comando.</li>
+  <li>Os três jeitos de fazer isso: rsync, git e plataforma — e o que cada um esconde de você.</li>
+</ul>
+</div>
+
+<h2>A ideia: mudar a barraca de lugar</h2>
+<p>A Ana vende na feira há anos. A barraca dela é ótima: a lona certa, a placa, o troco separado. Mas a
+barraca fica no quintal da casa dela — e o quintal só abre quando ela está em casa. Mudar para a praça é
+outra história: a barraca continua a mesma, mas agora precisa de um <strong>ponto</strong> (o endereço e a
+porta), de uma <strong>licença</strong> (permissão de abrir naquele lugar) e de alguém que abra a lona
+todos os dias, mesmo quando ela não está lá.</p>
+<p>No servidor é igual, e é por isso que a palavra inglesa assusta mais do que devia. Deploy é: copiar o
+código para a máquina que fica ligada, dizer a essa máquina em que porta escutar, instalar as dependências
+e deixar um serviço que suba sozinho e reinicie quando cair. Nada disso é código novo — é a mesma loja,
+com endereço fixo e horário de funcionamento.</p>
+<p>A parte que a analogia explica melhor é a <strong>placa</strong>. Na praça, ninguém pergunta onde fica a
+barraca da Ana: existe um endereço, e o cliente vai até ele. No servidor, o endereço é o domínio
+(<code>loja.test</code>), a porta é a banca (<code>3000</code>) e quem fica na frente recebendo o cliente é
+o <a href="reverse-proxy.html">proxy</a>. O <code>localhost</code> do notebook quer dizer “aqui dentro” —
+e “aqui dentro” não é lugar para uma loja.</p>
+
+<h2>1. O problema: o servidor mora no notebook</h2>
+<p>Enquanto o terminal está aberto, tudo funciona. O programa abaixo sobe, responde e se fecha — é o que
+acontece com qualquer processo: ele vive enquanto o terminal vive.</p>
+<pre class="term">$ npm start
+
+&gt; start
+&gt; node app.js
+
+Loja da Ana</pre>
+<p>Essa é a saída real de <code>npm start</code> no projeto da Ana: o npm mostra qual script rodou e deixa
+a saída do programa embaixo. Quando ela fecha a janela do terminal, o processo recebe um sinal de
+desligamento e morre — junto com a loja. Se o notebook dorme, a mesma coisa. Se a luz cai, a mesma coisa.</p>
+<p>O que falta não é um programa melhor: é um lugar onde o processo possa ficar. E a primeira coisa que
+muda quando ele muda de lugar é que <strong>ele deixa de saber coisas que sabia</strong>. A porta 3000 era
+uma verdade do notebook; no servidor pode ser 8080. O ambiente era de desenvolvimento; agora é produção.
+Quem decide isso é o ambiente, não o código.</p>
+
+<h2>2. Configuração vem do ambiente: <code>PORT</code> e <code>NODE_ENV</code></h2>
+<p>A regra é curta: o código pergunta, o ambiente responde, e sempre existe um padrão para o notebook. O
+programa abaixo mostra os dois valores que ele encontrou:</p>
+<pre class="term">const porta = Number(process.env.PORT) || 3000;
+const ambiente = process.env.NODE_ENV || 'development';
+
+console.log('porta:', porta);
+console.log('ambiente:', ambiente);
+console.log('modo debug?', ambiente !== 'production');
+
+$ node config.js
+porta: 3000
+ambiente: development
+modo debug? true</pre>
+<p>Na caixa não existe <code>PORT</code> nem <code>NODE_ENV</code> definidos, então os dois padrões entram:
+porta 3000 e ambiente de desenvolvimento. No servidor da Ana, o systemd define
+<code>Environment=PORT=3000</code> e <code>Environment=NODE_ENV=production</code>, e é isso que o programa
+lê — sem uma linha alterada. É o que se chama de <em>configuração por ambiente</em>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>process.env.PORT</code></dt>
+  <dd>Sempre texto, ou <code>undefined</code>. Por isso o <code>Number(...)</code> antes do
+  <code>|| 3000</code>: sem ele, a porta viraria a string <code>'8080'</code> e o <code>listen</code>
+  aceitaria, mas qualquer conta com o número sairia errada.</dd>
+  <dt data-n="2"><code>|| 3000</code></dt>
+  <dd>O padrão do notebook. O servidor não depende dele — mas o dia em que alguém esquecer a variável, o
+  programa sobe em vez de morrer, e o log mostra a porta usada.</dd>
+  <dt data-n="3"><code>NODE_ENV</code></dt>
+  <dd>Uma convenção, não uma chave mágica do Node. O que muda é o que o seu código faz com ela: desligar
+  mensagem detalhada de erro, ligar cache, escolher o banco. Quem usa é você.</dd>
+</dl>
+
+<h2>3. O endereço que o monitoramento chama: <code>/saude</code></h2>
+<p>Depois do deploy, a pergunta deixa de ser “abriu no navegador?” e passa a ser “o processo está vivo e
+respondendo?”. Quem faz essa pergunta é um monitor, de minuto em minuto, e ele precisa de um endereço
+barato que responda <code>200</code> com a versão que está no ar:</p>
+<pre class="term">const http = require('node:http');
+const pkg = require('./package.json');
+
+const PORTA = Number(process.env.PORT) || 3000;
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (req.url === '/saude') {
+    res.end(JSON.stringify({ ok: true, versao: pkg.version }));
+    return;
+  }
+  res.end(JSON.stringify({ loja: 'Loja da Ana' }));
+});
+
+servidor.listen(PORTA, async () =&gt; {
+  console.log('ouvindo na porta ' + PORTA);
+  const r = await fetch('http://loja.test:3000/saude');
+  console.log('/saude →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node servidor.js
+ouvindo na porta 3000
+/saude → 200 | {"ok":true,"versao":"1.0.0"}</pre>
+<p>Três decisões estão nesse endereço. A primeira: ele não toca no banco nem no disco — saúde é “o processo
+está de pé e o event loop respira”, não “a loja inteira está perfeita”. A segunda: o corpo tem a
+<strong>versão</strong>, lida do <code>package.json</code>, e é ela que responde “qual deploy está no ar?”
+sem ninguém abrir o servidor. A terceira: o endereço é <code>/saude</code>, curto e estável, porque o
+monitor é configurado uma vez e não pode mudar a cada versão.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>require('./package.json')</code></dt>
+  <dd>O Node lê e interpreta o JSON do arquivo como qualquer <code>require</code>. Serve para versão e
+  nome; não use para segredo — o <code>package.json</code> vai no pacote e fica à vista.</dd>
+  <dt data-n="2"><code>JSON.stringify({ ok: true, versao })</code></dt>
+  <dd>A resposta de saúde mais útil é a que o monitor consegue comparar: um campo booleano e a versão. Se
+  um dia o <code>ok</code> vier <code>false</code>, o alarme toca antes do cliente reclamar.</dd>
+  <dt data-n="3"><code>res.setHeader('content-type', …)</code></dt>
+  <dd>Sem ele, o monitor recebe os bytes e não sabe o que são. O cabeçalho vai em toda resposta, inclusive
+  na de saúde.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:&quot;versao&quot;:&quot;1.0.0&quot;">
+<p class="try-task"><strong>Missão:</strong> o <code>/saude</code> está respondendo com a versão escrita à
+mão, <code>0.0.0</code>. Faça ele ler a versão do <code>package.json</code> — o valor tem de sair
+<code>"versao":"1.0.0"</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (req.url === '/saude') {
+    res.end(JSON.stringify({ ok: true, versao: '0.0.0' }));
+    return;
+  }
+  res.end('{"loja":"Loja da Ana"}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/saude');
+  console.log('/saude →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/saude → 200 | {"ok":true,"versao":"0.0.0"}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const pkg = require('./package.json');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (req.url === '/saude') {
+    res.end(JSON.stringify({ ok: true, versao: pkg.version }));
+    return;
+  }
+  res.end('{"loja":"Loja da Ana"}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/saude');
+  console.log('/saude →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>4. O pacote: o que vai e o que não vai</h2>
+<p>Deploy começa copiando arquivos — e a primeira tentativa de quem está começando é copiar a pasta
+inteira, com <code>node_modules</code> dentro. Meia hora depois, metade dos pacotes está com binário da
+arquitetura errada. O programa abaixo lista o que o projeto da Ana tem para embarcar:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = process.cwd();
+const IGNORAR = new Set(['node_modules', '.git', 'tmp']);
+
+for (const nome of fs.readdirSync(RAIZ)) {
+  if (IGNORAR.has(nome)) continue;
+  const info = fs.statSync(path.join(RAIZ, nome));
+  console.log(info.isDirectory() ? nome + '/' : nome);
+}
+
+$ node oQueVai.js
+app.js
+dados/
+package.json</pre>
+<p>O código, os dados e o <code>package.json</code>. O <code>node_modules</code> não entra porque ele é
+<strong>derivado</strong>: quem o reconstrói é o <code>npm ci</code>, no servidor, a partir do
+<code>package.json</code> e do <code>package-lock.json</code>. O <code>.git</code> não entra porque o
+servidor não precisa de histórico. E <code>tmp</code> não entra porque é lixo de execução, não projeto.</p>
+<p>O <code>package-lock.json</code>, esse, é o arquivo mais importante do pacote: ele fixa a versão exata de
+cada dependência e faz o servidor instalar o mesmo que o notebook. Sem ele, o <code>npm ci</code> se recusa
+a rodar — e essa recusa é um favor.</p>
+
+<h2>5. O deploy de verdade: copiar, instalar e reiniciar</h2>
+<p>Com o projeto pronto e um serviço configurado (o assunto de <a href="systemd.html">systemd</a>), o
+deploy vira três passos. A transcrição abaixo é de um servidor de verdade — a caixa desta aula não roda
+<code>rsync</code>, <code>ssh</code> nem <code>curl</code>:</p>
+<pre class="term">$ rsync -az --delete --exclude node_modules loja/ ana@192.0.2.10:/home/ana/loja/
+$ ssh ana@192.0.2.10 'cd /home/ana/loja &amp;&amp; npm ci --omit=dev'
+$ ssh ana@192.0.2.10 'sudo systemctl restart loja'
+$ curl -s http://192.0.2.10:3000/saude
+{"ok":true,"versao":"1.0.0"}</pre>
+<p>O <code>rsync</code> copia só o que mudou e apaga o que sobrou (<code>--delete</code>), mas não toca no
+<code>node_modules</code> do servidor — quem cuida dele é o <code>npm ci</code>. O
+<code>--omit=dev</code> deixa de fora as dependências de teste, que em produção só ocupam espaço. E o
+<code>restart</code> é o que faz o processo antigo morrer e o novo subir com o código novo.</p>
+<p>O <code>curl</code> no fim não é enfeite: é o teste do deploy. Se ele devolver <code>200</code> com a
+versão nova, o deploy terminou. Se devolver erro de conexão, o processo não subiu — e aí o lugar de olhar é
+o log, não o navegador.</p>
+
+<h2>6. Rollback: a versão anterior tem de estar em algum lugar</h2>
+<p>Todo deploy tem duas metades: subir a nova e conseguir voltar para a velha. O jeito mais simples é
+guardar a versão anterior numa pasta com nome:</p>
+<pre class="term">$ cd /home/ana
+$ cp -a loja loja-1.0.0
+$ ls
+loja  loja-1.0.0  loja-1.0.1
+$ ln -sfn loja-1.0.1 loja
+$ sudo systemctl restart loja
+$ curl -s http://192.0.2.10:3000/saude
+{"ok":true,"versao":"1.0.1"}</pre>
+<p>A pasta <code>loja</code> passa a ser um atalho para a versão que está no ar. Voltar é trocar o atalho e
+reiniciar — dois segundos, sem depender de o deploy anterior ter sido bonito. É o mesmo raciocínio do
+`release` de qualquer plataforma: uma versão por pasta, um ponteiro para a atual.</p>
+<p>Se você usa git no servidor, o rollback é <code>git checkout v1.0.0</code> seguido do
+<code>restart</code>. Funciona, mas exige que a tag exista e que ninguém tenha feito commit em cima do
+código em produção. A pasta com versão não tem essa discussão.</p>
+
+<h2>7. Em que endereço escutar: a parte que o notebook esconde</h2>
+<p>Falta uma decisão, e ela é a que mais confunde: <strong>em qual endereço</strong> o servidor aceita
+conexão. O programa abaixo sobe sem dizer endereço nenhum e depois pergunta ao sistema onde ele ficou:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; res.end('ok'));
+servidor.listen(3000, () =&gt; {
+  console.log('address:', JSON.stringify(servidor.address()));
+  servidor.close();
+});
+
+$ node ondeEscuto.js
+address: {"address":"127.0.0.1","family":"IPv4","port":3000}</pre>
+<p>Aqui vale um aviso honesto: na caixa, <strong>tudo</strong> é local, então o endereço sai sempre
+<code>127.0.0.1</code>, mesmo sem host nenhum no <code>listen</code>. Num servidor de verdade a diferença
+aparece — e é grande. Sem host, o Node escuta em todas as interfaces (<code>0.0.0.0</code> e
+<code>::</code>) e aceita conexão de fora. Com <code>'127.0.0.1'</code>, só aceita de dentro da própria
+máquina. A transcrição de um servidor real mostra as duas:</p>
+<pre class="term">ana@192.0.2.10:~$ ss -ltnp | grep node
+LISTEN 0  511  0.0.0.0:3000  0.0.0.0:*  users:(("node",pid=1187,fd=20))
+LISTEN 0  511  127.0.0.1:3000 0.0.0.0:*  users:(("node",pid=1192,fd=21))</pre>
+<p>A caixa desta aula não roda <code>ss</code>: o comando acima é a saída de um servidor Linux de verdade.
+Repare que as duas linhas têm a mesma porta e significados opostos. A primeira aceita conexão de qualquer
+lugar; a segunda, só de dentro. Quando existe um <a href="reverse-proxy.html">proxy</a> na frente, o
+<code>127.0.0.1</code> é o certo: quem precisa chegar no Node é o nginx, não o mundo. Sem proxy, o
+<code>0.0.0.0</code> é o que faz o navegador de outra máquina enxergar a loja.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>listen(3000)</code></dt>
+  <dd>Porta só, host implícito: todas as interfaces. É o que “funciona na minha máquina e não no
+  servidor” costuma esconder — ou aceita demais, ou o firewall não deixa passar.</dd>
+  <dt data-n="2"><code>servidor.address()</code></dt>
+  <dd>Devolve <code>address</code>, <code>family</code> e <code>port</code> depois que o servidor subiu.
+  Colocar isso no log do boot responde “em que endereço eu estou?” sem adivinhação.</dd>
+  <dt data-n="3"><code>0.0.0.0</code></dt>
+  <dd>Não é um endereço de máquina: é “todas as interfaces desta máquina”. Por isso ele nunca é digitado no
+  navegador — quem digita é o IP real ou o domínio.</dd>
+</dl>
+<p>Com o endereço resolvido, a configuração toda cabe em três perguntas: em que porta (do ambiente), em que
+endereço (depende de ter proxy ou não) e com qual ambiente (<code>NODE_ENV</code>). As três são respondidas
+fora do código — e é por isso que o mesmo arquivo roda no notebook e no servidor.</p>
+
+<h2>Formas diferentes de fazer o mesmo deploy</h2>
+<p>As três formas abaixo entregam o mesmo resultado: código no servidor, dependências instaladas e processo
+reiniciado. A diferença é quem faz cada parte e o quanto você consegue ver do que aconteceu.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três caminhos até o servidor</caption>
+<thead>
+<tr><th>Forma</th><th>O que você roda</th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td>rsync + systemd</td><td><code>rsync</code>, <code>npm ci</code>, <code>systemctl restart</code></td><td>um servidor só, projeto pequeno: é o mais direto de entender</td></tr>
+<tr><td>git + systemd</td><td><code>git pull</code>, <code>npm ci</code>, <code>systemctl restart</code></td><td>quando o histórico e as tags importam, e o rollback é por tag</td></tr>
+<tr><td>plataforma (PaaS)</td><td><code>git push</code></td><td>quando você quer build, TLS e log prontos e aceita menos controle</td></tr>
+<tr><td>container</td><td><code>docker build</code>, <code>docker run</code></td><td>quando o ambiente precisa ser idêntico em toda máquina</td></tr>
+</tbody>
+</table>
+</div>
+<p>A plataforma é a que mais esconde: ela faz o build, define <code>PORT</code>, termina o TLS e reinicia o
+processo — e é justamente por isso que ela cobra caro quando algo dá errado, porque o erro acontece dentro
+de uma caixa que você não vê. O rsync é o que mais mostra: cada passo é um comando, e cada erro tem uma
+mensagem que você mesmo pode reproduzir.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>npm start</code> que não existe no servidor</strong>
+<p>O notebook tinha um script; o <code>package.json</code> que subiu, não — ele é só
+<code>{ "name": "loja-da-ana", "version": "1.0.0" }</code>, sem a chave <code>scripts</code>. O systemd
+chama <code>npm start</code> e o serviço entra em loop de reinício:</p>
+<pre class="term">$ npm start
+npm error Missing script: "start"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run</pre>
+<p><code>Missing script: "start"</code> quer dizer que o npm não achou a chave <code>scripts.start</code>.
+O conserto é declarar o script no <code>package.json</code> — e é por isso que o serviço do systemd deve
+chamar <code>node /home/ana/loja/app.js</code> direto, sem depender do npm.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a dependência que ficou no notebook</strong>
+<p>O código usa um pacote, o servidor não instalou. O processo morre na primeira linha, antes de abrir a
+porta:</p>
+<pre class="term">const pc = require('picocolors');
+console.log(pc.green('Loja da Ana'));
+
+$ node app.js
+Error: Cannot find module 'picocolors'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem tem três informações: o módulo que faltou, a pilha de quem pediu (<code>Require stack</code>)
+e a linha exata do <code>require</code>. O conserto é <code>npm ci</code> no servidor — e, se o módulo for
+de produção, garantir que ele esteja em <code>dependencies</code> e não em <code>devDependencies</code>,
+que o <code>--omit=dev</code> deixa de fora.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o caminho do <code>ExecStart</code> que não existe</strong>
+<p>O arquivo no servidor chama <code>servidor.js</code>; o projeto tem <code>app.js</code>. O Node acusa
+na hora:</p>
+<pre class="term">$ node /home/ana/loja/servidor.js
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/servidor.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}</pre>
+<p><code>MODULE_NOT_FOUND</code> com caminho absoluto é quase sempre caminho errado, não arquivo faltando.
+O <code>requireStack: []</code> vazio diz que ninguém pediu esse módulo de dentro do código — ele foi o
+ponto de partida. Confira o <code>ExecStart</code> e o <code>WorkingDirectory</code> do serviço.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a porta ocupada</strong>
+<p>O processo antigo não morreu, e o novo tenta a mesma porta. A saída abaixo é de um servidor de verdade
+(a caixa não simula porta ocupada):</p>
+<pre class="term">$ node app.js
+node:events:496
+      throw er; // Unhandled 'error' event
+      ^
+
+Error: listen EADDRINUSE: address already in use 0.0.0.0:3000
+    at Server.setupListenHandle [as _listen2] (node:net:1872:16)
+    at process.processTicksAndRejections (node:internal/process/task_queues:95:5) {
+  code: 'EADDRINUSE',
+  errno: -98,
+  syscall: 'listen',
+  address: '0.0.0.0',
+  port: 3000
+}</pre>
+<p><code>EADDRINUSE</code> é “endereço em uso”: já existe alguém escutando nessa porta. O conserto não é
+trocar de porta no código — é descobrir quem está lá. No servidor com systemd, o
+<code>systemctl restart</code> mata o antigo antes de subir o novo; se você subiu na mão, o
+<code>ss -ltnp | grep 3000</code> mostra o processo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As três variáveis que mudam no servidor</caption>
+<thead>
+<tr><th>Variável</th><th>No notebook</th><th>No servidor</th></tr>
+</thead>
+<tbody>
+<tr><td><code>PORT</code></td><td><code>3000</code> (padrão do código)</td><td><code>3000</code> definido pelo systemd ou pela plataforma</td></tr>
+<tr><td><code>NODE_ENV</code></td><td><code>development</code></td><td><code>production</code></td></tr>
+<tr><td>endereço de escuta</td><td><code>localhost</code></td><td><code>0.0.0.0</code> atrás do proxy</td></tr>
+<tr><td>banco de dados</td><td>arquivo local em <code>dados/</code></td><td>o mesmo arquivo, mas com backup agendado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que entra no pacote</caption>
+<thead>
+<tr><th>Arquivo</th><th>Vai?</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td><code>app.js</code> e o resto do código</td><td>sim</td><td>é o projeto</td></tr>
+<tr><td><code>package.json</code></td><td>sim</td><td>define dependências e scripts</td></tr>
+<tr><td><code>package-lock.json</code></td><td>sim</td><td>fixa as versões exatas; o <code>npm ci</code> exige</td></tr>
+<tr><td><code>node_modules/</code></td><td>não</td><td>é derivado; o <code>npm ci</code> reconstrói</td></tr>
+<tr><td><code>.env</code></td><td>não</td><td>segredo não vai para repositório nem para pacote</td></tr>
+<tr><td><code>.git/</code></td><td>não</td><td>histórico não serve em produção</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>“não foi possível conectar” no navegador</td><td>o processo não está rodando, ou está em outra porta</td><td><code>systemctl status</code> e o log do serviço</td></tr>
+<tr><td><code>Missing script: "start"</code></td><td>o <code>package.json</code> do servidor não tem o script</td><td>declarar em <code>scripts</code> ou chamar o arquivo direto</td></tr>
+<tr><td><code>Cannot find module 'x'</code></td><td>dependência não instalada no servidor</td><td><code>npm ci</code> com o lockfile</td></tr>
+<tr><td><code>EADDRINUSE</code></td><td>processo antigo ainda escutando</td><td><code>systemctl restart</code> e conferir com <code>ss -ltnp</code></td></tr>
+<tr><td><code>/saude</code> devolve 200 e a loja não abre</td><td>o health check não toca no que quebrou</td><td>fazer o <code>/saude</code> verificar o essencial</td></tr>
+<tr><td>o deploy “deu certo” e a versão é a antiga</td><td>o processo não reiniciou</td><td>reiniciar e conferir a versão no <code>/saude</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a leitura da porta com o padrão do notebook:
+<code>const porta = Number(process.env.<input data-answer="PORT">) || 3000;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o endereço que o monitor chama:
+<code>if (req.url === '<input data-answer="/saude">') { … }</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que <code>node_modules</code> não vai no pacote do deploy?</p>
+<label><input type="radio" name="q1"> Porque é grande demais para o <code>rsync</code></label>
+<label><input type="radio" name="q1"> Porque é derivado: o <code>npm ci</code> reconstrói a partir do lockfile</label>
+<label><input type="radio" name="q1"> Porque o Node instala sozinho na primeira execução</label>
+<label><input type="radio" name="q1"> Porque produção não usa dependências</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que muda quando <code>NODE_ENV</code> passa a <code>production</code>?</p>
+<label><input type="radio" name="q2"> O Node fica mais rápido automaticamente</label>
+<label><input type="radio" name="q2"> O <code>npm start</code> deixa de existir</label>
+<label><input type="radio" name="q2"> O seu código passa a ver o valor <code>'production'</code> e decide o que desligar</label>
+<label><input type="radio" name="q2"> O <code>PORT</code> vira 8080</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O <code>/saude</code> devolveu 200 com a versão antiga logo depois do deploy. O que aconteceu?</p>
+<label><input type="radio" name="q3"> O processo não foi reiniciado, ou o código novo não chegou</label>
+<label><input type="radio" name="q3"> O health check está errado</label>
+<label><input type="radio" name="q3"> O <code>curl</code> guardou a resposta em cache para sempre</label>
+<label><input type="radio" name="q3"> O sistema operacional precisa reiniciar</label>
+</div>
+
+<h2>Missão final: o <code>npm start</code> que funciona</h2>
+<p>O <code>package.json</code> da caixa subiu sem script nenhum, e o serviço não consegue subir o servidor.
+Sua tarefa: escrever o <code>package.json</code> com o script <code>start</code> apontando para o
+<code>app.js</code> do projeto.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:Loja da Ana;;nao:Missing script">
+<p class="try-task"><strong>Missão:</strong> o arquivo está sem <code>scripts</code>. Reescreva o
+<code>package.json</code> com <code>"start": "node app.js"</code> e rode <code>npm start</code> — a saída
+tem de mostrar <code>Loja da Ana</code> e nenhum <code>Missing script</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{ "name": "loja-da-ana", "version": "1.0.0" }
+FIM
+npm start
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ npm start
+npm error Missing script: "start"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{ "name": "loja-da-ana", "version": "1.0.0", "scripts": { "start": "node app.js" } }
+FIM
+npm start
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Deploy é copiar o código para uma máquina que fica ligada, instalar as dependências e manter o processo vivo sozinho.</li>
+  <li><code>PORT</code> e <code>NODE_ENV</code> vêm do ambiente, com padrão no código para o notebook funcionar.</li>
+  <li><code>127.0.0.1</code> só aceita conexão de dentro da máquina; o servidor atrás do proxy escuta em <code>0.0.0.0</code>.</li>
+  <li>O <code>/saude</code> responde <code>200</code> rápido e carrega a versão — é o teste do deploy e o que o monitor chama.</li>
+  <li>No pacote vão o código, os dados e os dois <code>package*.json</code>; <code>node_modules</code>, <code>.git</code> e <code>.env</code> ficam de fora.</li>
+  <li>Todo deploy precisa de rollback: uma pasta por versão (ou uma tag) e um ponteiro para a que está no ar.</li>
+  <li>Depois do <code>restart</code>, sempre um <code>curl /saude</code>: “subiu” e “responde a versão certa” são coisas diferentes.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

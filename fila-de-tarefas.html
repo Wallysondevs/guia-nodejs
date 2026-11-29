@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fila de tarefas | Guia Node.js</title>
+<meta name="description" content="Fila de tarefas no Node.js com saída real: uma vaga por vez, a fila que devolve promessa, duas vagas, erro que trava a fila e a gravação de pedidos sem perder nenhum.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Uma fila de <span class="hl">tarefas</span></h1>
+<p class="intro">A Ana ganhou uma impressora de etiquetas e ligou o programa do caixa nela. No primeiro dia
+de promoção, três pedidos entraram quase juntos — e o arquivo <code>dados/pedidos.json</code> terminou com um
+pedido só. O problema não era a impressora nem o arquivo: era que as três tarefas liam e gravavam o mesmo
+arquivo ao mesmo tempo, cada uma apagando o trabalho da anterior. A solução tem nome de coisa antiga,
+<strong>fila</strong>: um pedido de cada vez, na ordem em que chegou. Nesta aula você vai escrever essa fila em
+vinte linhas, ver a saída de cada versão e saber onde ela quebra.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que duas tarefas no mesmo arquivo perdem dados, mesmo sem erro nenhum.</li>
+  <li>A fila de uma vaga: um array, um contador e um laço <code>while</code>.</li>
+  <li>Como fazer a fila devolver o resultado de cada tarefa com uma promessa.</li>
+  <li>Duas vagas ao mesmo tempo, com o mesmo desenho.</li>
+  <li>O que uma tarefa que falha faz com a fila inteira — e como impedir.</li>
+  <li>Por que a fila só funciona se <em>todo mundo</em> entrar nela.</li>
+  <li>Por que uma tarefa que espera para sempre prende a fila inteira.</li>
+</ul>
+</div>
+
+<h2>A ideia: a máquina de etiquetas</h2>
+<p>A máquina de etiquetas da Ana imprime uma etiqueta por vez. Se três pessoas digitarem o pedido ao mesmo
+tempo, não sai uma etiqueta de cada: sai uma misturada, ou sai a última e as outras somem. Não é falta de
+velocidade — é falta de <strong>ordem</strong>. A máquina aceita um trabalho por vez, e quem quiser imprimir
+entra na fila.</p>
+<p>A fila é uma lista de trabalhos e uma pessoa que chama o próximo quando a máquina fica livre. Duas regras
+mantêm tudo funcionando: só <em>uma</em> pessoa tira trabalho da lista, e ela só tira o próximo depois de
+terminar o anterior. Com essas duas regras, a ordem de chegada é a ordem de execução — e ninguém mais precisa
+saber quem está na frente.</p>
+<p>Em Node, a "máquina" é qualquer coisa que não goste de ser usada em paralelo: o mesmo arquivo, a mesma
+conexão de banco, a mesma impressora. E a fila é só JavaScript: um array, uma variável que diz se alguém já
+está trabalhando e uma função que puxa o próximo item. Não precisa de biblioteca; bibliotecas como a
+<code>p-queue</code> existem para os casos com prioridade, atraso e eventos, mas o desenho é este.</p>
+
+<h2>1. O problema: três pedidos, um arquivo</h2>
+<p>O programa de registro lê a lista de pedidos, acrescenta um item e grava de volta. Duas chamadas ao mesmo
+tempo fazem as duas lerem a mesma lista vazia — e a segunda gravação apaga a primeira.</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function registrar(pedido) {
+  const texto = await fs.readFile('dados/pedidos.json', 'utf8');
+  const lista = JSON.parse(texto);
+  lista.push(pedido);
+  await fs.writeFile('dados/pedidos.json', JSON.stringify(lista));
+  console.log('gravou ' + pedido);
+}
+
+async function main() {
+  await fs.writeFile('dados/pedidos.json', '[]');
+  await Promise.all([registrar('caneca'), registrar('camiseta')]);
+  console.log('no arquivo: ' + await fs.readFile('dados/pedidos.json', 'utf8'));
+}
+main();
+
+$ node app.js
+gravou caneca
+gravou camiseta
+no arquivo: ["camiseta"]</pre>
+<p>A caneca desapareceu, e nenhuma linha de erro apareceu. As duas tarefas leram <code>[]</code> antes de
+qualquer gravação; a caneca gravou <code>["caneca"]</code> e a camiseta, que já tinha lido <code>[]</code>,
+gravou <code>["camiseta"]</code> por cima. Isso tem nome em banco de dados — <em>atualização perdida</em> — e
+acontece igual em arquivo, em memória e em API. Como o Node roda JavaScript em um fio só, esse tipo de
+intercalação só aparece no meio de um <code>await</code>; e o <code>await</code> é justamente o que não falta
+aqui.</p>
+<p>A pergunta certa não é "como impedir as duas de rodarem juntas?" — é "como fazer a segunda esperar a
+primeira?". A resposta é a fila.</p>
+
+<h2>2. A fila de uma vaga</h2>
+<p>Duas peças: um array com os trabalhos e um <code>rodando</code> que diz se já existe alguém puxando a fila.
+Quem chega empurra o trabalho e sai; se ninguém estiver trabalhando, essa mesma chamada começa o laço.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const fila = [];
+let rodando = false;
+
+async function enfileirar(nome, ms) {
+  fila.push({ nome, ms });
+  if (rodando) return;
+  rodando = true;
+  while (fila.length) {
+    const tarefa = fila.shift();
+    console.log('começou ' + tarefa.nome);
+    await espera(tarefa.ms);
+    console.log('terminou ' + tarefa.nome);
+  }
+  rodando = false;
+}
+
+async function main() {
+  await Promise.all([
+    enfileirar('etiqueta 1', 100),
+    enfileirar('etiqueta 2', 50),
+    enfileirar('etiqueta 3', 10)
+  ]);
+  console.log('fila vazia');
+}
+main();
+
+$ node app.js
+começou etiqueta 1
+terminou etiqueta 1
+começou etiqueta 2
+terminou etiqueta 2
+começou etiqueta 3
+terminou etiqueta 3
+fila vazia</pre>
+<p>Compare com o programa anterior: lá, as três começavam juntas e terminavam fora de ordem; aqui, cada
+<code>começou</code> vem depois do <code>terminou</code> anterior. A etiqueta 2 (50 ms) não passou na frente da
+1 (100 ms) — ela nem começou.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fila.push({ nome, ms })</code></dt>
+  <dd>Entrar na fila é só isso: acrescentar ao fim do array. O objeto guarda tudo o que a tarefa precisa,
+  porque ela vai rodar muito depois de a chamada ter terminado.</dd>
+  <dt data-n="2"><code>if (rodando) return</code></dt>
+  <dd>A regra de ouro. Se já existe um laço puxando a fila, o recém-chegado não começa outro — ele só
+  deposita o trabalho e volta. Sem esta linha, cada chamada criaria o seu próprio laço e a fila viraria
+  bagunça.</dd>
+  <dt data-n="3"><code>while (fila.length)</code></dt>
+  <dd>O laço do único trabalhador. Ele olha a fila a cada volta, pega o primeiro com <code>shift()</code> e
+  espera a tarefa. Itens que chegam durante a espera entram no fim e são pegos nas voltas seguintes.</dd>
+  <dt data-n="4"><code>rodando = false</code></dt>
+  <dd>A fila esvaziou: libera a vaga. Se um item chegar depois deste ponto, ele encontra
+  <code>rodando === false</code> e começa um laço novo. É esta linha que fecha o ciclo.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:ordem: começou 1, terminou 1, começou 2, terminou 2, começou 3, terminou 3">
+<p class="try-task"><strong>Missão:</strong> as três tarefas rodam juntas e o log sai embaralhado. Ponha uma
+fila de uma vaga na frente delas, de modo que a ordem vire <code>começou 1, terminou 1, começou 2, terminou 2,
+começou 3, terminou 3</code>. O <code>await Promise.all</code> do fim continua igual: a fila só precisa
+respeitar a ordem de entrada.</p>
+<pre class="net">
+const log = [];
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function tarefa(nome, ms) {
+  log.push('começou ' + nome);
+  await espera(ms);
+  log.push('terminou ' + nome);
+}
+
+async function main() {
+  await Promise.all([tarefa('1', 100), tarefa('2', 50), tarefa('3', 10)]);
+  console.log('ordem: ' + log.join(', '));
+}
+main();
+</pre>
+<pre class="out">
+ordem: começou 1, começou 2, começou 3, terminou 3, terminou 2, terminou 1
+</pre>
+<pre class="solucao">
+const log = [];
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const fila = [];
+let rodando = false;
+
+async function processar() {
+  while (fila.length) {
+    const tarefa = fila.shift();
+    await tarefa();
+  }
+  rodando = false;
+}
+
+function tarefa(nome, ms) {
+  return new Promise((ok) =&gt; {
+    fila.push(async () =&gt; {
+      log.push('começou ' + nome);
+      await espera(ms);
+      log.push('terminou ' + nome);
+      ok();
+    });
+    if (!rodando) {
+      rodando = true;
+      processar();
+    }
+  });
+}
+
+async function main() {
+  await Promise.all([tarefa('1', 100), tarefa('2', 50), tarefa('3', 10)]);
+  console.log('ordem: ' + log.join(', '));
+}
+main();
+</pre>
+</div>
+
+<h2>3. A fila que devolve o resultado</h2>
+<p>A fila da seção 2 executa, mas não conta o que aconteceu. Quem chamou não recebe nem o resultado nem o
+erro da tarefa. Para isso, cada item da fila guarda também as funções <code>ok</code> e <code>falha</code> da
+promessa que foi devolvida a quem enfileirou:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const fila = [];
+let rodando = false;
+
+function enfileirar(tarefa) {
+  return new Promise((ok, falha) =&gt; {
+    fila.push({ tarefa, ok, falha });
+    if (!rodando) {
+      rodando = true;
+      processar();
+    }
+  });
+}
+
+async function processar() {
+  while (fila.length) {
+    const { tarefa, ok, falha } = fila.shift();
+    try {
+      ok(await tarefa());
+    } catch (e) {
+      falha(e);
+    }
+  }
+  rodando = false;
+}
+
+async function main() {
+  const a = enfileirar(async () =&gt; { await espera(50); return 'caneca pronta'; });
+  const b = enfileirar(async () =&gt; { await espera(10); throw new Error('sem estoque'); });
+  const c = enfileirar(async () =&gt; { await espera(20); return 'chaveiro pronto'; });
+
+  console.log(await a);
+  try { await b; } catch (e) { console.log('falhou: ' + e.message); }
+  console.log(await c);
+}
+main();
+
+$ node app.js
+caneca pronta
+falhou: sem estoque
+chaveiro pronto</pre>
+<p>Cada <code>await</code> recebe o que a tarefa devolveu, e o erro da etiqueta do meio chegou em quem pediu,
+sem derrubar o programa. Duas coisas fizeram isso funcionar: o <code>try/catch</code> em volta de
+<code>await tarefa()</code>, que pega a falha <em>dentro</em> do laço, e o <code>falha(e)</code>, que entrega o
+erro para a promessa daquele item — não para o laço.</p>
+<p>Sem o <code>try/catch</code>, o laço morre junto com a tarefa: a fila para de andar e <code>rodando</code>
+fica <code>true</code> para sempre. É o cenário mais comum de "minha fila travou e não tem erro no log".</p>
+
+<h2>4. Duas vagas: o mesmo laço com dois trabalhadores</h2>
+<p>Se a máquina aceita duas etiquetas por vez, não é preciso outro desenho: é o mesmo laço, rodando em duas
+cópias. O contador vira <code>trabalhadores</code>, e cada cópia sai quando a fila esvazia.</p>
+<pre class="term">const agora = () =&gt; Math.round(performance.now()) + 'ms';
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const LIMITE = 2;
+const fila = [];
+let trabalhadores = 0;
+
+async function trabalhador() {
+  while (fila.length) {
+    const { nome, ms, ok } = fila.shift();
+    console.log(agora() + ' começou ' + nome);
+    await espera(ms);
+    ok(nome);
+  }
+}
+
+function enfileirar(nome, ms) {
+  return new Promise((ok) =&gt; {
+    fila.push({ nome, ms, ok });
+    if (trabalhadores &lt; LIMITE) {
+      trabalhadores++;
+      trabalhador().finally(() =&gt; trabalhadores--);
+    }
+  });
+}
+
+async function main() {
+  const t0 = performance.now();
+  const nomes = ['etiqueta 1', 'etiqueta 2', 'etiqueta 3', 'etiqueta 4', 'etiqueta 5'];
+  const prontas = await Promise.all(nomes.map((n) =&gt; enfileirar(n, 100)));
+  console.log(prontas.join(', '));
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+0ms começou etiqueta 1
+0ms começou etiqueta 2
+100ms começou etiqueta 3
+100ms começou etiqueta 4
+200ms começou etiqueta 5
+etiqueta 1, etiqueta 2, etiqueta 3, etiqueta 4, etiqueta 5
+levou 300ms</pre>
+<p>Duas começam em 0 ms, duas em 100 ms e a última em 200 ms: cinco tarefas de 100 ms em três rodadas, 300 ms
+no total. O <code>finally</code> no lugar do <code>then</code> garante que o contador desce mesmo se o
+trabalhador explodir — e é ele que libera a vaga para o próximo item.</p>
+<p>Com uma vaga, os cinco pedidos sairiam um atrás do outro e a conta daria 500 ms; sem limite, os cinco
+começariam juntos. O número de vagas não é detalhe de implementação: é quantas conexões, arquivos ou
+impressoras o seu programa pode usar ao mesmo tempo.</p>
+
+<h2>5. A gravação que não perde pedido</h2>
+<p>Voltando ao começo: a fila na frente do <code>registrar</code> resolve o problema da seção 1, porque
+ninguém lê o arquivo enquanto outra tarefa está no meio da leitura e da gravação.</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+const fila = [];
+let rodando = false;
+
+function enfileirar(tarefa) {
+  return new Promise((ok, falha) =&gt; {
+    fila.push({ tarefa, ok, falha });
+    if (!rodando) {
+      rodando = true;
+      processar();
+    }
+  });
+}
+
+async function processar() {
+  while (fila.length) {
+    const { tarefa, ok, falha } = fila.shift();
+    try { ok(await tarefa()); } catch (e) { falha(e); }
+  }
+  rodando = false;
+}
+
+function registrar(pedido) {
+  return enfileirar(async () =&gt; {
+    const texto = await fs.readFile('dados/pedidos.json', 'utf8');
+    const lista = JSON.parse(texto);
+    lista.push(pedido);
+    await fs.writeFile('dados/pedidos.json', JSON.stringify(lista));
+    return pedido;
+  });
+}
+
+async function main() {
+  await fs.writeFile('dados/pedidos.json', '[]');
+  const r = await Promise.all([registrar('caneca'), registrar('camiseta'), registrar('chaveiro')]);
+  console.log('gravou: ' + r.join(', '));
+  console.log('no arquivo: ' + await fs.readFile('dados/pedidos.json', 'utf8'));
+}
+main();
+
+$ node app.js
+gravou: caneca, camiseta, chaveiro
+no arquivo: ["caneca","camiseta","chaveiro"]</pre>
+<p>Três pedidos, três no arquivo, na ordem de chegada. A função <code>registrar</code> ficou curta porque a
+fila não sabe nada de arquivo: ela recebe funções e devolve valores. Essa separação é o que torna a mesma
+fila reutilizável para a impressora, para o envio de e-mail e para o pagamento.</p>
+<p>Um aviso que vale mais que o exemplo: <strong>a fila só funciona para quem entra nela</strong>. Se um
+caminho do programa gravar o arquivo direto, sem passar pelo <code>enfileirar</code>, ele vai intercalar com a
+tarefa que está no meio do caminho — e o problema da seção 1 volta. Fila é contrato, não sugestão.</p>
+
+<h2>Formas diferentes de organizar a fila</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual fila usar</caption>
+<thead>
+<tr><th>Forma</th><th>Como funciona</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>fila de uma vaga</td><td>array + <code>rodando</code> + <code>while</code></td><td>tudo o que toca o mesmo arquivo ou conexão</td></tr>
+<tr><td>fila com N vagas</td><td>o mesmo laço em N cópias, com contador</td><td>o recurso aceita N usos ao mesmo tempo</td></tr>
+<tr><td>promessa em cada item</td><td><code>ok</code>/<code>falha</code> guardados no item</td><td>quem enfileirou precisa do resultado</td></tr>
+<tr><td><code>Promise.all</code> sem fila</td><td>tudo junto, sem ordem</td><td>tarefas independentes, sem recurso compartilhado</td></tr>
+<tr><td>biblioteca (<code>p-queue</code>)</td><td>fila com prioridade, atraso e eventos</td><td>quando precisa de mais que ordem e limite</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>await</code> dentro do laço é o que segura a fila: ele pausa o trabalhador até a tarefa terminar.
+Se você usar <code>fila.forEach(async ...)</code> no lugar do <code>while</code>, todos os itens começam juntos
+e a fila deixa de existir — o mesmo erro do <code>forEach</code> com <code>await</code> da aula de
+<a href="concorrencia.html">Concorrência</a>.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a tarefa que falha trava a fila</strong>
+<p>Sem <code>try/catch</code> em volta da tarefa, a rejeição sobe pelo laço e mata o único trabalhador. Os
+itens seguintes ficam no array para sempre.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const fila = [];
+let rodando = false;
+
+async function processar() {
+  while (fila.length) {
+    const tarefa = fila.shift();
+    await tarefa();
+  }
+  rodando = false;
+}
+
+function enfileirar(tarefa) {
+  fila.push(tarefa);
+  if (!rodando) {
+    rodando = true;
+    processar();
+  }
+}
+
+enfileirar(async () =&gt; { console.log('etiqueta 1 pronta'); });
+enfileirar(async () =&gt; { await espera(10); throw new Error('sem papel'); });
+enfileirar(async () =&gt; { console.log('etiqueta 3 pronta'); });
+console.log('três pedidos na fila');
+
+$ node app.js
+etiqueta 1 pronta
+três pedidos na fila
+UnhandledPromiseRejection: Error: sem papel</pre>
+<p>A etiqueta 3 nunca saiu: o <code>while</code> morreu na segunda volta, e <code>rodando</code> continua
+<code>true</code> — qualquer pedido novo vai empurrar para a fila e voltar sem ser processado. Como
+consertar: <code>try/catch</code> dentro do laço, com <code>falha(e)</code> para quem enfileirou, e a fila
+segue. Fila que processa dados de fora precisa de um contador de falhas, não de um <code>throw</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o caminho que foge da fila</strong>
+<p>A fila está rodando a caneca quando outro trecho do programa grava o chaveiro direto, sem entrar na fila.
+O intervalo entre um item e outro é exatamente onde ele se enfia.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const fila = [];
+let rodando = false;
+
+async function enfileirar(nome, ms) {
+  fila.push({ nome, ms });
+  if (rodando) return;
+  rodando = true;
+  while (fila.length) {
+    const tarefa = fila.shift();
+    console.log('começou ' + tarefa.nome);
+    await espera(tarefa.ms);
+    console.log('terminou ' + tarefa.nome);
+  }
+  rodando = false;
+}
+
+async function main() {
+  const a = enfileirar('caneca', 100);
+  const b = enfileirar('camiseta', 100);
+  await espera(10);
+  console.log('gravou chaveiro por fora da fila');
+  await Promise.all([a, b]);
+  console.log('fim');
+}
+main();
+
+$ node app.js
+começou caneca
+gravou chaveiro por fora da fila
+terminou caneca
+começou camiseta
+terminou camiseta
+fim</pre>
+<p>O <code>chaveiro</code> entrou no meio do trabalho da caneca, aos 10 ms, quando a fila estava esperando o
+timer de 100 ms. Num arquivo, é a atualização perdida de volta; numa impressora, é a etiqueta trocada. Como
+consertar: um único ponto de entrada para o recurso — se o arquivo só é tocado dentro de
+<code>enfileirar</code>, ninguém fura a fila. Quando o programa cresce, isso vira um módulo
+(<code>fila.js</code>) que exporta só o <code>enfileirar</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a fila que nunca esvazia</strong>
+<p>Uma tarefa que espera um evento que não vai acontecer — um <code>await</code> de promessa que ninguém
+resolve — prende o trabalhador e, com ele, a fila inteira.</p>
+<pre class="term">const fila = [];
+let rodando = false;
+
+async function processar() {
+  while (fila.length) {
+    const tarefa = fila.shift();
+    await tarefa();
+  }
+  rodando = false;
+}
+
+function enfileirar(tarefa) {
+  fila.push(tarefa);
+  if (!rodando) {
+    rodando = true;
+    processar();
+  }
+}
+
+enfileirar(async () =&gt; { console.log('etiqueta 1 pronta'); });
+enfileirar(() =&gt; new Promise(() =&gt; {}));
+enfileirar(async () =&gt; { console.log('etiqueta 3 pronta'); });
+
+$ node app.js
+etiqueta 1 pronta
+« e nada mais: a fila está travada na segunda</pre>
+<p><code>new Promise(() =&gt; {})</code> é uma promessa que nunca resolve nem rejeita: o <code>await</code> do
+laço espera para sempre e o <code>while</code> nunca dá a volta. O sintoma é o pior possível — o programa
+termina (nada mais segura o loop aberto) sem erro nenhum, e a etiqueta 3 nunca sai. Como consertar: toda
+tarefa que pode travar precisa de prazo, com <a href="timeout-e-abort.html">timeout e abort</a>; e um log de
+"item X começou" no laço mostra na hora onde a fila parou.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças da fila</caption>
+<thead>
+<tr><th>Peça</th><th>Para que serve</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fila.push(item)</code></td><td>entrar na fila</td><td>a tarefa não roda</td></tr>
+<tr><td><code>fila.shift()</code></td><td>pegar o mais antigo</td><td><code>pop()</code> inverte a ordem (LIFO)</td></tr>
+<tr><td><code>if (rodando) return</code></td><td>um trabalhador só</td><td>vários laços brigam pelos itens</td></tr>
+<tr><td><code>while (fila.length)</code></td><td>processar até esvaziar</td><td>só o primeiro item roda</td></tr>
+<tr><td><code>try/catch</code> no laço</td><td>a falha de um não para os outros</td><td>a fila trava em <code>rodando = true</code></td></tr>
+<tr><td><code>ok</code>/<code>falha</code> no item</td><td>devolver resultado a quem enfileirou</td><td>quem chamou nunca fica sabendo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>itens somem do arquivo</td><td>duas tarefas leram antes de qualquer gravação</td><td>fila de uma vaga na frente do recurso</td></tr>
+<tr><td>a fila para e nada acontece</td><td>rejeição sem <code>try/catch</code> no laço</td><td><code>try/catch</code> + <code>falha(e)</code></td></tr>
+<tr><td>a ordem saiu trocada</td><td><code>forEach</code> ou <code>map</code> no lugar do <code>while</code></td><td>um trabalhador com <code>await</code></td></tr>
+<tr><td>o resultado de uma tarefa não chega</td><td>o item não guarda <code>ok</code>/<code>falha</code></td><td>devolver promessa em <code>enfileirar</code></td></tr>
+<tr><td>gravou certo por um tempo e depois errou</td><td>um caminho grava fora da fila</td><td>um único ponto de entrada</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual método do array pega o primeiro item da fila, respeitando a ordem de chegada?
+<code>const item = fila.<input data-answer="shift()|shift"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual variável impede que um segundo laço comece a puxar a mesma fila?
+<code>if (<input data-answer="rodando">) return;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Duas tarefas leem o mesmo arquivo, cada uma faz <code>push</code> e grava de volta. O que
+acontece?</p>
+<label><input type="radio" name="q1"> As duas gravações se somam no arquivo</label>
+<label><input type="radio" name="q1"> A segunda gravação apaga a primeira</label>
+<label><input type="radio" name="q1"> O Node lança <code>EEXIST</code></label>
+<label><input type="radio" name="q1"> O arquivo fica vazio</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para que serve o <code>if (rodando) return</code> dentro do <code>enfileirar</code>?</p>
+<label><input type="radio" name="q2"> Para limitar o tamanho da fila</label>
+<label><input type="radio" name="q2"> Para cancelar a tarefa quando a fila está cheia</label>
+<label><input type="radio" name="q2"> Para garantir que só um laço puxa a fila por vez</label>
+<label><input type="radio" name="q2"> Para esperar a tarefa anterior terminar antes de devolver a promessa</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. A fila parou de processar e o log não mostra erro. Qual é a explicação mais provável?</p>
+<label><input type="radio" name="q3"> A fila ficou cheia e recusou os itens</label>
+<label><input type="radio" name="q3"> O <code>shift()</code> não funciona em arrays grandes</label>
+<label><input type="radio" name="q3"> O Node precisa de um segundo processo para esvaziar a fila</label>
+<label><input type="radio" name="q3"> Uma tarefa rejeitou sem <code>try/catch</code> e <code>rodando</code> ficou <code>true</code></label>
+</div>
+
+<h2>Missão final: nenhum pedido perdido</h2>
+<p>O programa abaixo registra os três pedidos ao mesmo tempo e o arquivo termina com um só. Sua tarefa: pôr a
+fila de uma vaga na frente do <code>registrar</code>, de modo que o arquivo termine com os três pedidos, na
+ordem em que entraram.</p>
+<div class="trynode" data-modo="js" data-goal="texto:no arquivo: caneca, camiseta, chaveiro">
+<p class="try-task"><strong>Missão:</strong> escreva <code>enfileirar(tarefa)</code> com o par
+<code>fila</code>/<code>rodando</code>, um laço <code>while</code> com <code>try/catch</code>, e use dentro do
+<code>registrar</code>. O <code>Promise.all</code> do fim continua disparando os três de uma vez — é a fila
+que põe cada um na sua vez.</p>
+<pre class="net">
+const fs = require('node:fs/promises');
+
+async function registrar(pedido) {
+  const texto = await fs.readFile('dados/pedidos.json', 'utf8');
+  const lista = JSON.parse(texto);
+  lista.push(pedido);
+  await fs.writeFile('dados/pedidos.json', JSON.stringify(lista));
+}
+
+async function main() {
+  await fs.writeFile('dados/pedidos.json', '[]');
+  await Promise.all([registrar('caneca'), registrar('camiseta'), registrar('chaveiro')]);
+  const lista = JSON.parse(await fs.readFile('dados/pedidos.json', 'utf8'));
+  console.log('no arquivo: ' + lista.join(', '));
+}
+main();
+</pre>
+<pre class="out">
+no arquivo: chaveiro
+</pre>
+<pre class="solucao">
+const fs = require('node:fs/promises');
+
+const fila = [];
+let rodando = false;
+
+async function processar() {
+  while (fila.length) {
+    const tarefa = fila.shift();
+    await tarefa();
+  }
+  rodando = false;
+}
+
+function enfileirar(tarefa) {
+  return new Promise((ok, falha) =&gt; {
+    fila.push(async () =&gt; {
+      try { ok(await tarefa()); } catch (e) { falha(e); }
+    });
+    if (!rodando) {
+      rodando = true;
+      processar();
+    }
+  });
+}
+
+function registrar(pedido) {
+  return enfileirar(async () =&gt; {
+    const texto = await fs.readFile('dados/pedidos.json', 'utf8');
+    const lista = JSON.parse(texto);
+    lista.push(pedido);
+    await fs.writeFile('dados/pedidos.json', JSON.stringify(lista));
+  });
+}
+
+async function main() {
+  await fs.writeFile('dados/pedidos.json', '[]');
+  await Promise.all([registrar('caneca'), registrar('camiseta'), registrar('chaveiro')]);
+  const lista = JSON.parse(await fs.readFile('dados/pedidos.json', 'utf8'));
+  console.log('no arquivo: ' + lista.join(', '));
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Duas tarefas que leem, alteram e gravam o mesmo arquivo perdem dados sem erro nenhum: é a atualização perdida.</li>
+  <li>A fila de uma vaga é um array, um <code>rodando</code> e um <code>while</code> com <code>await</code> dentro.</li>
+  <li><code>if (rodando) return</code> garante um trabalhador só; sem ele, cada chamada cria o seu próprio laço.</li>
+  <li>Guardando <code>ok</code> e <code>falha</code> no item, a fila devolve o resultado da tarefa a quem a enfileirou.</li>
+  <li><code>try/catch</code> dentro do laço impede que a falha de uma tarefa trave a fila em <code>rodando = true</code>.</li>
+  <li>Para N vagas, o mesmo laço em N cópias, com um contador de trabalhadores ativos.</li>
+  <li>A fila é contrato: qualquer caminho que grave fora dela pode intercalar e desfazer a garantia.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EventEmitter | Guia Node.js</title>
+<meta name="description" content="EventEmitter no Node.js: on, once, emit e removeListener, a ordem dos ouvintes, o listenerCount e o evento error que derruba o processo — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">EventEmitter</span>: avisar quem quer saber</h1>
+<p class="intro">Toda venda na loja da Ana dispara três coisas: imprimir o recibo, baixar o estoque e
+avisar o fornecedor. Ela escreveu isso como uma função que chama as outras três, em fila. Na semana
+seguinte quis mandar um e-mail para ela mesma; na outra, quis parar de avisar o fornecedor de canecas.
+Cada mudança era uma edição no meio da função de venda — e um erro de digitação ali parava o caixa. O Node
+tem um objeto feito para esse problema: o <code>EventEmitter</code>, que anuncia o que aconteceu e deixa
+cada interessado cuidar da sua parte, sem que a venda saiba quem está escutando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que chamar as funções em fila amarrou o programa da Ana.</li>
+  <li><code>on</code> para se inscrever e <code>emit</code> para anunciar, com argumentos.</li>
+  <li>A ordem em que os ouvintes rodam e o que <code>emit</code> devolve.</li>
+  <li><code>once</code>: o ouvinte que se aposenta depois da primeira vez.</li>
+  <li><code>removeListener</code> (e o <code>off</code>) com a armadilha da função anônima.</li>
+  <li>O evento <code>error</code>, o único que derruba o processo quando não tem ouvinte.</li>
+</ul>
+</div>
+
+<h2>A ideia: o mural de avisos da loja</h2>
+<p>Na porta do estoque, a Ana pendurou um quadro: <em>“chegou mercadoria”</em>. Quem precisa saber vai lá e
+anota o recado que quer receber. Quando o caminhão chega, ela não liga para cada pessoa: escreve no quadro
+e segue trabalhando. Cada um leu o que anotou, no seu tempo, sem que o motorista precise conhecer ninguém
+da loja.</p>
+<p>O <code>EventEmitter</code> é esse quadro. <code>on('venda', fn)</code> é anotar o recado no quadro;
+<code>emit('venda', dados)</code> é escrever o aviso; e quem não quer mais saber apaga a anotação com
+<code>removeListener</code>. O objeto que emite não conhece os ouvintes: ele só sabe o nome do evento. É
+essa ignorância que deixa o programa crescer — a venda continua igual, não importa se há três ouvintes ou
+trinta.</p>
+<p>E há um recado especial no mural, chamado <code>error</code>. Ele é o único que não pode ficar sem
+ninguém: se a loja grita "erro" e não há ninguém anotado, o Node trata o grito como um erro de verdade e
+derruba o programa. É o assunto do último passo.</p>
+
+<h2>1. O problema: a fila fixa de funções</h2>
+<p>Este é o programa original da Ana. Repare que <code>registrarVenda</code> conhece as três funções pelo
+nome.</p>
+<pre class="term">function imprimirRecibo(produto) { console.log('recibo:', produto); }
+function baixarEstoque(produto) { console.log('estoque de', produto, 'menos 1'); }
+function avisarFornecedor(produto) { console.log('fornecedor avisado sobre', produto); }
+
+function registrarVenda(produto) {
+  console.log('venda de', produto);
+  imprimirRecibo(produto);
+  baixarEstoque(produto);
+  avisarFornecedor(produto);
+}
+
+registrarVenda('Caneca');
+registrarVenda('Camiseta');
+
+$ node fila.js
+venda de Caneca
+recibo: Caneca
+estoque de Caneca menos 1
+fornecedor avisado sobre Caneca
+venda de Camiseta
+recibo: Camiseta
+estoque de Camiseta menos 1
+fornecedor avisado sobre Camiseta</pre>
+<p>Toda venda produz as quatro linhas, nesta ordem, sempre. Para acrescentar o e-mail, a Ana edita
+<code>registrarVenda</code> e ganha uma linha nova; para tirar o fornecedor das canecas, precisa de um
+<code>if</code> dentro da função. Três meses depois, <code>registrarVenda</code> tinha onze chamadas e um
+<code>try/catch</code> em volta de cada uma — porque se o e-mail falhasse, o estoque não baixava.</p>
+<p>O defeito de projeto é esse acoplamento: quem vende precisa saber <em>tudo</em> o que acontece depois. A
+venda é um fato; o recibo, o estoque e o e-mail são reações. O <code>EventEmitter</code> separa as duas
+coisas.</p>
+
+<h2>2. <code>on</code> e <code>emit</code>: o quadro de avisos</h2>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('venda', (produto) =&gt; console.log('recibo:', produto));
+loja.on('venda', (produto) =&gt; console.log('estoque:', produto, 'menos 1'));
+loja.on('venda', (produto) =&gt; console.log('e-mail para a Ana sobre', produto));
+
+console.log('ouvintes:', loja.listenerCount('venda'));
+loja.emit('venda', 'Caneca');
+console.log('alguém ouviu?', loja.emit('venda', 'Camiseta'));
+console.log('evento sem ouvinte:', loja.emit('devolucao'));
+
+$ node quadro.js
+ouvintes: 3
+recibo: Caneca
+estoque: Caneca menos 1
+e-mail para a Ana sobre Caneca
+recibo: Camiseta
+estoque: Camiseta menos 1
+e-mail para a Ana sobre Camiseta
+alguém ouviu? true
+evento sem ouvinte: false</pre>
+<p>Os três ouvintes rodaram na ordem em que foram registrados, e cada um recebeu o argumento
+<code>'Caneca'</code>. Quem emite não vê a lista: <code>loja.emit('venda', 'Caneca')</code> só diz "houve
+uma venda deste produto". O <code>emit</code> devolve <code>true</code> quando alguém escutou e
+<code>false</code> quando o evento passou em vazio — o caso do <code>'devolucao'</code>, que ninguém
+registrou.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new EventEmitter()</code></dt>
+  <dd>Cria o quadro. Precisa de <code>require('node:events')</code>, que é módulo embutido. Streams,
+  servidores HTTP e conexões já são <code>EventEmitter</code> por baixo: é por isso que
+  <code>stream.on('data', …)</code> funciona igual.</dd>
+  <dt data-n="2"><code>loja.on('venda', fn)</code></dt>
+  <dd>Anota o recado: registra <code>fn</code> para ser chamada sempre que o evento <code>'venda'</code>
+  acontecer. Devolve o próprio emissor, o que permite encadear
+  <code>loja.on('a', f).on('b', g)</code>. O nome do evento é sempre uma string e diferencia maiúsculas:
+  <code>'venda'</code> não é <code>'Venda'</code>.</dd>
+  <dt data-n="3"><code>loja.emit('venda', 'Caneca')</code></dt>
+  <dd>Anuncia e executa <strong>na hora</strong> todos os ouvintes daquele evento, na ordem de registro,
+  passando os argumentos seguintes. É síncrono: a linha do <code>emit</code> só termina depois de todos os
+  ouvintes rodarem.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:estoque: Caneca menos 1">
+<p class="try-task"><strong>Missão:</strong> o programa só imprime o recibo. Registre mais um ouvinte de
+<code>'venda'</code> que imprima <code>estoque: Caneca menos 1</code> quando a venda acontecer.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('venda', (produto) =&gt; console.log('recibo:', produto));
+
+loja.emit('venda', 'Caneca');
+</pre>
+<pre class="out">
+recibo: Caneca
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('venda', (produto) =&gt; console.log('recibo:', produto));
+loja.on('venda', (produto) =&gt; console.log('estoque:', produto, 'menos 1'));
+
+loja.emit('venda', 'Caneca');
+</pre>
+</div>
+
+<h2>3. <code>once</code>: o ouvinte de uma vez só</h2>
+<p>Alguns recados só interessam na primeira vez: a promoção de inauguração, o aviso de "primeira venda do
+dia", a conexão que só precisa ser configurada uma vez. Para isso existe o <code>once</code>.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.once('venda', (p) =&gt; console.log('primeira venda do dia:', p));
+loja.on('venda', (p) =&gt; console.log('recibo:', p));
+
+loja.emit('venda', 'Caneca');
+loja.emit('venda', 'Camiseta');
+console.log('ouvintes de venda:', loja.listenerCount('venda'));
+
+$ node umaVez.js
+primeira venda do dia: Caneca
+recibo: Caneca
+recibo: Camiseta
+ouvintes de venda: 1</pre>
+<p>Na segunda venda, o ouvinte de <code>once</code> já não estava lá — e o <code>listenerCount</code>
+confirma: sobrou 1, o do recibo. O <code>once</code> registra um ouvinte que se remove sozinho antes de
+rodar, então nem uma exceção dentro dele o mantém na lista.</p>
+<p>Repare também que a "primeira venda" apareceu <strong>antes</strong> do recibo, porque foi registrada
+antes. A ordem dos ouvintes é a ordem das inscrições, não a importância de cada um — se a ordem importa,
+registre na ordem certa.</p>
+
+<h2>4. <code>removeListener</code>: sair do quadro</h2>
+<p>Quando a Ana parou de avisar o fornecedor de canecas, ela tirou o ouvinte da lista em vez de encher o
+código de <code>if</code>.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+function avisarFornecedor(p) { console.log('fornecedor avisado:', p); }
+
+loja.on('venda', avisarFornecedor);
+loja.emit('venda', 'Caneca');
+
+loja.removeListener('venda', avisarFornecedor);
+console.log('ouvintes depois da remoção:', loja.listenerCount('venda'));
+loja.emit('venda', 'Camiseta');
+console.log('fim');
+
+$ node saiDaLista.js
+fornecedor avisado: Caneca
+ouvintes depois da remoção: 0
+fim</pre>
+<p>O <code>removeListener</code> precisa da <strong>mesma referência</strong> de função que foi registrada
+— por isso <code>avisarFornecedor</code> foi declarada com nome, fora da chamada. O
+<code>off</code> é o mesmo método com nome curto, e existe desde o Node 10. Depois de remover, o
+<code>emit</code> de <code>'Caneca'</code> já não encontra ninguém: a segunda venda não imprimiu nada do
+fornecedor.</p>
+<p>Remover ouvinte é a operação mais esquecida do Node, e a que mais vaza memória: um emissor que dura
+(a loja, o servidor) guarda a função e tudo o que ela fecha dentro — o <code>estoque</code>, a
+<code>conexão</code>, o array de produtos. Quem registra num objeto de vida longa precisa se remover ao
+terminar.</p>
+
+<h2>5. <code>error</code>: o evento que não pode ficar órfão</h2>
+<p>Existe um nome de evento com tratamento especial. Se você emitir <code>'error'</code> e ninguém estiver
+escutando, o Node entende que o erro não foi tratado e derruba o processo.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+console.log('registrando a venda');
+loja.emit('error', new Error('pagamento recusado'));
+console.log('esta linha não roda');
+
+$ node semTratamento.js
+registrando a venda
+Error: pagamento recusado
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:20)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é o próprio erro que a Ana criou, com a pilha apontando a linha do <code>emit</code>. Não é
+um erro de sintaxe nem do Node: é a regra do <code>error</code> — o único evento que não pode passar em
+vazio. Com um ouvinte, o mesmo <code>emit</code> vira uma chamada comum:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('error', (e) =&gt; console.log('tratado:', e.message));
+loja.emit('error', new Error('pagamento recusado'));
+console.log('o programa continua');
+
+$ node comTratamento.js
+tratado: pagamento recusado
+o programa continua</pre>
+<p>Vale a pena escutar <code>'error'</code> em todo emissor que faz trabalho de verdade — um stream, uma
+conexão, um serviço. Sem ouvinte, a falha é fatal; com ouvinte, ela é uma linha no log. É a mesma regra do
+<a href="try-catch.html">try/catch</a>, com outra roupa.</p>
+
+<h2>Formas diferentes de avisar quem precisa saber</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de disparar a reação</caption>
+<thead>
+<tr><th>Forma</th><th>No código</th><th>Quem conhece quem</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>chamada direta</td><td><code>imprimirRecibo(p)</code></td><td>quem vende conhece a função</td><td>uma reação só, e ela é obrigatória</td></tr>
+<tr><td>callback</td><td><code>registrarVenda(p, imprimirRecibo)</code></td><td>quem chama escolhe uma função</td><td>uma reação por chamada, decidida na hora</td></tr>
+<tr><td><code>on</code></td><td><code>loja.on('venda', fn)</code></td><td>ninguém: todos escutam o nome</td><td>várias reações, e novas podem chegar depois</td></tr>
+<tr><td><code>once</code></td><td><code>loja.once('venda', fn)</code></td><td>ninguém, por uma vez só</td><td>inicialização, primeira ocorrência, "aquecer" o serviço</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre o callback e o <code>on</code> não é de potência: é de acoplamento. No callback, quem
+chama precisa saber que existe uma reação; no <code>on</code>, a reação se anuncia, e a venda segue sem
+conhecer ninguém.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o ouvinte que chegou tarde</strong>
+<p>O <code>emit</code> veio antes do <code>on</code> — e evento não guarda histórico para quem chega
+depois:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.emit('venda', 'Caneca');
+loja.on('venda', (p) =&gt; console.log('recibo:', p));
+console.log('o ouvinte chegou tarde');
+
+$ node tarde.js
+o ouvinte chegou tarde</pre>
+<p>Nenhum recibo. O <code>emit</code> devolveu <code>false</code> naquele momento, e a informação se
+perdeu. Como consertar: registrar os ouvintes <strong>antes</strong> de qualquer coisa que possa emitir —
+é o motivo de todo o código de configuração ficar no topo do arquivo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a função anônima que não sai da lista</strong>
+<p>O <code>removeListener</code> com uma arrow nova em folha não remove nada, porque são duas funções
+diferentes com o mesmo código:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('venda', () =&gt; console.log('avisar fornecedor'));
+console.log('ouvintes antes:', loja.listenerCount('venda'));
+loja.removeListener('venda', () =&gt; console.log('avisar fornecedor'));
+console.log('ouvintes depois:', loja.listenerCount('venda'));
+loja.emit('venda');
+
+$ node anonima.js
+ouvintes antes: 1
+ouvintes depois: 1
+avisar fornecedor</pre>
+<p>A contagem continuou 1 e o aviso saiu mesmo depois da remoção. Como consertar: guardar a função numa
+variável (<code>const aviso = () =&gt; …; loja.on('venda', aviso); loja.removeListener('venda', aviso)</code>)
+ou usar uma declaração com nome. O Node compara a referência, não o texto da função.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>error</code> sem ouvinte</strong>
+<p>O código de erro do cartão foi emitido num emissor que não tinha ninguém escutando, e o processo
+morreu no meio do caixa:</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+console.log('registrando a venda');
+loja.emit('error', new Error('pagamento recusado'));
+console.log('esta linha não roda');
+
+$ node semTratamento.js
+registrando a venda
+Error: pagamento recusado
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:20)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « linha 7: o emit do error</pre>
+<p>A saída para na metade: <code>esta linha não roda</code> não apareceu. Como consertar: um
+<code>on('error')</code> no emissor, mesmo que seja para só escrever no log — ou emitir outro nome de
+evento (<code>'falha'</code>) quando o erro não é fatal.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os métodos do <code>EventEmitter</code></caption>
+<thead>
+<tr><th>Método</th><th>O que faz</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>on(evento, fn)</code></td><td>registra um ouvinte</td><td>devolve o emissor; aceita vários por evento</td></tr>
+<tr><td><code>once(evento, fn)</code></td><td>registra e remove depois da primeira chamada</td><td>roda uma vez por registro</td></tr>
+<tr><td><code>emit(evento, …args)</code></td><td>chama todos os ouvintes agora</td><td>devolve <code>true</code> se alguém escutou</td></tr>
+<tr><td><code>removeListener(evento, fn)</code></td><td>tira um ouvinte</td><td>precisa da mesma referência</td></tr>
+<tr><td><code>off(evento, fn)</code></td><td>o mesmo, com nome curto</td><td>atalho para <code>removeListener</code></td></tr>
+<tr><td><code>listenerCount(evento)</code></td><td>quantos ouvintes há</td><td>útil em teste e em depuração</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o ouvinte nunca roda</td><td>o <code>emit</code> aconteceu antes do <code>on</code></td><td>registrar primeiro, emitir depois</td></tr>
+<tr><td>o ouvinte roda duas vezes</td><td>registrado duas vezes, ou <code>on</code> no lugar de <code>once</code></td><td>um registro por ouvinte</td></tr>
+<tr><td><code>removeListener</code> não remove</td><td>função anônima recriada na chamada</td><td>guardar a referência numa variável</td></tr>
+<tr><td>processo morre com <code>Error: …</code></td><td><code>emit('error')</code> sem ouvinte</td><td>registrar <code>on('error')</code></td></tr>
+<tr><td><code>emit</code> devolve <code>false</code></td><td>nome do evento com erro de digitação</td><td>conferir maiúsculas e acentos</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete o registro do ouvinte e o anúncio:
+<code>loja.<input data-answer="on">('venda', fn)</code> e <code>loja.<input data-answer="emit">('venda', 'Caneca')</code>.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método registra um ouvinte que roda uma única vez?
+<code>loja.<input data-answer="once"></code></div>
+</div>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Em que ordem os ouvintes de um mesmo evento rodam?</p>
+<label><input type="radio" name="q1"> Em ordem alfabética pelo nome da função</label>
+<label><input type="radio" name="q1"> Na ordem em que foram registrados</label>
+<label><input type="radio" name="q1"> Em ordem aleatória, decidida pelo Node</label>
+<label><input type="radio" name="q1"> Só roda o primeiro; os outros ficam na fila</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">4. O que acontece ao emitir <code>'error'</code> num emissor sem ouvinte de
+<code>'error'</code>?</p>
+<label><input type="radio" name="q2"> O evento é ignorado em silêncio</label>
+<label><input type="radio" name="q2"> O erro é gravado num arquivo de log automaticamente</label>
+<label><input type="radio" name="q2"> O <code>emit</code> devolve <code>false</code> e segue</label>
+<label><input type="radio" name="q2"> O erro é lançado e derruba o processo</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Por que <code>loja.removeListener('venda', () =&gt; …)</code> não remove o ouvinte?</p>
+<label><input type="radio" name="q3"> Porque a arrow é uma referência nova, diferente da registrada</label>
+<label><input type="radio" name="q3"> Porque só <code>off</code> remove ouvintes</label>
+<label><input type="radio" name="q3"> Porque o evento já aconteceu</label>
+<label><input type="radio" name="q3"> Porque faltou passar o produto</label>
+</div>
+
+<h2>Missão final: a promoção só na primeira venda</h2>
+<p>A Ana quer anunciar a promoção de inauguração apenas na primeira venda do dia. O programa abaixo usa
+<code>on</code> e acaba anunciando em todas.</p>
+<div class="trynode" data-modo="js" data-goal="texto:primeira venda: Caneca;;nao:primeira venda: Camiseta">
+<p class="try-task"><strong>Missão:</strong> faça o anúncio sair só para a Caneca, e não para a Camiseta,
+sem mexer nos dois <code>emit</code>.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.on('venda', (p) =&gt; console.log('primeira venda:', p));
+
+loja.emit('venda', 'Caneca');
+loja.emit('venda', 'Camiseta');
+</pre>
+<pre class="out">
+primeira venda: Caneca
+primeira venda: Camiseta
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+const loja = new EventEmitter();
+loja.once('venda', (p) =&gt; console.log('primeira venda:', p));
+
+loja.emit('venda', 'Caneca');
+loja.emit('venda', 'Camiseta');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>EventEmitter</code> desacopla quem anuncia de quem reage: a venda não conhece os ouvintes.</li>
+  <li><code>on(evento, fn)</code> registra e devolve o emissor; <code>emit(evento, …args)</code> chama todos os ouvintes na hora, na ordem de registro.</li>
+  <li><code>emit</code> devolve <code>true</code> se alguém escutou e <code>false</code> se o evento passou em vazio — e evento não guarda histórico.</li>
+  <li><code>once</code> registra um ouvinte que se remove sozinho antes de rodar, uma vez por registro.</li>
+  <li><code>removeListener</code> e <code>off</code> exigem a mesma referência de função: guarde a função numa variável se for remover depois.</li>
+  <li><code>emit('error')</code> sem ouvinte lança o erro e derruba o processo; registre <code>on('error')</code> em todo emissor que faz trabalho de verdade.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

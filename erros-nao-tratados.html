@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros não tratados | Guia Node.js</title>
+<meta name="description" content="Erros não tratados no Node.js: por que um throw em callback derruba o processo, o que significa UnhandledPromiseRejection e como registrar e sair com código 1 sem esconder a falha.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Erros não tratados: quando o programa <span class="hl">cai</span></h1>
+<p class="intro">Às três da manhã o relatório diário da loja não saiu. O painel do servidor dizia “serviço
+reiniciado”, e o arquivo de log tinha uma linha só: <code>UnhandledPromiseRejection: Error: disco
+cheio</code>. A Ana descobriu, no dia seguinte, que o programa não tinha “dado erro” em uma tarefa — ele
+tinha <strong>morrido</strong>. Um erro que ninguém pega sobe até o topo do processo, o Node imprime o que
+sabe e encerra tudo, inclusive o que ainda estava para ser feito. Nesta aula você vai ver esse caminho
+inteiro, aprender a diferença entre tratar e esconder, e montar o trecho de código que registra a falha e
+sai com o código certo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um <code>throw</code> dentro de um <code>setTimeout</code> derruba o programa inteiro.</li>
+  <li>Que <code>try/catch</code> não é vigia global: ele só pega o que acontece durante a chamada.</li>
+  <li>O que o Node imprime antes de morrer — e o que a última linha da pilha quer dizer.</li>
+  <li>O que é <code>UnhandledPromiseRejection</code> e por que a promessa “sem dono” derruba o processo.</li>
+  <li><code>try/catch</code> com <code>await</code>: o jeito certo de tratar o assíncrono.</li>
+  <li><code>uncaughtException</code> e <code>unhandledRejection</code>: os listeners de última hora.</li>
+  <li>O padrão de produção: registrar com contexto, parar de trabalhar e sair com código 1.</li>
+</ul>
+</div>
+
+<h2>A ideia: o balão que sobe até o teto</h2>
+<p>Cada erro que nasce num programa é um balão solto. Enquanto ele está subindo, quem estiver com a mão
+aberta pode segurá-lo: essa mão é um <code>catch</code>. Se ele passa por todas as funções sem que ninguém
+o pegue, chega ao teto do processo — e o teto, no Node, é o fim. O processo imprime a mensagem, imprime a
+pilha e morre com código 1.</p>
+<p>A comparação importa porque explica duas coisas de uma vez. Primeiro, que tratar é uma ação
+<em>local</em>: o <code>catch</code> precisa estar no caminho por onde o erro passa, e é por isso que
+envolver a chamada de um <code>setTimeout</code> em <code>try/catch</code> não serve para nada — o erro
+nasce depois, quando o <code>try</code> já terminou. Segundo, que o erro não tratado não é um detalhe
+cosmético: ele derruba <em>tudo</em>, inclusive as outras tarefas que estavam na fila.</p>
+<p>Morrer, aqui, costuma ser o comportamento certo. Um programa que perdeu uma peça e continua rodando
+grava dados pela metade, responde preço errado e só conta a verdade três dias depois. O que não pode é
+morrer <em>em silêncio</em>: o trabalho desta aula é fazer o processo cair com um registro que explique o
+motivo — e com o código de saída que avisa o supervisor para levantar de novo.</p>
+
+<h2>1. O erro que derruba o processo</h2>
+<p>Este é o programa da Ana, reduzido ao essencial: um servidor que responde e, dez milissegundos depois,
+tenta ler os itens de um pedido que não veio.</p>
+<pre class="term">setTimeout(() =&gt; {
+  const pedido = undefined;
+  console.log(pedido.itens.length);
+}, 10);
+
+console.log('servidor no ar');
+
+$ node relatorio.js
+servidor no ar
+TypeError: Cannot read properties of undefined (reading 'itens')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:22)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A ordem conta a história. Primeiro o programa anuncia que está no ar; depois o <code>setTimeout</code>
+dispara; o acesso a <code>pedido.itens</code> estoura; e o processo morre levando junto o resto do
+relatório. Num servidor de verdade, é o momento em que todos os pedidos em andamento perdem a
+resposta.</p>
+<p>O reflexo natural é envolver a chamada num <code>try/catch</code>. Não funciona, e vale ver por quê:</p>
+<pre class="term">try {
+  setTimeout(() =&gt; {
+    throw new Error('estourou no timer');
+  }, 10);
+} catch (erro) {
+  console.log('peguei');
+}
+
+console.log('fim do arquivo');
+
+$ node tentativa.js
+fim do arquivo
+Error: estourou no timer
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:11)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>catch</code> nunca rodou: o <code>try</code> só cobre o instante em que o
+<code>setTimeout</code> é <em>agendado</em>, e isso não lança nada. A função do timer roda muito depois,
+noutro momento do laço de eventos, quando o <code>try</code> já fechou. Quem quisesse pegar esse erro teria
+de pôr o <code>try/catch</code> <em>dentro</em> do callback — ou aceitar que o processo caia.</p>
+
+<h2>2. O que o Node imprime antes de morrer</h2>
+<p>O relatório de falha tem sempre o mesmo formato. Aprender a ler cada parte economiza a primeira hora do
+incidente:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>TypeError: Cannot read properties of undefined (reading 'itens')</code></dt>
+  <dd>A família do erro e a mensagem. <code>TypeError</code> quer dizer “operação com o tipo errado”;
+  aqui, tentar ler <code>.itens</code> de algo <code>undefined</code>.</dd>
+  <dt data-n="2"><code>at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:22)</code></dt>
+  <dd>A primeira linha da pilha: arquivo, linha e coluna onde estourou. É aqui que você põe o dedo. O
+  nome <code>Object.&lt;anonymous&gt;</code> é só a função sem nome do callback.</dd>
+  <dt data-n="3"><code>at Module._compile (node:internal/…)</code></dt>
+  <dd>O fim da pilha: o carregamento do arquivo. Pode ignorar — é o “chão” do registro, não a causa.</dd>
+  <dt data-n="4">o código de saída</dt>
+  <dd>Não aparece na tela, mas o processo termina com <strong>1</strong>. É isso que o shell vê e que o
+  supervisor usa para decidir se reinicia (a aula <a href="exit-codes.html">Códigos de saída</a> abre o
+  assunto).</dd>
+</dl>
+<p>Uma coisa que o Node <em>não</em> imprime é a causa anterior: se o erro foi gerado dentro de um
+<code>catch</code>, o que aparece é o segundo erro, e o primeiro fica perdido. Vale registrar os dois — a
+aula <a href="erros-customizados.html">Erros customizados</a> mostra como amarrar um no outro com
+<code>cause</code>.</p>
+
+<h2>3. A promessa rejeitada que ninguém esperou</h2>
+<p>Com promessas, o mesmo acidente tem outro nome. Este programa chama uma função assíncrona que falha e
+segue em frente, sem <code>await</code> e sem <code>.catch()</code>:</p>
+<pre class="term">async function salvar() {
+  throw new Error('disco cheio');
+}
+
+salvar();
+console.log('pedido recebido');
+
+$ node salvar.js
+pedido recebido
+UnhandledPromiseRejection: Error: disco cheio</pre>
+<p>A mensagem <code>UnhandledPromiseRejection</code> é literalmente “rejeição de promessa sem tratamento”:
+a função <code>async</code> devolveu uma promessa rejeitada, e essa promessa não tinha dono. O
+<code>'pedido recebido'</code> saiu antes porque o código síncrono não espera; a rejeição chega depois, é
+anunciada e o processo termina com código 1. Repare que nem a mensagem do erro nem a pilha aparecem
+completas: sem alguém segurando a promessa, o Node só sabe que ela foi rejeitada.</p>
+<p>Essa é a falha mais comum em código moderno, porque é silenciosa de escrever: esquecer um
+<code>await</code> é fácil, e o programa “funciona” — até a primeira falha de disco. E não é só o
+<code>salvar()</code> solto: um <code>.then()</code> cujo callback lança, ou um <code>await</code> dentro
+de um <code>try</code> que não tem <code>catch</code>, produzem a mesma linha.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:falhou: disco cheio;;nao:UnhandledPromiseRejection">
+<p class="try-task"><strong>Missão:</strong> a promessa de <code>salvar()</code> não tem dono e o programa
+morre com <code>UnhandledPromiseRejection</code>. Faça a chamada ser esperada e tratada, de modo que a
+saída diga <code>falhou: disco cheio</code> e depois <code>segue o baile</code> — sem nenhuma linha de
+rejeição sem tratamento.</p>
+<pre class="net">
+async function salvar() {
+  throw new Error('disco cheio');
+}
+
+salvar();
+console.log('pedido recebido');
+</pre>
+<pre class="out">
+pedido recebido
+UnhandledPromiseRejection: Error: disco cheio
+</pre>
+<pre class="solucao">
+async function salvar() {
+  throw new Error('disco cheio');
+}
+
+async function main() {
+  try {
+    await salvar();
+  } catch (erro) {
+    console.log('falhou:', erro.message);
+  }
+  console.log('segue o baile');
+}
+
+main();
+</pre>
+</div>
+
+<h2>4. <code>try/catch</code> com <code>await</code>: o jeito de tratar</h2>
+<p>O <code>await</code> é o que devolve a rejeição para o fluxo normal do programa. Quando você espera a
+promessa, a falha volta como um erro comum — e aí o <code>catch</code> que já existia funciona:</p>
+<pre class="term">async function salvar() {
+  throw new Error('disco cheio');
+}
+
+async function main() {
+  try {
+    await salvar();
+  } catch (erro) {
+    console.log('falhou:', erro.message);
+  }
+  console.log('segue o baile');
+}
+
+main();
+
+$ node salvar.js
+falhou: disco cheio
+segue o baile</pre>
+<p>Agora o programa sobrevive: registrou a falha e continuou o que dava para continuar. Essa escolha —
+continuar — só vale quando o resto do trabalho não depende do que falhou. Salvar o pedido e falhar ao
+gravar o comprovante é um caso; falhar ao ler o pedido e continuar calculando o total é outro, e o
+resultado seria <code>NaN</code>. Quem decide é você, olhando o que ficou consistente.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde o erro nasce e quem consegue pegá-lo</caption>
+<thead>
+<tr><th>Onde o erro nasce</th><th>Quem pega</th><th>Se ninguém pegar</th></tr>
+</thead>
+<tbody>
+<tr><td>código síncrono</td><td><code>try/catch</code> em volta da chamada</td><td>processo cai com pilha</td></tr>
+<tr><td>callback de <code>setTimeout</code></td><td><code>try/catch</code> <em>dentro</em> do callback</td><td>processo cai com pilha (o <code>try</code> de fora não vê)</td></tr>
+<tr><td>promessa — <code>await</code></td><td><code>try/catch</code> em volta do <code>await</code></td><td><code>UnhandledPromiseRejection</code>, processo cai</td></tr>
+<tr><td>promessa — sem <code>await</code></td><td><code>.catch()</code> encadeado</td><td><code>UnhandledPromiseRejection</code>, processo cai</td></tr>
+<tr><td>evento <code>'error'</code> de stream</td><td><code>stream.on('error', …)</code></td><td>processo cai com o erro do sistema</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>5. Os listeners de última hora</h2>
+<p>Existe uma rede embaixo do trapézio: dois eventos que o processo emite quando um erro chegou ao topo
+sem dono. <code>uncaughtException</code> dispara para os erros lançados; <code>unhandledRejection</code>,
+para as promessas rejeitadas sem tratamento. Os dois recebem o motivo e permitem registrar antes de
+sair.</p>
+<p><strong>Transcrição:</strong> os dois blocos abaixo saíram de um terminal com Node de verdade. A caixa
+desta aula não tem <code>process.on</code> e não emite sinal nem evento de processo — o que ela mostra é o
+resto do programa.</p>
+<pre class="term">// timer.js
+process.on('uncaughtException', (erro) =&gt; {
+  console.log('peguei: ' + erro.message);
+  process.exit(1);
+});
+
+setTimeout(() =&gt; {
+  throw new Error('estourou no timer');
+}, 10);
+
+$ node timer.js
+peguei: estourou no timer</pre>
+<pre class="term">// rej.js
+process.on('unhandledRejection', (motivo) =&gt; {
+  console.log('promessa rejeitada: ' + motivo.message);
+  process.exit(1);
+});
+
+async function salvar() {
+  throw new Error('disco cheio');
+}
+
+salvar();
+
+$ node rej.js
+promessa rejeitada: disco cheio</pre>
+<p>Nos dois casos o processo termina com código 1, porque o <code>process.exit(1)</code> dentro do handler
+decide isso. E aqui está a parte que separa quem entendeu de quem só copiou: esses listeners são para
+<strong>registrar e sair</strong>, não para continuar.</p>
+<ul>
+  <li><strong>Registre sempre.</strong> Um handler que só faz <code>process.exit(1)</code> apaga a única
+  pista que existia.</li>
+  <li><strong>Não retome o trabalho.</strong> Quando o handler roda, o estado é desconhecido: uma escrita
+  pode ter ficado pela metade, um contador pode estar errado. Seguir daí é gravar lixo com aparência de
+  sucesso.</li>
+  <li><strong>Feche o que dá para fechar.</strong> Fechar o servidor, terminar a escrita em curso e só
+  então sair é o desligamento com calma da aula <a href="sinais.html">Sinais</a>.</li>
+  <li><strong>Instale no topo.</strong> O <code>process.on</code> precisa rodar antes do código que pode
+  falhar; registrado no fim do arquivo, ele nunca chega a valer.</li>
+</ul>
+
+<h2>6. Registrar e sair: o padrão do servidor</h2>
+<p>Juntando as peças, o trecho que todo programa de produção repete é este: tratar o que dá para tratar,
+registrar com contexto e interromper o trabalho com código 1. É o que a caixa abaixo pede — ela imprime
+<code>pedido 1</code>, tropeça no segundo pedido e precisa parar ali, sem anunciar “relatório pronto”.</p>
+<div class="trynode" data-modo="js" data-goal="texto:[erro] pedido sem total;;codigo:1;;nao:relatorio pronto">
+<p class="try-task"><strong>Missão:</strong> o <code>catch</code> imprime só a mensagem crua e o laço
+continua até o fim. Ponha a etiqueta <code>[erro]</code> na frente da mensagem e encerre o programa com
+código 1 no primeiro pedido sem total — a última linha não deve ser <code>relatorio pronto</code>.</p>
+<pre class="net">
+function totalDoPedido(pedido) {
+  if (pedido.total === undefined) throw new Error('pedido sem total');
+  return pedido.total;
+}
+
+const pedidos = [{ id: 1, total: 90 }, { id: 2 }];
+
+for (const p of pedidos) {
+  try {
+    console.log('pedido ' + p.id + ': R$ ' + totalDoPedido(p).toFixed(2));
+  } catch (erro) {
+    console.error(erro.message);
+  }
+}
+
+console.log('relatorio pronto');
+</pre>
+<pre class="out">
+pedido 1: R$ 90.00
+pedido sem total
+relatorio pronto
+</pre>
+<pre class="solucao">
+function totalDoPedido(pedido) {
+  if (pedido.total === undefined) throw new Error('pedido sem total');
+  return pedido.total;
+}
+
+const pedidos = [{ id: 1, total: 90 }, { id: 2 }];
+
+for (const p of pedidos) {
+  try {
+    console.log('pedido ' + p.id + ': R$ ' + totalDoPedido(p).toFixed(2));
+  } catch (erro) {
+    console.error('[erro]', erro.message);
+    process.exit(1);
+  }
+}
+
+console.log('relatorio pronto');
+</pre>
+</div>
+<p>Três detalhes fazem esse trecho valer mais do que parece. O primeiro é a etiqueta
+<code>[erro]</code>: em produção, a saída de erro e a saída normal se misturam no mesmo arquivo, e a
+etiqueta é o que permite separá-las depois. O segundo é o <code>process.exit(1)</code>: ele encerra na
+hora, e por isso o <code>console.log('relatorio pronto')</code> não sai — a frase seria mentira. O
+terceiro é o código: 1 diz “falhei”, e é o que o supervisor lê.</p>
+<p>Um aviso sobre o <code>process.exit</code>: ele é abrupto de propósito. Escritas em arquivo que estavam
+na fila do sistema podem não acontecer. Para os casos em que você precisa terminar de escrever antes de
+sair, o caminho é o desligamento com calma — fechar o que está aberto, esperar as promessas pendentes e só
+então sair (a aula <a href="sinais.html">Sinais</a> monta esse roteiro passo a passo).</p>
+
+<h2>7. Depois da queda: o supervisor</h2>
+<p>Quem reinicia o programa não é o Node: é o programa que o iniciou. O systemd, o Docker e o
+<code>pm2</code> observam o código de saída e a política de reinício; quando o processo sai com 1, eles
+levantam de novo. É por isso que “engolir” o erro é pior do que parece: o processo continua vivo e
+quebrado, o supervisor nunca é avisado, e o problema só aparece quando um cliente reclama.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o supervisor vê</caption>
+<thead>
+<tr><th>Saída</th><th>Significa</th><th>O supervisor faz</th></tr>
+</thead>
+<tbody>
+<tr><td>0</td><td>terminou o trabalho</td><td>nada — não reinicia</td></tr>
+<tr><td>1</td><td>erro não tratado</td><td>reinicia, e o log guarda a causa</td></tr>
+<tr><td>130 / 143</td><td>morto por sinal (Ctrl+C, encerramento)</td><td>não reinicia, se o desligamento foi pedido</td></tr>
+</tbody>
+</table>
+</div>
+<p>Uma última escolha é o que fazer com as rejeições sem dono. O Node aceita uma flag para mudar o
+comportamento — útil para transformar aviso em falha durante a migração de um projeto antigo:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption><code>--unhandled-rejections</code></caption>
+<thead>
+<tr><th>Modo</th><th>Comportamento</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throw</code> (padrão)</td><td>emite o erro e derruba o processo com 1</td><td>sempre, em código novo</td></tr>
+<tr><td><code>strict</code></td><td>derruba como erro não tratado, mesmo se houver handler</td><td>para achar rejeições escondidas</td></tr>
+<tr><td><code>warn</code></td><td>imprime o aviso e segue</td><td>só como diagnóstico temporário</td></tr>
+<tr><td><code>none</code></td><td>ignora em silêncio</td><td>nunca: é o mesmo que apagar o alarme</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> vazio</strong>
+<p>Alguém protegeu o laço com um <code>catch</code> que não faz nada. O relatório sai “pronto” e um pedido
+desapareceu no caminho:</p>
+<pre class="term">const pedidos = [
+  { id: 1, total: 90 },
+  { id: 2 }
+];
+
+function totalDoPedido(pedido) {
+  return pedido.total.toFixed(2);
+}
+
+for (const p of pedidos) {
+  try {
+    console.log('pedido ' + p.id + ': R$ ' + totalDoPedido(p));
+  } catch (erro) {
+  }
+}
+
+console.log('relatorio pronto');
+
+$ node relatorio.js
+pedido 1: R$ 90.00
+relatorio pronto</pre>
+<p>Duas linhas onde deviam existir três, e nenhum aviso: o pedido 2 sumiu sem deixar rastro.
+<strong>Como consertar:</strong> o <code>catch</code> precisa contar o que aconteceu —
+<code>console.error('[erro]', erro.message)</code> — e a falha precisa chegar ao código de saída, com
+<code>process.exit(1)</code>. Um tratamento que ninguém lê não é tratamento.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: saiu sem registrar nada</strong>
+<p>O <code>catch</code> existe, mas só chama <code>process.exit(1)</code>. O processo termina com o código
+certo e o log fica vazio — o pior dos dois mundos:</p>
+<pre class="term">function totalDoPedido(pedido) {
+  if (pedido.total === undefined) throw new Error('pedido sem total');
+  return pedido.total;
+}
+
+try {
+  totalDoPedido({ id: 2 });
+} catch (erro) {
+  process.exit(1);
+}
+
+$ node relatorio.js
+    « nenhuma linha: o programa saiu com 1 e não contou o motivo</pre>
+<p><strong>Como consertar:</strong> registrar antes de sair. A ordem é sempre essa — a mensagem primeiro,
+a saída depois; invertida, o registro nunca acontece.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o tratamento que também quebra</strong>
+<p>O <code>catch</code> chama uma função de registro que espera um campo que o erro não tem. O erro novo
+sobe e derruba o processo, e o erro original — o que importava — nem aparece:</p>
+<pre class="term">function registrar(erro) {
+  console.log('falhou em ' + erro.contexto.etapa);
+}
+
+try {
+  JSON.parse('{');
+} catch (erro) {
+  registrar(erro);
+}
+
+$ node relatorio.js
+TypeError: Cannot read properties of undefined (reading 'etapa')
+    at registrar (/home/ana/loja/app.js:4:44)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:3)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>catch</code> só protege o que está <em>dentro</em> do <code>try</code>; um erro dentro do
+próprio <code>catch</code> não tem quem o pegue. <strong>Como consertar:</strong> registrar com os campos
+que um <code>Error</code> realmente tem — <code>erro.message</code>, <code>erro.code</code>,
+<code>erro.stack</code> — e nunca dar como certo um campo do contexto que pode não existir.</p>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete o <code>catch</code> que registra a mensagem com etiqueta:
+<code>console.<input data-answer="error">('[erro]', erro.message);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete o laço que devolve a rejeição ao fluxo normal:
+<code>await <input data-answer="salvar">();</code> dentro do <code>try</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Por que <code>try/catch</code> em volta de um <code>setTimeout</code> não pega o erro do
+callback?</p>
+<label><input type="radio" name="q1"> Porque o <code>setTimeout</code> desliga o <code>try</code></label>
+<label><input type="radio" name="q1"> Porque o callback roda depois, quando o <code>try</code> já terminou</label>
+<label><input type="radio" name="q1"> Porque erros de timer são sempre ignorados</label>
+<label><input type="radio" name="q1"> Porque o <code>catch</code> só aceita erros de rede</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. O que é uma <code>UnhandledPromiseRejection</code>?</p>
+<label><input type="radio" name="q2"> Um aviso que o programa pode ignorar sem consequência</label>
+<label><input type="radio" name="q2"> Um erro de sintaxe dentro de uma função <code>async</code></label>
+<label><input type="radio" name="q2"> Uma promessa que foi rejeitada e que ninguém esperou nem tratou</label>
+<label><input type="radio" name="q2"> Um erro que só acontece em módulos ES</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Para que servem <code>uncaughtException</code> e <code>unhandledRejection</code>?</p>
+<label><input type="radio" name="q3"> Para registrar a falha e encerrar — nunca para continuar o trabalho</label>
+<label><input type="radio" name="q3"> Para reiniciar o programa automaticamente</label>
+<label><input type="radio" name="q3"> Para transformar qualquer erro em sucesso</label>
+<label><input type="radio" name="q3"> Para apagar o erro do log depois de lido</label>
+</div>
+
+<h2>Missão final: o desconto que não pode passar</h2>
+<p>Um cupom de 200% chegou à loja e a função de desconto agora <em>recusa</em> valores acima de 100
+lançando um erro. O programa que chama essa função não sabe disso e morre inteiro. Faça o tratamento
+registrar a recusa, parar o laço e sair com código 1 — a linha final não pode ser
+<code>fim da importacao</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:[recusa] desconto acima de 100;;codigo:1;;nao:fim da importacao">
+<p class="try-task"><strong>Missão:</strong> a função lança e ninguém pega. Envolva a chamada num
+<code>try/catch</code> que imprima <code>[recusa] desconto acima de 100</code> e encerre com
+<code>process.exit(1)</code>, de modo que a importação pare no cupom inválido.</p>
+<pre class="net">
+function aplicarDesconto(preco, porcentagem) {
+  if (porcentagem &gt; 100) throw new Error('desconto acima de 100');
+  return preco - (preco * porcentagem) / 100;
+}
+
+const cupons = [10, 200, 5];
+
+for (const c of cupons) {
+  console.log('cupom de ' + c + '%: R$ ' + aplicarDesconto(100, c).toFixed(2));
+}
+
+console.log('fim da importacao');
+</pre>
+<pre class="out">
+cupom de 10%: R$ 90.00
+Error: desconto acima de 100
+    at aplicarDesconto (/home/ana/loja/app.js:4:32)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:11:44)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+function aplicarDesconto(preco, porcentagem) {
+  if (porcentagem &gt; 100) throw new Error('desconto acima de 100');
+  return preco - (preco * porcentagem) / 100;
+}
+
+const cupons = [10, 200, 5];
+
+for (const c of cupons) {
+  try {
+    console.log('cupom de ' + c + '%: R$ ' + aplicarDesconto(100, c).toFixed(2));
+  } catch (erro) {
+    console.error('[recusa]', erro.message);
+    process.exit(1);
+  }
+}
+
+console.log('fim da importacao');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Erro sem dono sobe até o topo: o Node imprime mensagem e pilha, e o processo termina com código 1.</li>
+  <li><code>try/catch</code> é local: só pega o que acontece durante a chamada — callback de timer precisa do <code>try</code> dentro.</li>
+  <li>A primeira linha <code>at</code> com o seu arquivo é onde estourou; <code>Module._compile</code> é só o chão da pilha.</li>
+  <li>Promessa rejeitada sem <code>await</code> nem <code>.catch()</code> vira <code>UnhandledPromiseRejection</code> e derruba o processo.</li>
+  <li><code>await</code> dentro de <code>try/catch</code> devolve a rejeição ao fluxo normal e permite tratar.</li>
+  <li><code>uncaughtException</code> e <code>unhandledRejection</code> são para registrar e sair, nunca para continuar quebrado.</li>
+  <li>O padrão de produção: registrar com etiqueta, parar o trabalho e sair com 1 — é o que o supervisor lê.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

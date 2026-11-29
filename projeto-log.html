@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analisador de log | Guia Node.js</title>
+<meta name="description" content="Analisador de log em Node.js: ler logs/acessos.log linha a linha com stream, contar status, somar bytes e montar o ranking das rotas — em quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Analisador de log</span></h1>
+<p class="intro">A loja da Ana recebe visita todo dia, e cada visita deixa uma linha em
+<code>logs/acessos.log</code>: o IP de quem veio, a data, o pedido, o status e o tamanho da resposta. O
+arquivo já tem algumas semanas e a Ana quer três números — quantas visitas, quantos erros e quais páginas
+são as mais pedidas —, mas abrir o log no editor e contar na mão não dá mais. Neste projeto você vai
+construir, em quatro versões que rodam, o programa que lê o log aos pedaços, transforma cada linha em um
+objeto, conta por status e monta o ranking das rotas.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um log se lê por linha, e não como um texto só.</li>
+  <li>O que cada campo do log de acesso guarda.</li>
+  <li>Como transformar uma linha em <code>{ metodo, rota, status, bytes }</code>.</li>
+  <li>O resto de linha que sobra entre uma leitura e outra — e por que ele existe.</li>
+  <li>Contar em objeto com <code>contagem[chave] = (contagem[chave] || 0) + 1</code>.</li>
+  <li>Um ranking com <code>sort((a, b) =&gt; b[1] - a[1])</code> e um critério para o empate.</li>
+  <li>O que fazer com a linha quebrada: devolver <code>null</code>, não derrubar o programa.</li>
+</ul>
+</div>
+
+<h2>O que vamos construir</h2>
+<p>No fim, um <code>node analisador.js</code> responde as três perguntas da Ana numa tela só. Esta é a
+execução do programa pronto, com o log de exemplo que vamos usar do começo ao fim:</p>
+<pre class="term">$ mkdir logs
+$ ls logs
+acessos.log
+$ node analisador.js
+linhas: 12 · bytes: 9737
+  200: 7
+  404: 2
+  201: 1
+  204: 1
+  422: 1
+top rotas:
+  /produtos 4
+  /carrinho 2
+  /produtos/3 2</pre>
+<p>Quatro passos separam esse resultado do zero: ler o arquivo, entender a linha, aguentar o arquivo
+grande e montar o ranking. Cada versão acrescenta <strong>uma</strong> coisa e termina rodando — você nunca
+fica com um programa quebrado no meio do caminho.</p>
+
+<h2>Você vai praticar</h2>
+<p>As aulas que sustentam este projeto, na ordem em que você vai precisar delas:</p>
+<ul>
+  <li><a href="ler-arquivo.html">Ler um arquivo</a> — <code>readFileSync</code> com <code>'utf8'</code>.</li>
+  <li><a href="logs.html">Logs</a> — o que é um log e por que ele é escrito em linha.</li>
+  <li><a href="streams-grandes.html">Streams grandes</a> — por que não carregar 2 GB na memória.</li>
+  <li><a href="stream-leitura.html">Stream de leitura</a> — <code>createReadStream</code> e o evento
+  <code>'data'</code>.</li>
+  <li><a href="event-emitter.html">EventEmitter</a> — <code>'data'</code> e <code>'end'</code> são
+  eventos.</li>
+  <li><a href="map-filter-reduce.html">Map, filter e reduce</a> — contar e somar sem laço à mão.</li>
+  <li><a href="ref-stream.html">Referência de streams</a> — a lista dos eventos e dos métodos.</li>
+</ul>
+
+<h2>Antes da versão 1: a linha do log</h2>
+<p>O arquivo da Ana segue o formato mais comum da web, o <em>common log format</em>: o IP, dois campos que
+hoje são só um traço, a data entre colchetes, o pedido entre aspas, o status e o número de bytes. Seis
+campos, sempre na mesma ordem — e um deles cheio de espaços por dentro.</p>
+<p>A tentação é cortar a linha por espaço. Não funciona: a data tem um espaço entre a hora e o fuso, e o
+pedido tem um entre o método, a rota e a versão do HTTP.</p>
+<pre class="term">const linha = '192.0.2.31 - - [28/Nov/2026:10:01:15 -0300] "GET /produtos HTTP/1.1" 200 1904';
+
+const campos = linha.split(' ');
+console.log(campos.length, 'campos');
+console.log('campos[3] →', campos[3]);
+console.log('campos[4] →', campos[4]);
+
+const pedido = linha.split('"')[1];
+console.log('pedido →', pedido);
+
+
+$ node linha.js
+10 campos
+campos[3] → [28/Nov/2026:10:01:15
+campos[4] → -0300]
+pedido → GET /produtos HTTP/1.1</pre>
+<p>O <code>split(' ')</code> devolveu dez pedaços, e nenhum deles é a data inteira nem o pedido inteiro: o
+que devia ser um campo virou dois. Quem separa de verdade são as <strong>aspas</strong>. Tudo o que está
+entre a primeira e a segunda é o pedido, e o status e os bytes vêm logo depois da aspa que fecha.</p>
+<p>Dois detalhes do formato vão voltar a assombrar este projeto: o arquivo termina com uma quebra de linha
+(o que produz uma linha vazia a mais em qualquer <code>split('\n')</code>) e nem toda linha termina com
+<code>\n</code> — a última pode chegar sem. Guarde os dois.</p>
+
+<h2>Versão 1 — o arquivo inteiro na memória</h2>
+<p>A primeira versão faz o que é mais fácil: lê o arquivo todo, quebra em linhas e conta. Serve para o log
+de 926 bytes da Ana, e serve para entender o formato antes de qualquer otimização:</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('logs/acessos.log', 'utf8');
+const linhas = texto.trimEnd().split('\n');
+
+let ok = 0;
+let erro = 0;
+
+for (const linha of linhas) {
+  const status = Number(linha.split('" ')[1].split(' ')[0]);
+  if (status &gt;= 400) erro++;
+  else ok++;
+}
+
+console.log('linhas:', linhas.length);
+console.log('ok:', ok, '· erro:', erro);
+
+
+$ node conta.js
+linhas: 12
+ok: 9 · erro: 3</pre>
+<p>Doze linhas, nove respostas boas e três com status de erro — dois <code>404</code> e um
+<code>422</code>. O <code>trimEnd()</code> antes do <code>split</code> não é enfeite: o arquivo termina com
+uma quebra de linha, e sem o corte o <code>split('\n')</code> devolveria uma décima terceira linha vazia.
+Você vê esse erro inteiro no cenário 1, mais adiante.</p>
+<p>O problema da versão 1 não é o resultado — é o preço. <code>readFileSync</code> espera o arquivo inteiro
+chegar antes de devolver a primeira linha, e um log de produção cresce todos os dias. O parser também é
+frágil: <code>linha.split('" ')[1]</code> funciona nesta linha, mas quebra em qualquer pedido que tenha
+aspas. As duas coisas se resolvem nas versões 2 e 3.</p>
+
+<h2>Versão 2 — cada linha vira um objeto</h2>
+<p>Agora a linha ganha um tradutor. A função <code>analisar</code> recebe texto, devolve um objeto — ou
+<code>null</code> quando a linha não segue o formato:</p>
+<pre class="term">function analisar(linha) {
+  const partes = linha.split('"');
+  if (partes.length &lt; 3) return null;
+
+  const [metodo, rota] = partes[1].split(' ');
+  const [status, tamanho] = partes[2].trim().split(' ');
+
+  if (!metodo || !rota || !status) return null;
+
+  return {
+    ip: linha.split(' ')[0],
+    metodo,
+    rota,
+    status: Number(status),
+    bytes: Number(tamanho) || 0
+  };
+}
+
+const linhas = [
+  '192.0.2.10 - - [28/Nov/2026:10:01:02 -0300] "GET / HTTP/1.1" 200 812',
+  '192.0.2.31 - - [28/Nov/2026:10:02:03 -0300] "POST /carrinho HTTP/1.1" 201 340',
+  '192.0.2.31 - - [28/Nov/2026:10:04:31 -0300] "DELETE /produtos/3 HTTP/1.1" 204 0',
+  '192.0.2.44 - - [28/Nov/2026:10:03:10 -0300] "GET /produtos/9 HTTP/1.1" 404 88',
+  '[erro] não terminei de escrever esta linha'
+];
+
+console.log('método  rota           status bytes');
+for (const linha of linhas) {
+  const dado = analisar(linha);
+  if (!dado) {
+    console.log('linha estranha → null');
+    continue;
+  }
+  console.log(dado.metodo.padEnd(8) + dado.rota.padEnd(15) + String(dado.status).padEnd(7) + dado.bytes);
+}
+
+
+$ node analisar.js
+método  rota           status bytes
+GET     /              200    812
+POST    /carrinho      201    340
+DELETE  /produtos/3    204    0
+GET     /produtos/9    404    88
+linha estranha → null</pre>
+<p>A tabela sai alinhada porque os campos foram preenchidos com <code>padEnd</code>; o que importa é a
+última linha: o texto que não é um acesso virou <code>null</code> em vez de exceção. Quem chama decide o
+que fazer com ele.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>linha.split('"')</code></dt>
+  <dd>Corta a linha nas aspas. O pedido é exatamente o que fica entre a primeira e a segunda, sem se
+  importar com os espaços da data. É o único separador estável do formato.</dd>
+  <dt data-n="2"><code>partes[2].trim().split(' ')</code></dt>
+  <dd>Depois da aspa que fecha vêm o status e os bytes, separados por um espaço. O <code>trim()</code> tira
+  o espaço que sobra no começo e deixa a linha pronta para a desestruturação.</dd>
+  <dt data-n="3"><code>if (partes.length &lt; 3) return null</code></dt>
+  <dd>A guarda de entrada. Uma linha cortada no meio, um comentário no arquivo ou uma linha em branco não
+  têm os três pedaços — e <code>null</code> é a resposta honesta para “isto não é um acesso”.</dd>
+  <dt data-n="4"><code>Number(tamanho) || 0</code></dt>
+  <dd>Os bytes podem vir como <code>-</code> quando o servidor não contou. <code>Number('-')</code> é
+  <code>NaN</code>, e <code>NaN</code> contamina qualquer soma; o <code>|| 0</code> troca o “não sei” por
+  zero.</dd>
+</dl>
+<div class="trynode" data-modo="js" data-goal="texto:GET /produtos/9 404;;texto:linha estranha → null">
+<p class="try-task"><strong>Missão:</strong> o <code>analisar</code> abaixo corta a linha por espaço e
+devolve a data no lugar do método. Faça ele isolar o pedido pelas aspas, devolver
+<code>GET /produtos/9 404</code> para a linha de verdade e <code>null</code> para a linha que não é um
+acesso.</p>
+<pre class="net">
+const linha = '192.0.2.44 - - [28/Nov/2026:10:03:10 -0300] "GET /produtos/9 HTTP/1.1" 404 88';
+
+function analisar(linha) {
+  const campos = linha.split(' ');
+  return { metodo: campos[3], rota: campos[4], status: campos[5] };
+}
+
+for (const l of [linha, 'linha estranha']) {
+  const dado = analisar(l);
+  console.log(dado.metodo, dado.rota, dado.status);
+}
+</pre>
+<pre class="out">
+[28/Nov/2026:10:03:10 -0300] "GET
+undefined undefined undefined
+</pre>
+<pre class="solucao">
+const linha = '192.0.2.44 - - [28/Nov/2026:10:03:10 -0300] "GET /produtos/9 HTTP/1.1" 404 88';
+
+function analisar(linha) {
+  const partes = linha.split('"');
+  if (partes.length &lt; 3) return null;
+  const [metodo, rota] = partes[1].split(' ');
+  const [status, tamanho] = partes[2].trim().split(' ');
+  if (!metodo || !rota || !status) return null;
+  return { metodo, rota, status: Number(status), bytes: Number(tamanho) || 0 };
+}
+
+for (const l of [linha, 'linha estranha']) {
+  const dado = analisar(l);
+  console.log(dado ? dado.metodo + ' ' + dado.rota + ' ' + dado.status : 'linha estranha → null');
+}
+</pre>
+</div>
+<p>Repare que <code>analisar</code> não imprime nada e não decide nada: só traduz. Essa separação é o que
+permite reaproveitar a mesma função na versão 3, agora alimentada por um stream, e na versão 4, alimentada
+pelo mesmo stream com dois contadores do lado.</p>
+
+<h2>Versão 3 — aos pedaços, sem perder a linha</h2>
+<p>Um stream entrega o arquivo em pedaços, e o tamanho do pedaço não tem nada a ver com o tamanho da linha:
+o corte cai onde cair. Se você der <code>split('\n')</code> em cada pedaço isolado, uma linha cortada no
+meio vira duas linhas erradas — uma terminando no fim de um pedaço e outra começando no seguinte. O jeito
+é guardar a sobra: o que veio depois da última quebra de linha fica esperando o próximo pedaço.</p>
+<pre class="term">const fs = require('node:fs');
+
+let sobra = '';
+let linhas = 0;
+let pedacos = 0;
+
+const entrada = fs.createReadStream('logs/acessos.log', 'utf8');
+
+entrada.on('data', (pedaco) =&gt; {
+  pedacos++;
+  const partes = (sobra + pedaco).split('\n');
+  sobra = partes.pop();
+  linhas += partes.length;
+});
+
+entrada.on('end', () =&gt; {
+  if (sobra) linhas++;
+  console.log('pedaços:', pedacos);
+  console.log('linhas:', linhas);
+});
+
+
+$ node linhas.js
+pedaços: 1
+linhas: 12</pre>
+<p>Com 926 bytes, o arquivo chega em um pedaço só, e o <code>pedaços: 1</code> mostra isso. Num log de
+verdade seriam muitos, e o primeiro quase nunca termina numa quebra de linha. O código não muda: junta-se a
+sobra com o pedaço novo, corta-se nas quebras, processa-se tudo menos o último pedaço — que vira a nova
+sobra. No <code>'end'</code>, a sobra final é a última linha do arquivo, e ela precisa ser processada
+porque pode não ter vindo com <code>\n</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:2: GET /produtos HTTP/1.1;;texto:3: GET /contato HTTP/1.1">
+<p class="try-task"><strong>Missão:</strong> os dois pedaços abaixo cortam a linha
+<code>GET /produtos HTTP/1.1</code> no meio. O laço atual imprime <code>GET /prod</code> e
+<code>utos HTTP/1.1</code> como se fossem dois acessos. Junte a sobra antes de cortar e faça sair três
+linhas inteiras.</p>
+<pre class="net">
+const pedacos = [
+  'GET /produtos HTTP/1.1\nGET /prod',
+  'utos HTTP/1.1\nGET /contato HTTP/1.1\n'
+];
+
+let n = 0;
+for (const pedaco of pedacos) {
+  for (const linha of pedaco.split('\n')) {
+    if (linha) console.log(++n + ': ' + linha);
+  }
+}
+</pre>
+<pre class="out">
+1: GET /produtos HTTP/1.1
+2: GET /prod
+3: utos HTTP/1.1
+4: GET /contato HTTP/1.1
+</pre>
+<pre class="solucao">
+const pedacos = [
+  'GET /produtos HTTP/1.1\nGET /prod',
+  'utos HTTP/1.1\nGET /contato HTTP/1.1\n'
+];
+
+let sobra = '';
+let n = 0;
+
+for (const pedaco of pedacos) {
+  const partes = (sobra + pedaco).split('\n');
+  sobra = partes.pop();
+  for (const linha of partes) console.log(++n + ': ' + linha);
+}
+
+console.log('sobra:', JSON.stringify(sobra));
+</pre>
+</div>
+<p>A sobra também explica o <code>if (sobra) linhas++</code> do fim: o que resta depois do último
+<code>\n</code> é uma linha de verdade que ainda não foi contada. Sem essa linha, o programa perde o último
+acesso do arquivo — e é justamente o que o cenário 3 mostra.</p>
+
+<h2>Versão 4 — o relatório com o ranking</h2>
+<p>A última versão junta as três anteriores: o <code>analisar</code> da versão 2, o stream com sobra da
+versão 3 e dois contadores — um por status, outro por rota. No <code>'end'</code>, quando não vem mais
+nada, o relatório é impresso:</p>
+<pre class="term">const fs = require('node:fs');
+
+const contagem = {};
+const rotas = {};
+let linhas = 0;
+let bytes = 0;
+
+function analisar(linha) {
+  const partes = linha.split('"');
+  if (partes.length &lt; 3) return null;
+  const [metodo, rota] = partes[1].split(' ');
+  const [status, tamanho] = partes[2].trim().split(' ');
+  if (!metodo || !rota || !status) return null;
+  return { metodo, rota, status: Number(status), bytes: Number(tamanho) || 0 };
+}
+
+function contar(linha) {
+  if (!linha.trim()) return;
+  const dado = analisar(linha);
+  if (!dado) return;
+  linhas++;
+  bytes += dado.bytes;
+  contagem[dado.status] = (contagem[dado.status] || 0) + 1;
+  rotas[dado.rota] = (rotas[dado.rota] || 0) + 1;
+}
+
+function relatorio() {
+  console.log('linhas:', linhas, '· bytes:', bytes);
+  for (const [status, n] of Object.entries(contagem).sort((a, b) =&gt; b[1] - a[1] || a[0] - b[0])) {
+    console.log('  ' + status + ': ' + n);
+  }
+  console.log('top rotas:');
+  const top = Object.entries(rotas)
+    .sort((a, b) =&gt; b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3);
+  for (const [rota, n] of top) console.log('  ' + rota + ' ' + n);
+}
+
+let sobra = '';
+const entrada = fs.createReadStream('logs/acessos.log', 'utf8');
+
+entrada.on('data', (pedaco) =&gt; {
+  const partes = (sobra + pedaco).split('\n');
+  sobra = partes.pop();
+  for (const linha of partes) contar(linha);
+});
+
+entrada.on('end', () =&gt; {
+  if (sobra) contar(sobra);
+  relatorio();
+});
+
+
+$ node analisador.js
+linhas: 12 · bytes: 9737
+  200: 7
+  404: 2
+  201: 1
+  204: 1
+  422: 1
+top rotas:
+  /produtos 4
+  /carrinho 2
+  /produtos/3 2</pre>
+<p>O relatório sai em duas partes. A primeira conta por status, do mais frequente para o menos frequente,
+com o desempate pelo número do status — <code>b[1] - a[1]</code> ordena pela contagem, e
+<code>a[0] - b[0]</code> decide quando a contagem é igual. A segunda monta o ranking das rotas:
+<code>slice(0, 3)</code> corta as três primeiras, e o <code>localeCompare</code> resolve o empate entre
+<code>/carrinho</code> e <code>/produtos/3</code>, que têm duas visitas cada.</p>
+<p>Repare no que <em>não</em> está no relatório: nenhum total de bytes por rota, nenhuma média, nenhum
+gráfico. Essas são as contas do desafio extra — o projeto termina quando as três perguntas da Ana têm
+resposta.</p>
+<div class="trynode" data-modo="js" data-goal="texto:1. /produtos 4;;texto:2. /carrinho 2">
+<p class="try-task"><strong>Missão:</strong> o objeto <code>rotas</code> está na ordem em que as rotas
+apareceram no log, não na ordem de quem foi mais pedido. Ordene pela contagem, resolva o empate pelo nome,
+corte as três primeiras e numere a lista.</p>
+<pre class="net">
+const rotas = {
+  '/contato': 1,
+  '/carrinho': 2,
+  '/produtos': 4,
+  '/produtos/3': 2
+};
+
+for (const [rota, n] of Object.entries(rotas)) {
+  console.log(rota + ' ' + n);
+}
+</pre>
+<pre class="out">
+/contato 1
+/carrinho 2
+/produtos 4
+/produtos/3 2
+</pre>
+<pre class="solucao">
+const rotas = {
+  '/contato': 1,
+  '/carrinho': 2,
+  '/produtos': 4,
+  '/produtos/3': 2
+};
+
+const top = Object.entries(rotas)
+  .sort((a, b) =&gt; b[1] - a[1] || a[0].localeCompare(b[0]))
+  .slice(0, 3);
+
+top.forEach(([rota, n], i) =&gt; console.log((i + 1) + '. ' + rota + ' ' + n));
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a linha vazia do fim</strong>
+<p>O arquivo tem doze linhas, e o programa conta treze. O <code>split('\n')</code> transforma a quebra de
+linha final em um pedaço vazio no fim do array:</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('logs/acessos.log', 'utf8');
+const linhas = texto.split('\n');
+
+console.log('linhas:', linhas.length);
+console.log('última:', JSON.stringify(linhas[linhas.length - 1]));
+
+
+$ node conta.js
+linhas: 13
+última: ""</pre>
+<p>A última posição é <code>""</code>, e ela não é um acesso. <strong>Como consertar:</strong> cortar a
+quebra final com <code>texto.trimEnd()</code> antes do <code>split</code> — como a versão 1 faz — ou
+ignorar as linhas vazias dentro do laço, com <code>if (!linha.trim()) return;</code>. O programa final usa
+as duas coisas, porque a segunda também protege contra linhas em branco no meio do arquivo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: os bytes que não são número</strong>
+<p>Quando o servidor não conta o tamanho da resposta, o campo vem com um traço. O <code>Number('-')</code>
+não dá erro: dá <code>NaN</code>, e a soma inteira vira <code>NaN</code> sem aviso:</p>
+<pre class="term">const linhas = [
+  '192.0.2.31 - - [28/Nov/2026:10:01:15 -0300] "GET /produtos HTTP/1.1" 200 1904',
+  '192.0.2.44 - - [28/Nov/2026:10:01:27 -0300] "GET /produtos/3 HTTP/1.1" 200 -'
+];
+
+let bytes = 0;
+for (const linha of linhas) {
+  bytes += Number(linha.split('" ')[1].split(' ')[1]);
+}
+
+console.log('bytes:', bytes);
+
+
+$ node soma.js
+bytes: NaN</pre>
+<p>Um número só estraga a conta de todos. <strong>Como consertar:</strong>
+<code>Number(tamanho) || 0</code> na hora de montar o objeto — o <code>||</code> troca <code>NaN</code>,
+<code>0</code>, <code>''</code> e <code>undefined</code> por zero. Se você quiser contar quantas linhas
+vieram sem tamanho, use um contador à parte em vez de deixar o <code>NaN</code> circular.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a última linha que ninguém leu</strong>
+<p>Se o arquivo não termina com quebra de linha, o último acesso fica na sobra e nunca é processado. O
+programa conta duas linhas em um arquivo de três:</p>
+<pre class="term">const fs = require('node:fs');
+
+let sobra = '';
+let linhas = 0;
+
+const entrada = fs.createReadStream('logs/curto.log', 'utf8');
+entrada.on('data', (pedaco) =&gt; {
+  const partes = (sobra + pedaco).split('\n');
+  sobra = partes.pop();
+  linhas += partes.length;
+});
+entrada.on('end', () =&gt; {
+  console.log('linhas:', linhas);
+  console.log('sobra:', JSON.stringify(sobra));
+});
+
+
+$ node ultima.js
+linhas: 2
+sobra: "c"</pre>
+<p>A sobra <code>"c"</code> é a terceira linha, intacta e esquecida. <strong>Como consertar:</strong>
+processar a sobra no <code>'end'</code>, antes do relatório — <code>if (sobra) contar(sobra);</code>. É a
+mesma linha de código que fecha a versão 3, e ela não é opcional: arquivos gerados por outro programa
+frequentemente terminam sem <code>\n</code>.</p>
+</div>
+
+<h2>Formas diferentes de ler um log</h2>
+<p>O mesmo trabalho tem cinco formas, e a escolha depende do tamanho do arquivo e do que você quer fazer com
+cada linha.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cinco jeitos de percorrer um arquivo de log</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Memória</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>tudo de uma vez</td><td><code>fs.readFileSync(p, 'utf8').split('\n')</code></td><td>o arquivo inteiro</td><td>log pequeno, script de uma vez só</td></tr>
+<tr><td>stream com sobra</td><td><code>createReadStream(p).on('data', …)</code></td><td>um pedaço por vez</td><td>o padrão sem dependência — é o que este projeto usa</td></tr>
+<tr><td><code>readline</code></td><td><code>readline.createInterface({ input })</code></td><td>um pedaço por vez</td><td>o jeito mais curto no Node de verdade (na caixa do guia não existe)</td></tr>
+<tr><td>iterador assíncrono</td><td><code>for await (const linha of rl)</code></td><td>um pedaço por vez</td><td>quando o código em volta já é <code>async</code></td></tr>
+<tr><td>linha de comando</td><td><code>wc -l</code>, <code>awk</code>, <code>grep</code></td><td>nada</td><td>conferir um número antes de escrever o programa</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>readline</code> é o jeito padrão de ler linha a linha no Node, e por dentro ele faz exatamente o
+que a versão 3 faz: acumula a sobra e corta nas quebras. A caixa do guia não tem esse módulo, então o
+projeto escreve o mecanismo à mão — e é bom que escreva, porque é ele que explica por que a linha
+<code>GET /prod</code> aparece no cenário do stream. Já o <code>wc -l</code> é a conferência mais rápida
+que existe: doze. Se o seu programa disser outro número, o problema é dele.</p>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Taxa de erro:</strong> calcule <code>((erros / linhas) * 100).toFixed(1)</code> e imprima um
+  aviso quando passar de 5% — na Ana, três de doze dá 25%.</li>
+  <li><strong>Por dia:</strong> a data está entre <code>[</code> e <code>:</code>; extraia
+  <code>28/Nov/2026</code> e conte quantos acessos cada dia teve.</li>
+  <li><strong>IPs mais ativos:</strong> a mesma contagem da versão 4, com <code>ip</code> como chave em vez
+  de <code>rota</code>. O <code>192.0.2.10</code> aparece quatro vezes.</li>
+  <li><strong>Top 10:</strong> troque o <code>slice(0, 3)</code> por <code>slice(0, 10)</code> e imprima a
+  posição de cada rota — número, dois espaços, rota.</li>
+  <li><strong>CSV para a planilha:</strong> monte <code>rota,visitas</code> em texto e grave com
+  <code>fs.writeFileSync('relatorio.csv', texto)</code>.</li>
+  <li><strong>Ao vivo:</strong> no Node de verdade, <code>fs.watch('logs', …)</code> avisa quando o arquivo
+  muda; aí é só reler do ponto onde parou. A caixa do guia não tem <code>fs.watch</code> — deixe para o
+  seu computador.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Campo do log → como pegar</caption>
+<thead>
+<tr><th>Campo</th><th>Como pegar</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>IP</td><td><code>linha.split(' ')[0]</code></td><td><code>192.0.2.10</code></td></tr>
+<tr><td>data</td><td>entre <code>[</code> e <code>]</code></td><td><code>28/Nov/2026:10:01:02 -0300</code></td></tr>
+<tr><td>pedido</td><td><code>linha.split('"')[1]</code></td><td><code>GET /produtos HTTP/1.1</code></td></tr>
+<tr><td>método e rota</td><td><code>pedido.split(' ')</code></td><td><code>GET</code> e <code>/produtos</code></td></tr>
+<tr><td>status</td><td><code>partes[2].trim().split(' ')[0]</code></td><td><code>404</code></td></tr>
+<tr><td>bytes</td><td><code>partes[2].trim().split(' ')[1]</code></td><td><code>88</code> — ou <code>-</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Status → o que significa → quando aparece</caption>
+<thead>
+<tr><th>Status</th><th>O que significa</th><th>Quando aparece no log</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>a resposta foi entregue</td><td>a visita normal</td></tr>
+<tr><td><code>201</code></td><td>algo foi criado</td><td>o <code>POST /carrinho</code> deu certo</td></tr>
+<tr><td><code>204</code></td><td>deu certo e não tem corpo</td><td>um <code>DELETE</code></td></tr>
+<tr><td><code>304</code></td><td>o cliente já tinha a versão boa</td><td>o navegador usou o cache</td></tr>
+<tr><td><code>404</code></td><td>a rota não existe</td><td>link velho, produto apagado</td></tr>
+<tr><td><code>422</code></td><td>o pedido veio incompleto</td><td>formulário sem preço</td></tr>
+<tr><td><code>500</code></td><td>o servidor quebrou</td><td>exceção dentro do handler</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável → conserto</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>linhas: 13</code> num arquivo de 12</td><td>a quebra de linha final virou item</td><td><code>trimEnd()</code> antes do <code>split</code></td></tr>
+<tr><td><code>bytes: NaN</code></td><td>algum campo de tamanho é <code>-</code></td><td><code>Number(x) || 0</code></td></tr>
+<tr><td><code>linhas: 11</code> num arquivo de 12</td><td>a última linha veio sem <code>\n</code></td><td>processar a sobra no <code>'end'</code></td></tr>
+<tr><td>uma linha do log some da conta</td><td><code>analisar</code> devolveu <code>null</code></td><td>contar as descartadas à parte</td></tr>
+<tr><td>a memória sobe junto com o arquivo</td><td><code>readFileSync</code> num log grande</td><td><code>createReadStream</code></td></tr>
+<tr><td>o ranking muda de ordem entre execuções</td><td>empate sem critério</td><td><code>|| a[0].localeCompare(b[0])</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para o arquivo não contar a quebra de linha final como uma linha vazia:
+<code>const linhas = texto.<input data-answer="trimEnd">().split('\n');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para guardar o pedaço que sobrou para o próximo <code>data</code>:
+<code>sobra = partes.<input data-answer="pop">();</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que o <code>split(' ')</code> não serve para ler a linha do log?</p>
+<label><input type="radio" name="q1"> Porque o Node não aceita espaço como separador</label>
+<label><input type="radio" name="q1"> Porque a data e o pedido têm espaço dentro deles</label>
+<label><input type="radio" name="q1"> Porque o log usa vírgulas, não espaços</label>
+<label><input type="radio" name="q1"> Porque a linha é grande demais para o <code>split</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que <code>analisar</code> deve fazer com uma linha fora do formato?</p>
+<label><input type="radio" name="q2"> Lançar um erro e parar o programa</label>
+<label><input type="radio" name="q2"> Imprimir a linha e sair com código 1</label>
+<label><input type="radio" name="q2"> Devolver <code>null</code> e deixar quem chamou decidir</label>
+<label><input type="radio" name="q2"> Ignorar o arquivo inteiro a partir dali</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um log de acesso é uma linha por pedido, com IP, data, pedido, status e bytes — sempre na mesma
+  ordem.</li>
+  <li><code>split(' ')</code> quebra a data no meio; <code>split('"')</code> isola o pedido e é o separador
+  estável do formato.</li>
+  <li><code>analisar</code> traduz a linha em objeto ou devolve <code>null</code>: ela não imprime e não
+  decide nada.</li>
+  <li>O stream entrega pedaços que não respeitam a linha; a sobra guarda o que veio depois da última
+  quebra.</li>
+  <li>O que resta na sobra no <code>'end'</code> é a última linha, e ela precisa ser contada.</li>
+  <li>Contar em objeto é <code>contagem[chave] = (contagem[chave] || 0) + 1</code>, e o ranking é
+  <code>Object.entries(…).sort((a, b) =&gt; b[1] - a[1])</code>.</li>
+  <li>O número de bytes pode vir como <code>-</code>: <code>Number(x) || 0</code> evita que um campo
+  desconhecido estrague a soma inteira.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

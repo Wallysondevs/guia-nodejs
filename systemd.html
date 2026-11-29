@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>systemd | Guia Node.js</title>
+<meta name="description" content="systemd no Node.js: a unit com ExecStart, WorkingDirectory e Environment, os comandos systemctl do dia a dia, o log no journalctl e o desligamento com SIGTERM.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">systemd</span></h1>
+<p class="intro">A Ana fez o <a href="deploy.html">deploy</a>: o código está no servidor, o
+<code>npm ci</code> rodou, o <code>curl /saude</code> respondeu <code>200</code>. Ela fechou o terminal e foi
+tomar café. Quando voltou, o <code>curl</code> não respondia mais. O motivo é o mesmo de sempre, só que
+agora com nome: o processo era <strong>filho do terminal</strong> — quando a sessão acabou, ele foi junto. O
+que falta não é um programa melhor nem um código novo: é alguém que abra a loja de manhã, anote o que
+aconteceu e reabra se ela cair. No Linux, esse alguém se chama systemd.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um processo iniciado na mão morre quando a sessão termina.</li>
+  <li>As três seções de uma unit: <code>[Unit]</code>, <code>[Service]</code> e <code>[Install]</code>.</li>
+  <li>Por que <code>ExecStart</code> precisa de caminho absoluto e <code>WorkingDirectory</code> resolve o resto.</li>
+  <li>Como <code>Environment=</code> entrega <code>PORT</code> e <code>NODE_ENV</code> sem tocar no código.</li>
+  <li>Os quatro comandos do dia a dia: <code>daemon-reload</code>, <code>start</code>, <code>enable</code> e <code>status</code>.</li>
+  <li>Onde o log vai parar e como ler com <code>journalctl -u</code>.</li>
+  <li>O que <code>Restart=on-failure</code> reinicia — e o que ele deixa quieto de propósito.</li>
+</ul>
+</div>
+
+<h2>A ideia: o gerente que abre a loja todos os dias</h2>
+<p>Pense numa loja de rua. O dono não dorme no balcão: ele contrata um gerente que abre a porta às oito,
+liga as luzes, anota no livro quem entrou e, se a energia cair, religa o disjuntor. O dono aparece quando
+quer. A loja funciona porque <strong>existe alguém lá</strong>, não porque o dono é dedicado.</p>
+<p>O systemd é esse gerente, e ele já está instalado em quase toda distribuição Linux — não é um programa
+que você instala para o Node, é o gerenciador de serviços do sistema. Ele recebe uma ficha de instruções (a
+<em>unit</em>), abre o processo quando a máquina liga, guarda a saída dele num livro (o <em>journal</em>) e
+reabre se o processo morrer. Você entrega a ficha uma vez; o gerente trabalha todos os dias.</p>
+<p>A ficha tem nome e lugar: um arquivo terminado em <code>.service</code> dentro de
+<code>/etc/systemd/system/</code>. O nome do arquivo é o nome do serviço — <code>loja.service</code> vira
+<code>systemctl status loja</code>. E o conteúdo é texto puro, sem código: oito ou dez linhas que respondem
+“o que é isso”, “como se roda” e “quando começar”.</p>
+
+<h2>1. O que o terminal não faz</h2>
+<p>Todo processo nasce filho de alguém. Quando você digita <code>npm start</code>, o processo Node é filho
+do seu shell; quando o shell fecha, o sistema manda um sinal de “a sessão acabou” para os filhos, e eles
+morrem. A transcrição abaixo é de um servidor de verdade — a caixa desta aula não tem sessão para fechar:</p>
+<pre class="term">ana@192.0.2.10:~$ cd loja &amp;&amp; node app.js &amp;
+[1] 1187
+ana@192.0.2.10:~$ exit
+logout
+Connection to 192.0.2.10 closed.
+# ...e o processo 1187 morreu junto com a sessão
+ana@192.0.2.10:~$ curl -s http://127.0.0.1:3000/saude
+curl: (7) Failed to connect to 127.0.0.1 port 3000: Connection refused</pre>
+<p>O <code>&amp;</code> no fim coloca o processo em segundo plano, mas não o salva: ele continua na mesma
+sessão. Existe <code>nohup</code> e existe <code>screen</code>, e os dois funcionam — só que nenhum deles
+resolve as outras três perguntas: quem sobe o processo depois de um reboot, quem reinicia quando ele cai e
+onde fica o log. Fazer isso na mão todo dia é o que o systemd existe para evitar.</p>
+
+<h2>2. A unit: três seções</h2>
+<p>A ficha tem três blocos, e cada um responde uma pergunta diferente. Abaixo, o arquivo escrito na caixa
+com <code>cat &gt; … &lt;&lt;'FIM'</code> e lido de volta com <code>cat</code> — isso a caixa faz:</p>
+<pre class="term">$ mkdir -p /home/ana/loja
+$ cat &gt; loja.service &lt;&lt;'FIM'
+[Unit]
+Description=Loja da Ana
+After=network.target
+
+[Service]
+Type=simple
+User=ana
+WorkingDirectory=/home/ana/loja
+Environment=NODE_ENV=production
+Environment=PORT=3000
+ExecStart=/usr/bin/node /home/ana/loja/app.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+FIM
+$ cat loja.service
+[Unit]
+Description=Loja da Ana
+After=network.target
+
+[Service]
+Type=simple
+User=ana
+WorkingDirectory=/home/ana/loja
+Environment=NODE_ENV=production
+Environment=PORT=3000
+ExecStart=/usr/bin/node /home/ana/loja/app.js
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target</pre>
+<p>É só isso: texto, uma chave por linha, sem aspas em volta dos valores. A indentação não importa, a ordem
+dentro da seção também não, e uma linha começando com <code>#</code> é comentário. O systemd lê esse arquivo
+e faz o resto.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>[Unit]</code></dt>
+  <dd>Quem é esse serviço e de quem ele depende. <code>Description</code> é o nome que aparece no
+  <code>systemctl status</code>; <code>After=network.target</code> diz “só comece depois que a rede
+  existir”.</dd>
+  <dt data-n="2"><code>[Service]</code></dt>
+  <dd>A parte que importa: com que usuário, em que pasta, com quais variáveis e qual comando rodar. É aqui
+  que mora 90% dos problemas.</dd>
+  <dt data-n="3"><code>[Install]</code></dt>
+  <dd>Quando este serviço deve subir sozinho no boot. <code>WantedBy=multi-user.target</code> quer dizer
+  “no alvo normal do sistema”, que é o modo multiusuário — sem interface gráfica.</dd>
+</dl>
+
+<h2>3. <code>ExecStart</code> e <code>WorkingDirectory</code>: caminhos absolutos</h2>
+<p>O systemd não roda dentro da pasta do projeto: ele começa a partir da raiz do sistema. Por isso
+<code>ExecStart=node app.js</code> não funciona — não existe <code>/app.js</code>. O caminho do
+<code>node</code> também precisa ser absoluto, e o lugar de descobrir qual é esse caminho é o próprio
+servidor:</p>
+<pre class="term">ana@192.0.2.10:~$ which node
+/usr/bin/node
+ana@192.0.2.10:~$ node --version
+v20.11.1</pre>
+<p>A caixa desta aula não roda <code>which</code>: o bloco acima é a transcrição de um servidor Linux de
+verdade. O comando pergunta ao sistema qual binário o shell encontraria, e a resposta é o caminho que vai
+na unit.</p>
+<p>No servidor da Ana, o Node veio do pacote da distribuição e mora em <code>/usr/bin/node</code> — mas isso
+varia: com <code>nvm</code>, o binário fica em <code>/home/ana/.nvm/versions/node/v20.11.1/bin/node</code>.
+Se o caminho no arquivo não for o do binário real, o serviço falha com <code>status=203/EXEC</code>, que é
+o “não consegui executar isso” do systemd.</p>
+<p>Com <code>WorkingDirectory=/home/ana/loja</code>, o processo começa dentro da pasta do projeto, e o resto
+do código pode continuar usando caminhos relativos como <code>./dados/pedidos.json</code>. Essa é a divisão
+que funciona: o <strong>comando</strong> é absoluto, os <strong>dados</strong> são relativos à pasta de
+trabalho.</p>
+<pre class="term">$ node /home/ana/loja/servidor.js
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/servidor.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}</pre>
+<p>Essa é a versão Node do mesmo erro: o arquivo no <code>ExecStart</code> não existe. Repare no
+<code>requireStack: []</code> vazio — ninguém pediu esse módulo de dentro do código, ele foi o ponto de
+partida. Quase sempre é nome trocado (<code>servidor.js</code> em vez de <code>app.js</code>) ou
+<code>WorkingDirectory</code> diferente da pasta onde o arquivo está.</p>
+
+<h2>4. <code>Environment=</code>: o que o serviço injeta</h2>
+<p>O systemd não adivinha configuração: ele entrega exatamente o que está na ficha. No arquivo acima são
+duas linhas, <code>NODE_ENV=production</code> e <code>PORT=3000</code>, e o processo lê as duas como se
+alguém tivesse digitado no terminal. O programa que mostra o que o processo enxerga é este:</p>
+<pre class="term">console.log('USER:', process.env.USER);
+console.log('PORT:', process.env.PORT);
+console.log('NODE_ENV:', process.env.NODE_ENV);
+
+$ node lerAmbiente.js
+USER: ana
+PORT: undefined
+NODE_ENV: development</pre>
+<p>Essa é a saída real da caixa: o usuário é <code>ana</code>, <code>PORT</code> não existe e
+<code>NODE_ENV</code> vale <code>development</code>. No servidor, com a unit acima no ar, as três linhas
+mudam — e as três mudam <em>por causa da ficha</em>, não do código:</p>
+<pre class="term">USER: ana
+PORT: 3000
+NODE_ENV: production</pre>
+<p>Duas armadilhas moram aqui. A primeira: variável escrita com espaço em volta do <code>=</code>
+(<code>Environment = PORT=3000</code>) é <strong>ignorada em silêncio</strong> pelo systemd. A segunda:
+segredo não vai na unit, porque a unit é legível e vai parar no <code>systemctl cat</code>. Para senha e
+token existe <code>EnvironmentFile=/etc/loja.env</code>, um arquivo à parte com permissão
+<code>600</code> e dono <code>root</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Environment=PORT=3000</code></dt>
+  <dd>Uma variável por linha, sem aspas e sem espaço antes do nome. O valor chega como texto — o
+  <code>Number(...)</code> do código continua sendo necessário.</dd>
+  <dt data-n="2"><code>process.env.USER</code></dt>
+  <dd>Vem de <code>User=ana</code>: o processo roda com o usuário <code>ana</code>, não com
+  <code>root</code>. Menos poder para o programa é menos estrago quando ele é invadido.</dd>
+  <dt data-n="3"><code>process.env.NODE_ENV</code></dt>
+  <dd>Sem a linha na unit, fica o valor que já existir no ambiente (na caixa, <code>development</code>). Em
+  produção, quem define é a ficha — e é isso que muda o comportamento do seu código.</dd>
+</dl>
+
+<h2>5. Os quatro comandos do dia a dia</h2>
+<p>Depois de escrever a unit em <code>/etc/systemd/system/loja.service</code>, a rotina é sempre a mesma. A
+transcrição abaixo é de um servidor de verdade; a caixa desta aula não roda <code>systemctl</code> nem
+<code>sudo</code>:</p>
+<pre class="term">ana@192.0.2.10:~$ sudo cp loja.service /etc/systemd/system/loja.service
+ana@192.0.2.10:~$ sudo systemctl daemon-reload
+ana@192.0.2.10:~$ sudo systemctl enable --now loja
+Created symlink /etc/systemd/system/multi-user.target.wants/loja.service → /etc/systemd/system/loja.service.
+ana@192.0.2.10:~$ systemctl status loja
+● loja.service - Loja da Ana
+     Loaded: loaded (/etc/systemd/system/loja.service; enabled; preset: enabled)
+     Active: active (running) since Sat 2024-11-30 09:14:02 -03; 5s ago
+   Main PID: 1187 (node)
+      Tasks: 7 (limit: 3830)
+     Memory: 42.1M
+        CPU: 121ms
+     CGroup: /system.slice/loja.service
+             └─1187 /usr/bin/node /home/ana/loja/app.js
+
+Nov 30 09:14:02 loja systemd[1]: Started loja.service - Loja da Ana.</pre>
+<p>O <code>daemon-reload</code> é o comando que mais se esquece. O systemd guarda as units em memória; se
+você editar o arquivo e só reiniciar, ele reinicia <strong>a versão antiga</strong>. Toda edição de unit
+termina com <code>daemon-reload</code>. O <code>enable --now</code> são dois comandos em um: cria o link do
+boot (<code>enable</code>) e já sobe agora (<code>start</code>).</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos que você vai digitar</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>sudo systemctl daemon-reload</code></td><td>relê os arquivos de unit do disco</td><td>depois de editar ou criar a unit</td></tr>
+<tr><td><code>sudo systemctl enable --now loja</code></td><td>liga no boot e sobe agora</td><td>na primeira vez</td></tr>
+<tr><td><code>sudo systemctl restart loja</code></td><td>para e sobe de novo</td><td>depois de um deploy</td></tr>
+<tr><td><code>sudo systemctl stop loja</code></td><td>manda SIGTERM e espera</td><td>para desligar de propósito</td></tr>
+<tr><td><code>systemctl status loja</code></td><td>estado, PID e as últimas linhas do log</td><td>quando algo não responde</td></tr>
+<tr><td><code>systemctl is-active loja</code></td><td>imprime <code>active</code> ou <code>failed</code></td><td>dentro de script</td></tr>
+<tr><td><code>systemctl cat loja</code></td><td>mostra o arquivo que está valendo</td><td>quando “o arquivo está certo”</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>6. O log: <code>journalctl -u loja</code></h2>
+<p>Todo <code>console.log</code> do processo vira uma linha do journal, com data, nome da unit e o PID. O
+programa abaixo imprime a linha de boot que a Ana colocou no começo do servidor:</p>
+<pre class="term">const porta = Number(process.env.PORT) || 3000;
+const ambiente = process.env.NODE_ENV || 'development';
+
+console.log(`[boot] porta=${porta} ambiente=${ambiente} pid=${process.pid}`);
+
+$ node boot.js
+[boot] porta=3000 ambiente=development pid=4242</pre>
+<p>Na caixa, o PID é o que o motor inventou e o ambiente é <code>development</code>. No servidor, a mesma
+linha sai com o PID real e com <code>production</code>, carimbada pelo journal:</p>
+<pre class="term">ana@192.0.2.10:~$ journalctl -u loja -n 3
+Nov 30 09:14:02 loja node[1187]: [boot] porta=3000 ambiente=production pid=1187
+Nov 30 09:16:41 loja systemd[1]: Stopping loja.service - Loja da Ana...
+Nov 30 09:16:41 loja node[1187]: [stop] recebi SIGTERM, fechando o servidor</pre>
+<p>As opções que resolvem o dia a dia são poucas: <code>-u loja</code> filtra pela unit,
+<code>-f</code> acompanha como o <code>tail -f</code>, <code>-n 50</code> mostra as últimas 50 linhas,
+<code>--since "10 min ago"</code> recorta por tempo e <code>-p err</code> mostra só erro. Sem
+<code>-u</code>, o journal mostra o sistema inteiro — útil uma vez, barulhento sempre.</p>
+<p>Essa é a diferença prática em relação ao notebook, onde o log era o que estava na tela do terminal. Ali,
+fechar a janela apagava a história. Aqui a história fica, com data e hora, e é ela que responde “o que
+aconteceu às 9h16?” muito depois das 9h16.</p>
+
+<h2>7. <code>Restart=on-failure</code>: reabrir quando cai</h2>
+<p>Com a linha <code>Restart=on-failure</code> na unit, o gerente reabre a loja quando o processo termina
+mal: código de saída diferente de zero, morte por sinal ou estouro de tempo. Se o processo terminar com
+<code>0</code>, o systemd entende que era isso mesmo que você queria e deixa parado. O
+<code>RestartSec=3</code> é a pausa entre a queda e a nova tentativa — três segundos para não martelar o
+disco.</p>
+<p>A transcrição mostra um erro de código derrubando o serviço em série. O systemd tenta cinco vezes em
+poucos segundos e então desiste, para não ficar reiniciando para sempre:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl status loja
+● loja.service - Loja da Ana
+     Loaded: loaded (/etc/systemd/system/loja.service; enabled; preset: enabled)
+     Active: activating (auto-restart) (Result: exit-code) since Sat 2024-11-30 09:20:11 -03; 2s ago
+    Process: 1214 ExecStart=/usr/bin/node /home/ana/loja/app.js (code=exited, status=1/FAILURE)
+   Main PID: 1214 (code=exited, status=1/FAILURE)
+
+ana@192.0.2.10:~$ journalctl -u loja -n 4
+Nov 30 09:20:11 loja systemd[1]: loja.service: Main process exited, code=exited, status=1/FAILURE
+Nov 30 09:20:11 loja systemd[1]: loja.service: Failed with result 'exit-code'.
+Nov 30 09:20:11 loja systemd[1]: loja.service: Scheduled restart job, restart counter is at 5.
+Nov 30 09:20:11 loja systemd[1]: loja.service: Start request repeated too quickly.</pre>
+<p>“Start request repeated too quickly” quer dizer que o limite de tentativas estourou. O serviço fica em
+<code>failed</code> até alguém olhar — e é bom que fique: reiniciar para sempre esconde o erro em vez de
+mostrá-lo. Depois de corrigir a causa, um <code>sudo systemctl reset-failed loja</code> zera o contador e o
+próximo <code>start</code> funciona.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada política de <code>Restart=</code> faz</caption>
+<thead>
+<tr><th>Valor</th><th>Reinicia quando</th><th>Uso típico</th></tr>
+</thead>
+<tbody>
+<tr><td><code>no</code> (padrão)</td><td>nunca</td><td>tarefa que roda uma vez e acaba</td></tr>
+<tr><td><code>on-failure</code></td><td>saída diferente de 0, sinal, timeout</td><td>servidor HTTP: o caso da Ana</td></tr>
+<tr><td><code>always</code></td><td>sempre, inclusive saída 0</td><td>quando sair com 0 também é acidente</td></tr>
+<tr><td><code>on-abnormal</code></td><td>só sinal e timeout</td><td>quando erro de configuração deve parar tudo</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>8. Parar com calma: o SIGTERM do <code>systemctl stop</code></h2>
+<p>Quando você roda <code>systemctl stop loja</code> (ou <code>restart</code>), o systemd manda
+<strong>SIGTERM</strong> para o processo e espera. O Node, sem nenhum tratamento, morre na hora — e uma
+requisição que estava sendo respondida é cortada no meio. O jeito de evitar isso é o mesmo da aula
+<a href="sinais.html">Sinais</a>: registrar um handler que fecha o servidor em vez de morrer com ele aberto.</p>
+<p><strong>Transcrição:</strong> a caixa desta aula não tem <code>process.on</code> e não recebe sinal
+nenhum, então o bloco abaixo saiu de um servidor com Node de verdade — é o handler que a Ana usa:</p>
+<pre class="term">process.on('SIGTERM', () =&gt; {
+  console.log('[stop] recebi SIGTERM, fechando o servidor');
+  servidor.close(() =&gt; {
+    console.log('[stop] servidor fechado, saindo com 0');
+    process.exit(0);
+  });
+});</pre>
+<p>A sequência inteira no journal, vista de fora, tem quatro linhas e conta a história do desligamento:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl stop loja
+ana@192.0.2.10:~$ journalctl -u loja -n 4
+Nov 30 09:16:41 loja systemd[1]: Stopping loja.service - Loja da Ana...
+Nov 30 09:16:41 loja node[1187]: [stop] recebi SIGTERM, fechando o servidor
+Nov 30 09:16:41 loja node[1187]: [stop] servidor fechado, saindo com 0
+Nov 30 09:16:41 loja systemd[1]: Stopped loja.service - Loja da Ana.</pre>
+<p>Se o processo não sair sozinho, o systemd espera <code>TimeoutStopSec</code> (90 segundos por padrão) e
+então manda <strong>SIGKILL</strong>, que não dá escolha. É por isso que o handler precisa ser rápido: parar
+de aceitar conexão, terminar o que está em curso e sair. Trabalho pesado de despedida — compactar banco,
+enviar relatório — não cabe nesses segundos.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:servidor fechado, saindo com 0">
+<p class="try-task"><strong>Missão:</strong> a função <code>desligar</code> só escreve no log e deixa o
+servidor aberto. Feche o servidor dentro dela — a saída tem de terminar com
+<code>servidor fechado, saindo com 0</code>. Aqui quem chama é um <code>setTimeout</code>; no servidor é o
+SIGTERM.</p>
+<pre class="net">
+const http = require('node:http');
+const servidor = http.createServer((req, res) =&gt; res.end('ok'));
+
+function desligar() {
+  console.log('recebi sinal, fechando…');
+}
+
+servidor.listen(3000, () =&gt; {
+  console.log('Loja da Ana no ar');
+  setTimeout(desligar, 10);
+});
+</pre>
+<pre class="out">
+Loja da Ana no ar
+recebi sinal, fechando…
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const servidor = http.createServer((req, res) =&gt; res.end('ok'));
+
+function desligar() {
+  console.log('recebi sinal, fechando…');
+  servidor.close(() =&gt; console.log('servidor fechado, saindo com 0'));
+}
+
+servidor.listen(3000, () =&gt; {
+  console.log('Loja da Ana no ar');
+  setTimeout(desligar, 10);
+});
+</pre>
+</div>
+
+<h2>Formas diferentes de manter o processo vivo</h2>
+<p>Tudo o que o systemd faz — subir no boot, reiniciar quando cai, guardar o log — alguém faz. A diferença é
+quem, e o quanto você consegue ver do que ele fez.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro gerentes para o mesmo processo</caption>
+<thead>
+<tr><th>Forma</th><th>Onde a config mora</th><th>Quando faz sentido</th></tr>
+</thead>
+<tbody>
+<tr><td>systemd</td><td><code>/etc/systemd/system/loja.service</code></td><td>servidor Linux próprio: já está lá, sem instalar nada</td></tr>
+<tr><td>pm2</td><td><code>ecosystem.config.js</code> + <code>pm2 save</code></td><td>vários processos, escala e reload sem downtime</td></tr>
+<tr><td>docker</td><td><code>--restart=unless-stopped</code> no <code>run</code></td><td>quando o ambiente precisa ser idêntico em toda máquina</td></tr>
+<tr><td>plataforma (PaaS)</td><td>painel ou <code>Procfile</code></td><td>quando você não quer administrar a máquina</td></tr>
+</tbody>
+</table>
+</div>
+<p>O pm2 é o mais parecido com o systemd em espírito, e o mais diferente em detalhe: ele também reinicia e
+também guarda log, mas quem sobe o pm2 no boot é… o systemd. Em servidor próprio, a resposta mais simples
+costuma ser a certa: uma unit, quatro comandos e o journal que já está instalado.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o serviço sobe e cai com <code>status=203/EXEC</code></strong>
+<p>O caminho do Node na unit não existe naquela máquina — às vezes porque o Node veio do <code>nvm</code> e
+mora na pasta do usuário:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl status loja
+● loja.service - Loja da Ana
+     Loaded: loaded (/etc/systemd/system/loja.service; enabled; preset: enabled)
+     Active: activating (auto-restart) (Result: exit-code) since Sat 2024-11-30 09:31:04 -03; 1s ago
+    Process: 1263 ExecStart=/usr/bin/node /home/ana/loja/app.js (code=exited, status=203/EXEC)</pre>
+<p><code>203/EXEC</code> é “não consegui executar esse binário”: caminho errado, arquivo sem permissão de
+execução ou interpretador inexistente. O conserto é <code>which node</code> no servidor e a correção da
+linha <code>ExecStart</code> — seguida de <code>daemon-reload</code> e <code>restart</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>daemon-reload</code> esquecido</strong>
+<p>A Ana mudou o <code>PORT</code> de 3000 para 8080 na unit, reiniciou e continuou na 3000. O systemd está
+rodando o arquivo que leu antes:</p>
+<pre class="term">ana@192.0.2.10:~$ sudo systemctl restart loja
+Warning: The unit file, source configuration file or drop-ins of loja.service changed on disk.
+Run 'systemctl daemon-reload' to reload units.
+ana@192.0.2.10:~$ systemctl cat loja | grep PORT
+Environment=PORT=8080
+ana@192.0.2.10:~$ curl -s http://127.0.0.1:3000/saude
+{"ok":true,"versao":"1.0.0"}</pre>
+<p>O próprio systemd avisa no <code>restart</code>: “a unit mudou no disco, rode daemon-reload”. O
+<code>systemctl cat</code> mostra o arquivo novo e o processo continua com o antigo — as duas coisas são
+verdade ao mesmo tempo, e é por isso que o aviso existe.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a variável com espaço que ninguém leu</strong>
+<p>A linha foi escrita como <code>Environment = PORT=8080</code>, com espaço antes do <code>=</code>. O
+systemd ignora a linha sem reclamar, e o código cai no padrão:</p>
+<pre class="term">$ node lerAmbiente.js
+USER: ana
+PORT: undefined
+NODE_ENV: development</pre>
+<p><code>PORT: undefined</code> com a variável “escrita” na unit é a assinatura desse erro. O
+<code>Environment=</code> precisa começar na coluna 1, sem espaço em volta do sinal de igual. Para conferir o
+que o processo realmente recebeu: <code>systemctl show loja -p Environment</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: sai com 0 e o <code>Restart=on-failure</code> não reinicia</strong>
+<p>O código tem um <code>process.exit(0)</code> no meio de um tratamento de erro — “saída limpa” — e o
+serviço fica parado:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl status loja
+● loja.service - Loja da Ana
+     Loaded: loaded (/etc/systemd/system/loja.service; enabled; preset: enabled)
+     Active: inactive (dead) since Sat 2024-11-30 10:02:19 -03; 4min ago
+    Process: 1301 ExecStart=/usr/bin/node /home/ana/loja/app.js (code=exited, status=0/SUCCESS)</pre>
+<p><code>status=0/SUCCESS</code> e <code>inactive (dead)</code>: para o systemd, o programa fez o que devia
+e saiu. O conserto é no código — erro se resolve com erro —, não na política de reinício. Trocar para
+<code>Restart=always</code> esconde o problema e reinicia a loja a cada saída limpa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a pasta de trabalho que não existe</strong>
+<p><code>WorkingDirectory</code> apontando para um caminho que foi renomeado no deploy. O processo nem
+chega a rodar:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl status loja
+● loja.service - Loja da Ana
+     Loaded: loaded (/etc/systemd/system/loja.service; enabled; preset: enabled)
+     Active: failed (Result: exit-code) since Sat 2024-11-30 10:11:03 -03; 8s ago
+    Process: 1344 ExecStart=/usr/bin/node /home/ana/loja/app.js (code=exited, status=200/CHDIR)</pre>
+<p><code>200/CHDIR</code> é “não consegui entrar nessa pasta”. Confira o caminho com <code>ls</code> e
+lembre que, no deploy por pasta versionada, o <code>WorkingDirectory</code> deve apontar para o atalho
+(<code>/home/ana/loja</code>), não para a pasta da versão.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As chaves da unit que importam</caption>
+<thead>
+<tr><th>Chave</th><th>Para que serve</th><th>Erro comum</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Description</code></td><td>nome legível no <code>status</code></td><td>deixar em branco e ver só <code>loja.service</code></td></tr>
+<tr><td><code>ExecStart</code></td><td>comando absoluto que inicia o processo</td><td>caminho relativo, ou Node do <code>nvm</code></td></tr>
+<tr><td><code>WorkingDirectory</code></td><td>pasta onde o processo começa</td><td>apontar para a pasta da versão, não para o atalho</td></tr>
+<tr><td><code>User</code></td><td>usuário sem privilégio que roda o serviço</td><td>rodar como <code>root</code> “para funcionar”</td></tr>
+<tr><td><code>Environment</code></td><td>variáveis entregues ao processo</td><td>espaço em volta do <code>=</code></td></tr>
+<tr><td><code>Restart</code></td><td>quando reiniciar sozinho</td><td><code>always</code> escondendo saída limpa</td></tr>
+<tr><td><code>WantedBy</code></td><td>em que alvo o <code>enable</code> se pendura</td><td>omitir e o serviço não subir no boot</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde olhar quando o serviço não sobe</caption>
+<thead>
+<tr><th>Comando</th><th>Responde</th></tr>
+</thead>
+<tbody>
+<tr><td><code>systemctl status loja</code></td><td>está ativo? com que código saiu? quais as últimas linhas?</td></tr>
+<tr><td><code>journalctl -u loja -n 50</code></td><td>o que o processo escreveu antes de cair</td></tr>
+<tr><td><code>systemctl cat loja</code></td><td>qual arquivo está valendo de verdade</td></tr>
+<tr><td><code>systemctl show loja -p Environment</code></td><td>o que o processo recebeu de variável</td></tr>
+<tr><td><code>systemctl is-enabled loja</code></td><td>sobe no boot?</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>status=203/EXEC</code></td><td>binário do <code>ExecStart</code> não existe</td><td><code>which node</code> e corrigir o caminho</td></tr>
+<tr><td><code>status=200/CHDIR</code></td><td>pasta do <code>WorkingDirectory</code> não existe</td><td>conferir o caminho do deploy</td></tr>
+<tr><td><code>status=1/FAILURE</code> em série</td><td>erro no código, na primeira linha</td><td><code>journalctl -u loja</code> e corrigir a causa</td></tr>
+<tr><td>“repeated too quickly”</td><td>limite de reinícios estourado</td><td>corrigir e <code>reset-failed</code></td></tr>
+<tr><td>unit nova, comportamento velho</td><td><code>daemon-reload</code> esquecido</td><td><code>daemon-reload</code> + <code>restart</code></td></tr>
+<tr><td>log vazio no journal</td><td>a saída vai para outro lugar, ou o serviço nem rodou</td><td><code>status</code> primeiro, journal depois</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a chave que diz o comando a executar:
+<code><input data-answer="ExecStart">=/usr/bin/node /home/ana/loja/app.js</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o comando que relê as units do disco:
+<code>sudo systemctl <input data-answer="daemon-reload"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que <code>ExecStart=node app.js</code> não funciona numa unit?</p>
+<label><input type="radio" name="q1"> Porque o systemd não aceita argumentos</label>
+<label><input type="radio" name="q1"> Porque o systemd começa na raiz e não procura o <code>node</code> no PATH do seu shell</label>
+<label><input type="radio" name="q1"> Porque o <code>app.js</code> precisa de permissão de execução</label>
+<label><input type="radio" name="q1"> Porque só <code>npm start</code> pode ser usado</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Você editou a unit e rodou <code>systemctl restart loja</code>. O comportamento continua o antigo. O que faltou?</p>
+<label><input type="radio" name="q2"> Reiniciar a máquina</label>
+<label><input type="radio" name="q2"> Rodar <code>systemctl enable loja</code></label>
+<label><input type="radio" name="q2"> Rodar <code>systemctl daemon-reload</code> antes do restart</label>
+<label><input type="radio" name="q2"> Nada: mudança de unit só vale no próximo boot</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O serviço terminou com <code>status=0/SUCCESS</code> e ficou <code>inactive (dead)</code>, mesmo com <code>Restart=on-failure</code>. Por quê?</p>
+<label><input type="radio" name="q3"> Porque saída 0 não é falha: o systemd entende que o fim era esperado</label>
+<label><input type="radio" name="q3"> Porque o <code>RestartSec</code> é curto demais</label>
+<label><input type="radio" name="q3"> Porque o usuário <code>ana</code> não tem permissão de reiniciar</label>
+<label><input type="radio" name="q3"> Porque falta <code>WantedBy</code> na seção <code>[Install]</code></label>
+</div>
+
+<h2>Missão final: escrever a unit na caixa</h2>
+<p>A unit da caixa está incompleta: <code>ExecStart</code> com caminho relativo e nenhuma política de
+reinício. Sua tarefa é escrever o arquivo com <code>ExecStart=/usr/bin/node /home/ana/loja/app.js</code> e
+<code>Restart=on-failure</code>, e ler de volta com <code>cat</code>.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:ExecStart=/usr/bin/node /home/ana/loja/app.js;;texto:Restart=on-failure">
+<p class="try-task"><strong>Missão:</strong> reescreva o <code>loja.service</code> com as duas linhas que
+faltam e confirme com <code>cat loja.service</code>. O <code>cat</code> tem de mostrar
+<code>ExecStart=/usr/bin/node /home/ana/loja/app.js</code> e <code>Restart=on-failure</code>.</p>
+<pre class="net">
+cat &gt; loja.service &lt;&lt;'FIM'
+[Service]
+User=ana
+WorkingDirectory=/home/ana/loja
+ExecStart=node app.js
+FIM
+cat loja.service
+</pre>
+<pre class="out">
+$ cat &gt; loja.service &lt;&lt;'FIM'
+$ cat loja.service
+[Service]
+User=ana
+WorkingDirectory=/home/ana/loja
+ExecStart=node app.js
+</pre>
+<pre class="solucao">
+cat &gt; loja.service &lt;&lt;'FIM'
+[Service]
+User=ana
+WorkingDirectory=/home/ana/loja
+Environment=NODE_ENV=production
+Environment=PORT=3000
+ExecStart=/usr/bin/node /home/ana/loja/app.js
+Restart=on-failure
+RestartSec=3
+FIM
+cat loja.service
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Processo iniciado no terminal morre com a sessão; quem o mantém vivo é um supervisor, e no Linux ele já vem instalado.</li>
+  <li>A unit é um arquivo de texto em <code>/etc/systemd/system/loja.service</code>, com <code>[Unit]</code>, <code>[Service]</code> e <code>[Install]</code>.</li>
+  <li><code>ExecStart</code> usa caminho absoluto para o binário e para o script; <code>WorkingDirectory</code> resolve os caminhos relativos do código.</li>
+  <li><code>Environment=</code> entrega <code>PORT</code> e <code>NODE_ENV</code>; segredo vai em <code>EnvironmentFile=</code>, nunca na unit.</li>
+  <li>Toda edição de unit termina em <code>daemon-reload</code> + <code>restart</code>; <code>enable</code> é o que faz subir no boot.</li>
+  <li><code>journalctl -u loja -f</code> é o log do serviço, com data e PID; <code>systemctl status</code> mostra o estado e as últimas linhas.</li>
+  <li><code>Restart=on-failure</code> não reinicia saída 0, e o limite de tentativas estoura em “repeated too quickly” — o erro é para ser visto.</li>
+  <li><code>systemctl stop</code> manda SIGTERM: com handler, o servidor fecha com calma; sem ele, a conexão em curso é cortada.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

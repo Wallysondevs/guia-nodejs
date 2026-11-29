@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>require | Guia Node.js</title>
+<meta name="description" content="Como o require acha o arquivo: ./ e ../, módulos embutidos, pacotes, JSON já convertido, o cache e a leitura do erro Cannot find module — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">require</span></h1>
+<p class="intro">A Ana criou o <code>preco.js</code>, escreveu <code>require('preco')</code> no
+<code>app.js</code> e recebeu <code>Cannot find module 'preco'</code> — com o arquivo ali, na mesma pasta,
+escrito do jeito certo. O que faltava eram dois caracteres: o <code>./</code>. Nesta aula você vai ver o que
+o <code>require</code> faz com o texto que você passa, por que <code>'preco'</code> e
+<code>'./preco'</code> são pedidos completamente diferentes, como ele acha JSON e pacotes, e por que o
+mesmo arquivo nunca roda duas vezes.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>require('preco')</code> não acha o arquivo e <code>require('./preco')</code> acha.</li>
+  <li>Os quatro tipos de nome: <code>./</code>, <code>../</code>, <code>node:fs</code> e <code>picocolors</code>.</li>
+  <li>Que o caminho relativo é relativo ao <em>arquivo</em>, não à pasta do terminal.</li>
+  <li>Como o <code>require('./dados/produtos.json')</code> já devolve o objeto pronto.</li>
+  <li>Que a extensão <code>.js</code> é completada sozinha — e quando escrever ela inteira.</li>
+  <li>O cache: o módulo roda uma vez e todos recebem o mesmo objeto.</li>
+  <li>Como ler <code>Cannot find module</code> e o <code>Require stack</code> sem se perder.</li>
+</ul>
+</div>
+
+<h2>A ideia: o nome na etiqueta não é o endereço</h2>
+<p>O correio da cidade da Ana funciona com uma regra simples: se a etiqueta diz só “Joana”, a carta vai para
+a caixa central de encomendas, onde ficam os remetentes cadastrados. Se diz “aqui, na minha sala, Joana”, a
+carta fica no prédio. Se diz “um andar acima, Joana”, sobe um andar. O nome é o mesmo; o que muda o destino
+é o começo da etiqueta.</p>
+<p><code>require</code> é esse correio, e o texto que você passa é a etiqueta. Sem <code>./</code>,
+<code>require('preco')</code> quer dizer “uma encomenda chamada <code>preco</code>, da caixa central” — a
+pasta <code>node_modules</code>, onde ficam os pacotes instalados. Com <code>./</code>,
+<code>require('./preco')</code> quer dizer “o <code>preco</code> que está aqui do meu lado”. O arquivo é o
+mesmo; o pedido é outro. É por isso que o erro do começo da aula não falava de arquivo inexistente: falava
+de encomenda não encontrada na caixa central.</p>
+<p>Tem mais duas etiquetas nesse correio. <code>node:fs</code> é o departamento interno da empresa — os
+módulos que vêm dentro do Node e nunca precisam ser instalados. E <code>../preco</code> é “um andar acima”:
+a pasta de cima. Com essas quatro formas, você nomeia qualquer arquivo do projeto, e o resto desta aula é
+sobre o que acontece depois que o correio entrega.</p>
+
+<h2>1. O problema: o nome sozinho vai para outro lugar</h2>
+<p>A primeira tentativa da Ana foi a mais natural: o arquivo se chama <code>preco.js</code>, então
+<code>require('preco')</code>. O Node respondeu na hora:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+module.exports = { TAXA };
+
+// app.js
+const preco = require('preco');
+console.log(preco.TAXA);
+
+$ node app.js
+Error: Cannot find module 'preco'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Cannot find module 'preco'</code> é literal: não existe nenhum módulo chamado <code>preco</code>
+para ser encontrado <em>do jeito que foi pedido</em>. O <code>Require stack</code> na linha seguinte mostra
+quem fez o pedido — uma pilha de um item só, o <code>app.js</code>. E a mensagem aparece antes de qualquer
+<code>console.log</code>, porque o <code>require</code> é executado no momento em que a linha é lida: se ele
+falha, o arquivo inteiro nem chega a rodar.</p>
+<p>Trocar <code>'preco'</code> por <code>'./preco'</code> resolve — e é o que a caixa do fim desta seção
+pede. Antes, vale entender o que os dois caracteres mudaram.</p>
+
+<h2>2. <code>./</code> é “aqui”, <code>../</code> é “um andar acima”</h2>
+<p>Um caminho relativo no <code>require</code> é lido a partir da pasta <strong>do arquivo que está
+pedindo</strong> — não da pasta do terminal. A distinção importa quando o programa mora numa subpasta: o
+<code>lib/app.js</code> abaixo precisa subir um nível para achar o <code>preco.js</code>, que está na
+raiz:</p>
+<pre class="term">// preco.js
+const TAXA = 0.1;
+module.exports = { comTaxa: (valor) =&gt; valor * (1 + TAXA) };
+
+// lib/app.js
+const { comTaxa } = require('../preco');
+console.log(comTaxa(100).toFixed(2));
+
+$ ls
+app.js  dados/  lib/  package.json  preco.js
+$ node lib/app.js
+110.00</pre>
+<p>Funcionou com <code>require('../preco')</code>, e o <code>..</code> é “a pasta de cima”: o Node saiu de
+<code>lib/</code> para <code>/home/ana/loja/</code> e achou o <code>preco.js</code>. Se a Ana tivesse
+escrito <code>./preco</code> ali, o Node procuraria <code>/home/ana/loja/lib/preco.js</code> — é exatamente
+esse o erro que a missão final desta aula conserta.</p>
+<p>Duas armadilhas comuns com caminho relativo de <code>require</code>: a primeira é achar que ele é relativo
+à pasta do terminal (não é: é à pasta <em>do arquivo</em>, e por isso um <code>require</code> funciona igual
+não importa de onde você rodou <code>node</code>); a segunda é esquecer que o <code>..</code> sobe um nível
+por vez — de <code>lib/sub/</code> para a raiz são <code>../../preco</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>require</code></dt>
+  <dd>A função que o Node coloca em todo arquivo <code>.js</code>. Ela recebe um texto (o “nome” do módulo)
+  e devolve o que aquele módulo exportou. Não existe <code>require</code> no navegador: ele é do Node.</dd>
+  <dt data-n="2"><code>'./'</code></dt>
+  <dd>O que decide o destino. <code>./</code> = a pasta deste arquivo; <code>../</code> = a pasta de cima;
+  nada = a caixa central (<code>node_modules</code>). O <code>./</code> não é enfeite de estilo: ele
+  <em>muda</em> a busca.</dd>
+  <dt data-n="3"><code>'preco'</code></dt>
+  <dd>O nome do arquivo sem a extensão. O Node tenta completar com <code>.js</code>, depois
+  <code>.json</code>, e por aí vai — a seção 4 mostra isso acontecendo. Escrever <code>'./preco.js'</code>
+  também funciona e não tenta nada: aponta o arquivo exato.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:110.00">
+<p class="try-task"><strong>Missão:</strong> o <code>app.js</code> pede <code>preco</code> e recebe
+<code>Cannot find module</code>. Corrija o pedido para o arquivo que está na mesma pasta e faça a saída ser
+<code>110.00</code>.</p>
+<pre class="net">
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+module.exports = { comTaxa: (valor) =&gt; valor * (1 + TAXA) };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; preco.js &lt;&lt; 'EOF'
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+Error: Cannot find module 'preco'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+module.exports = { comTaxa: (valor) =&gt; valor * (1 + TAXA) };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('./preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>3. Os quatro tipos de nome</h2>
+<p>Com as quatro formas, você nomeia tudo o que um programa precisa. A que mais confunde é a última: um
+nome sem <code>./</code> que <em>existe</em>, porque foi instalado. O <code>picocolors</code> não vem com o
+Node — alguém precisa baixá-lo antes:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+false
+function</pre>
+<p>O <code>npm install picocolors</code> criou a pasta <code>node_modules/</code> e pôs o pacote lá dentro;
+a partir daí <code>require('picocolors')</code> funciona em qualquer arquivo do projeto — o “correio” acha a
+encomenda na caixa central. As duas linhas do programa mostram o que veio: <code>false</code> é o
+<code>isColorSupported</code> (a caixa do guia não é um terminal colorido) e <code>function</code> confirma
+que o pacote está lá, pronto para usar.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os quatro tipos de nome no <code>require</code></caption>
+<thead>
+<tr><th>Nome</th><th>Onde o Node procura</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>relativo</td><td>a partir da pasta do arquivo que chama</td><td><code>require('./preco')</code>, <code>require('../lib/preco')</code></td></tr>
+<tr><td>absoluto</td><td>no caminho exato, começando em <code>/</code></td><td><code>require('/home/ana/loja/preco.js')</code> — funciona, mas amarra o projeto à máquina</td></tr>
+<tr><td>embutido</td><td>dentro do próprio Node</td><td><code>require('node:fs')</code>, <code>require('node:path')</code></td></tr>
+<tr><td>pacote</td><td><code>node_modules</code>, subindo de pasta em pasta</td><td><code>require('picocolors')</code>, <code>require('ms')</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>4. JSON também entra pelo <code>require</code></h2>
+<p>Aqui está uma economia que muita gente não conhece: o <code>require</code> lê JSON e devolve o objeto
+<strong>já convertido</strong>. Sem <code>fs</code>, sem <code>JSON.parse</code>, sem encoding:</p>
+<pre class="term">// app.js
+const produtos = require('./dados/produtos.json');
+console.log(produtos.length);
+console.log(produtos[0].nome);
+
+$ node app.js
+3
+Caneca</pre>
+<p>Compare com a leitura da aula <a href="ler-arquivo.html">Ler um arquivo</a>: lá foram três passos
+(<code>readFileSync</code> com <code>'utf8'</code>, <code>JSON.parse</code>, uso); aqui, um. E o
+<code>require</code> completa a extensão quando você não escreve nenhuma:</p>
+<pre class="term">// app.js
+const produtos = require('./dados/produtos');
+console.log(produtos[1].nome);
+
+$ node app.js
+Camiseta</pre>
+<p><code>'./dados/produtos'</code> sem <code>.json</code> achou o arquivo porque a extensão é tentada na
+ordem da tabela da seção anterior — primeiro <code>.js</code>, depois <code>.json</code>. É por isso que
+dois arquivos com o mesmo nome e extensões diferentes são uma armadilha: o <code>.js</code> ganha, e o JSON
+nunca é lido.</p>
+<p>Uma diferença que importa no dia a dia: <code>fs.readFileSync</code> vai ao disco <em>toda vez</em> que é
+chamado; o <code>require</code> vai ao disco uma vez e guarda o resultado. Para um arquivo de configuração
+lido no começo do programa, tanto faz; para um arquivo que muda enquanto o programa roda, use
+<code>fs</code> — o <code>require</code> entregaria o valor antigo.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Caneca custa R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> este programa lê o JSON com <code>fs</code> e imprime só a
+quantidade. Troque a leitura pelo <code>require</code> do JSON e imprima o nome e o preço do primeiro
+produto: a saída tem de ser <code>Caneca custa R$ 29.90</code>.</p>
+<pre class="net">
+cat &gt; app.js &lt;&lt; 'EOF'
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log(produtos.length + ' produtos');
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+3 produtos
+</pre>
+<pre class="solucao">
+cat &gt; app.js &lt;&lt; 'EOF'
+const produtos = require('./dados/produtos.json');
+console.log(produtos[0].nome + ' custa R$ ' + produtos[0].preco.toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>5. O arquivo roda uma vez só</h2>
+<p>A segunda chamada de <code>require</code> para o mesmo arquivo não executa nada: ela devolve o que já foi
+guardado. A prova mais direta é um módulo com efeito colateral — um <code>console.log</code> no topo — e um
+contador que ele guarda:</p>
+<pre class="term">// contador.js
+console.log('carreguei o contador');
+let n = 0;
+module.exports = () =&gt; ++n;
+
+// app.js
+const a = require('./contador');
+const b = require('./contador');
+console.log(a());
+console.log(b());
+console.log(a === b);
+
+$ node app.js
+carreguei o contador
+1
+2
+true</pre>
+<p>Três conclusões em três linhas de saída. <code>carreguei o contador</code> apareceu <strong>uma vez</strong>,
+apesar de dois <code>require</code>. Os números saíram <code>1</code> e <code>2</code>, porque as duas
+variáveis apontam para a mesma função, que fecha sobre a mesma variável <code>n</code>.
+<code>a === b</code> deu <code>true</code>: é o mesmo objeto, não uma cópia.</p>
+<p>Isso é o <em>cache de módulos</em>, e ele é por caminho resolvido: <code>'./contador'</code> e
+<code>'./contador.js'</code> caem no mesmo arquivo e, por isso, no mesmo objeto. Já
+<code>'./dados/produtos.json'</code> e <code>'./dados/./produtos.json'</code> também caem no mesmo. O cache
+existe porque montar um módulo custa: ler, compilar e rodar o arquivo uma vez por <code>require</code>
+deixaria qualquer programa lento — e, pior, dois módulos teriam estados diferentes para a mesma coisa (o
+assunto da aula <a href="modulos-proprios.html">Módulos próprios</a>).</p>
+
+<h2>6. Quando o módulo quebra, a pilha conta quem chamou</h2>
+<p>O erro pode vir de dentro do módulo carregado. Quando vem, a pilha mostra os dois arquivos, na ordem
+inversa da leitura: primeiro quem quebrou, depois quem pediu:</p>
+<pre class="term">// preco.js
+const config = null;
+module.exports = { taxa: config.taxa };
+
+// app.js
+const preco = require('./preco');
+console.log(preco);
+
+$ node app.js
+TypeError: Cannot read properties of null (reading 'taxa')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/preco.js:4:33)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Duas linhas <code>at Object.&lt;anonymous&gt;</code>, dois arquivos. A de cima é o
+<code>preco.js</code> — ali está o defeito: <code>config</code> é <code>null</code> e
+<code>null.taxa</code> não existe. A de baixo é o <code>app.js</code>, na linha do <code>require</code>.
+Leia sempre de cima para baixo: a primeira linha é onde o programa parou de verdade.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>TypeError: Cannot read properties of null (reading 'taxa')</code></dt>
+  <dd>O tipo do erro e a operação que falhou: alguém tentou ler a propriedade <code>taxa</code> de um valor
+  <code>null</code>. O nome do arquivo da Ana não aparece aqui — a mensagem fala do defeito, não do
+  projeto.</dd>
+  <dt data-n="2"><code>at Object.&lt;anonymous&gt; (/home/ana/loja/preco.js:4:33)</code></dt>
+  <dd>O caminho completo, a linha e a coluna de onde o erro aconteceu. Repare no
+  <code>/preco.js</code>: o erro foi no módulo, não em quem o carregou. É esse par arquivo:linha que
+  economiza meia hora de procura.</dd>
+  <dt data-n="3"><code>at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)</code></dt>
+  <dd>A chamada que disparou tudo: a linha do <code>require</code>. <code>&lt;anonymous&gt;</code> significa
+  “código que não está dentro de uma função com nome” — o corpo do módulo, no caso. As linhas abaixo, com
+  <code>node:internal/…</code>, são internas do Node e não interessam.</dd>
+</dl>
+
+<h2>Formas diferentes de escrever o mesmo pedido</h2>
+<p>O <code>require</code> aceita mais de uma escrita para o mesmo arquivo. A diferença é quanto você quer
+depender da esperteza do Node.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Escritas do mesmo pedido, e o que cada uma procura</caption>
+<thead>
+<tr><th>Você escreve</th><th>O Node tenta</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>require('./preco')</code></td><td><code>preco.js</code>, depois <code>preco.json</code></td><td>o normal do projeto: curto e suficiente</td></tr>
+<tr><td><code>require('./preco.js')</code></td><td>só esse arquivo</td><td>há um <code>preco.json</code> ao lado e a dúvida é real</td></tr>
+<tr><td><code>require('../lib/preco')</code></td><td>um nível acima, na pasta <code>lib</code></td><td>o módulo mora em subpasta</td></tr>
+<tr><td><code>require('./dados/produtos.json')</code></td><td>o JSON, já convertido em objeto</td><td>dado que não muda durante a execução</td></tr>
+<tr><td><code>require('node:fs')</code></td><td>o módulo embutido</td><td>qualquer coisa de arquivo, caminho, processo</td></tr>
+<tr><td><code>require('picocolors')</code></td><td><code>node_modules/picocolors</code></td><td>pacote instalado com <code>npm install</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a maiúscula que muda tudo</strong>
+<p>No Linux, <code>preco.js</code> e <code>Preco.js</code> são arquivos diferentes. A Ana escreveu o nome
+com maiúscula e o Node não achou:</p>
+<pre class="term">// preco.js
+module.exports = 1;
+
+// app.js
+const p = require('./Preco');
+console.log(p);
+
+$ node app.js
+Error: Cannot find module './Preco'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:11)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem repete o nome <strong>como foi digitado</strong> — <code>'./Preco'</code>, com maiúscula —, e
+é a única pista de que o problema é a caixa das letras. <strong>Como consertar:</strong> copie o nome do
+arquivo da listagem (<code>ls</code>) em vez de digitar de memória. Quem vem do Windows sofre mais aqui: no
+Windows a busca é insensível a maiúsculas, então o mesmo código roda lá e falha aqui.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o caminho é uma pasta</strong>
+<p>O <code>require('./lib')</code> aponta para uma pasta. Na caixa do guia a resposta é curta e feia:</p>
+<pre class="term">// lib/index.js
+module.exports = 1;
+
+// app.js
+const lib = require('./lib');
+console.log(lib);
+
+$ node app.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>EISDIR</code> é “operação ilegal sobre um diretório”: o Node abriu <code>lib</code> e tentou ler
+como se fosse um arquivo. No Node de verdade, <code>require('./lib')</code> até funciona quando existe um
+<code>lib/index.js</code> ou um <code>package.json</code> com <code>main</code> — mas a caixa do guia não
+faz essa parte, e por isso a recomendação vale nos dois lugares. <strong>Como consertar:</strong> aponte o
+arquivo, <code>require('./lib/preco')</code>. É mais explícito e não depende de convenção nenhuma.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o JSON com vírgula sobrando</strong>
+<p>A leitura do arquivo deu certo; quem parou o programa foi a conversão automática, que exige JSON
+válido:</p>
+<pre class="term">// dados/promocoes.json
+{
+  "caneca": 19.9,
+}
+
+// app.js
+const promo = require('./dados/promocoes.json');
+console.log(promo.caneca);
+
+$ node app.js
+SyntaxError: Expected double-quoted property name in JSON at position 20
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>SyntaxError</code> com <code>Expected double-quoted property name in JSON at position 20</code>: na
+posição 20 o JSON tinha uma vírgula onde devia vir o nome de uma propriedade. É o mesmo erro do
+<code>JSON.parse</code> — o <code>require</code> só faz a conversão por você, não perdoa o formato.
+<strong>Como consertar:</strong> abra o arquivo e tire a vírgula antes do <code>}</code>; se for um arquivo
+grande, um validador de JSON mostra a linha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o pacote que não foi instalado</strong>
+<p>O código estava certo — a dependência é que não existia no projeto. O erro é idêntico ao do
+<code>require('preco')</code>, e por um bom motivo:</p>
+<pre class="term">// app.js
+const ms = require('ms');
+console.log(ms('2h'));
+
+$ node app.js
+Error: Cannot find module 'ms'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Cannot find module 'ms'</code> sem <code>./</code> quer dizer “não achei na caixa central”. Pode ser
+que ninguém tenha rodado <code>npm install ms</code>, que a instalação tenha falhado ou que o
+<code>node_modules</code> não exista na pasta. <strong>Como consertar:</strong> instale o pacote
+(<code>npm install ms</code>) e confira a pasta; se o projeto veio pronto, é o clássico “esqueci de rodar
+<code>npm install</code>” (veja <a href="npm-install.html">npm install</a>).</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>require</code> devolve, por tipo de alvo</caption>
+<thead>
+<tr><th>Alvo</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td>arquivo <code>.js</code></td><td>o que o módulo pôs em <code>module.exports</code></td><td><code>{}</code> se não exportou nada</td></tr>
+<tr><td>arquivo <code>.json</code></td><td>o objeto já convertido</td><td>sem <code>fs</code> e sem <code>JSON.parse</code></td></tr>
+<tr><td>módulo embutido</td><td>o objeto do módulo</td><td><code>node:fs</code>, <code>node:path</code>, <code>node:os</code></td></tr>
+<tr><td>pacote</td><td>o que o <code>main</code> do pacote exporta</td><td>precisa estar em <code>node_modules</code></td></tr>
+<tr><td>pasta (<code>./lib</code>)</td><td>—</td><td>na caixa do guia dá <code>EISDIR</code>: aponte o arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As partes da linha de <code>require</code></caption>
+<thead>
+<tr><th>Parte</th><th>Significa</th><th>Se errar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const { comTaxa } =</code></td><td>o que fazer com o que veio</td><td>o nome fica <code>undefined</code> na hora de usar</td></tr>
+<tr><td><code>require</code></td><td>carregar o módulo</td><td><code>require is not defined</code> fora do Node ou em módulo ES</td></tr>
+<tr><td><code>'./'</code></td><td>procurar na pasta deste arquivo</td><td><code>Cannot find module</code> na caixa central</td></tr>
+<tr><td><code>'preco'</code></td><td>o nome sem extensão</td><td>tenta <code>.js</code>, depois <code>.json</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code></td><td>falta o <code>./</code>, ou o pacote não está instalado</td><td>pôr <code>./</code> ou rodar <code>npm install x</code></td></tr>
+<tr><td><code>Cannot find module './Preco'</code></td><td>maiúscula/minúscula diferente do arquivo</td><td>copiar o nome de <code>ls</code></td></tr>
+<tr><td><code>EISDIR … read</code></td><td>o caminho é uma pasta</td><td>apontar o arquivo dentro dela</td></tr>
+<tr><td><code>SyntaxError … in JSON at position N</code></td><td>JSON inválido (vírgula, aspas)</td><td>corrigir o arquivo JSON</td></tr>
+<tr><td>o programa roda com valor antigo</td><td>o módulo veio do cache</td><td>reiniciar o processo; para dado que muda, usar <code>fs</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="note">
+<p><strong>Nomes que a caixa do guia não tem:</strong> no Node de verdade existem
+<code>require.resolve</code> (devolve o caminho resolvido) e <code>require.cache</code> (o mapa dos módulos
+carregados). A caixa desta página implementa só o <code>require</code> em si, então tudo aqui é provado pelo
+comportamento — o módulo que roda uma vez e o objeto que é o mesmo nas duas pontas.</p>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">7. Complete o pedido do arquivo que está na mesma pasta:
+<code>require('<input data-answer="./preco|./preco.js">')</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">8. Qual prefixo pede o <code>preco.js</code> da pasta de cima?
+<code>require('<input data-answer="../preco|../preco.js">')</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">9. <code>require('preco')</code> falhou e <code>require('./preco')</code> funciona. Por quê?</p>
+<label><input type="radio" name="q9"> O Node executa o arquivo duas vezes quando tem <code>./</code></label>
+<label><input type="radio" name="q9"> Sem <code>./</code> ele procura um pacote em <code>node_modules</code></label>
+<label><input type="radio" name="q9"> O <code>./</code> muda a extensão procurada</label>
+<label><input type="radio" name="q9"> Sem <code>./</code> o Node só aceita módulos embutidos</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">10. O que <code>require('./dados/produtos.json')</code> devolve?</p>
+<label><input type="radio" name="q10"> Uma string com o conteúdo do arquivo</label>
+<label><input type="radio" name="q10"> Um <code>Buffer</code> com os bytes</label>
+<label><input type="radio" name="q10"> O objeto já convertido, sem <code>JSON.parse</code></label>
+<label><input type="radio" name="q10"> Uma promessa que resolve no objeto</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">11. Dois arquivos dão <code>require('./contador')</code>. O que acontece com o corpo do
+módulo?</p>
+<label><input type="radio" name="q11"> Roda uma vez; os dois recebem o mesmo objeto</label>
+<label><input type="radio" name="q11"> Roda duas vezes, uma para cada <code>require</code></label>
+<label><input type="radio" name="q11"> Roda zero vezes até alguém chamar uma função exportada</label>
+<label><input type="radio" name="q11"> Depende da extensão do arquivo</label>
+</div>
+
+<h2>Missão final: o <code>require</code> de dentro da subpasta</h2>
+<p>O <code>lib/app.js</code> precisava do <code>preco.js</code>, que está uma pasta acima. A Ana escreveu
+<code>'./preco'</code> e o Node procurou em <code>lib/</code>. Conserte o caminho — sem mover o
+<code>preco.js</code> de lugar.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:110.00">
+<p class="try-task"><strong>Missão:</strong> o programa em <code>lib/app.js</code> pede o módulo no lugar
+errado. Faça <code>node lib/app.js</code> imprimir <code>110.00</code> mudando só o texto dentro do
+<code>require</code>.</p>
+<pre class="net">
+mkdir lib
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+module.exports = { comTaxa: (valor) =&gt; valor * (1 + TAXA) };
+EOF
+cat &gt; lib/app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('./preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node lib/app.js
+</pre>
+<pre class="out">
+$ mkdir lib
+$ cat &gt; preco.js &lt;&lt; 'EOF'
+$ cat &gt; lib/app.js &lt;&lt; 'EOF'
+$ node lib/app.js
+Error: Cannot find module './preco'
+Require stack:
+- /home/ana/loja/lib/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/lib/app.js:3:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+mkdir lib
+cat &gt; preco.js &lt;&lt; 'EOF'
+const TAXA = 0.1;
+module.exports = { comTaxa: (valor) =&gt; valor * (1 + TAXA) };
+EOF
+cat &gt; lib/app.js &lt;&lt; 'EOF'
+const { comTaxa } = require('../preco');
+console.log(comTaxa(100).toFixed(2));
+EOF
+node lib/app.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>require</code> recebe um nome e o começo do nome decide onde o Node procura.</li>
+  <li><code>./</code> é a pasta do arquivo que chama, <code>../</code> é a pasta de cima — nunca a pasta do terminal.</li>
+  <li>Sem <code>./</code>, o nome é de pacote: o Node procura em <code>node_modules</code>, e sem instalar dá <code>Cannot find module</code>.</li>
+  <li><code>require('./dados/produtos.json')</code> devolve o objeto já convertido, sem <code>fs</code> e sem <code>JSON.parse</code>.</li>
+  <li>A extensão é completada sozinha (<code>.js</code> antes de <code>.json</code>), e escrevê-la não faz mal.</li>
+  <li>O módulo roda uma vez e fica guardado: dois <code>require</code> do mesmo arquivo devolvem o mesmo objeto.</li>
+  <li>O erro <code>Cannot find module</code> mostra o nome como foi escrito, e o <code>Require stack</code> mostra quem pediu.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

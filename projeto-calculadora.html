@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calculadora | Guia Node.js</title>
+<meta name="description" content="Projeto de calculadora no terminal com Node.js: process.argv, Number, operações por nome, dinheiro em pt-BR e histórico em JSON — em quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Calculadora: o primeiro programa de <span class="hl">verdade</span></h1>
+<p class="intro">A Ana faz as contas da loja na calculadora do celular e anota o resultado num papelzinho.
+Quando o cliente pede três canecas com desconto, ela faz a conta três vezes para conferir — e uma das
+vezes sai diferente. O que ela quer é um programa que responda <code>somar 29.9 3</code> e devolva o
+valor, do jeito que ela digita no terminal. Parece fácil e é: o difícil não é somar, é <em>receber</em> os
+números. O terminal entrega tudo como texto, e texto não soma. Neste projeto você vai construir essa
+calculadora em quatro versões — cada uma acrescenta uma coisa e termina funcionando.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Ler os argumentos da linha de comando com <code>process.argv</code> — a aula <a href="process-argv.html">process.argv</a>.</li>
+  <li>Converter texto em número com <code>Number</code>, e reconhecer o <code>NaN</code>: <a href="variaveis-e-tipos.html">Variáveis e tipos</a>.</li>
+  <li>Comparar e escolher caminhos com <code>if</code>/<code>else</code>: <a href="funcoes.html">Funções</a> e <a href="arrow-e-this.html">Arrow e this</a>.</li>
+  <li>Formatar dinheiro em português com <code>toLocaleString</code>: <a href="strings.html">Strings</a>.</li>
+  <li>Gravar e ler uma lista em JSON no disco: <a href="json-no-disco.html">JSON no disco</a>.</li>
+  <li>Terminar com código de erro quando a conta é impossível: <a href="exit-codes.html">Exit codes</a>.</li>
+</ul>
+</div>
+
+<h2>A ideia: a comanda do balcão</h2>
+<p>Na padaria, o atendente não grita o pedido: ele preenche uma <strong>comanda</strong> com quadradinhos
+numerados — quantidade, produto, valor. A cozinha lê os quadradinhos pela posição, não pelo que está escrito
+em volta. Se alguém puser o preço no quadradinho da quantidade, a cozinha não adivinha: ela faz a conta com
+o número que estiver lá.</p>
+<p>Um programa de terminal funciona assim. A linha <code>node calc.js somar 2 3</code> é uma comanda com
+três quadradinhos: <code>somar</code>, <code>2</code>, <code>3</code>. O <code>process.argv</code> é a
+comanda já preenchida, e o seu código lê os quadradinhos pela posição — <code>[2]</code>,
+<code>[3]</code>, <code>[4]</code>. Ninguém diz ao programa que o terceiro quadradinho é um número: ele
+precisa interpretar.</p>
+<p>E aí está a diferença que derruba todo mundo na primeira vez: <strong>o que está escrito na comanda é
+tinta, não quantidade</strong>. Para o terminal, <code>2</code> e <code>3</code> são dois símbolos
+desenhados no papel. Quem transforma tinta em número é o <code>Number</code> — e é por isso que a primeira
+versão deste projeto é uma linha de conversão.</p>
+
+<h2>O que vamos construir</h2>
+<p>Esta é a transcrição real da calculadora pronta, rodando no terminal da Ana: uma sessão em que ela
+soma, divide, consulta o histórico e tenta uma operação que não existe. O <code>calc.js</code> dessa
+sessão é o da Versão 4, listado mais abaixo.</p>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ node calc.js somar 29.9 3
+somar: 32,90
+(1 conta no histórico)
+$ node calc.js dividir 15 4
+dividir: 3,75
+(2 contas no histórico)
+$ node calc.js historico
+somar 29.9 3 = 32,90
+dividir 15 4 = 3,75
+$ node calc.js raiz 9
+operação desconhecida: raiz
+use: somar, subtrair, multiplicar, dividir ou historico</pre>
+<p>Quatro comandos, quatro respostas diferentes: um valor formatado em reais, um registro que sobrevive
+entre execuções e uma recusa educada. Repare no detalhe da primeira linha: <code>cat &gt; calc.js
+&lt;&lt;'EOF'</code> é o comando que cria o arquivo no terminal, e o corpo dele veio nas linhas seguintes,
+que o terminal não repete. Toda a sessão deste projeto começa assim.</p>
+
+<h2>Antes da versão 1: <code>argv</code> é texto, não número</h2>
+<p>A primeira tentativa da Ana foi a mais direta possível: pegar os dois argumentos e somar. O terminal
+não deu erro, e é aí que mora o perigo — o resultado saiu errado.</p>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ cat calc.js
+const a = process.argv[2];
+const b = process.argv[3];
+console.log('soma:', a + b);
+$ node calc.js 2 3
+soma: 23</pre>
+<p><code>2 + 3</code> deu <code>23</code>. O <code>+</code> tem dois empregos no JavaScript: somar números
+e grudar textos. Como <code>process.argv[2]</code> é a <strong>string</strong> <code>'2'</code> e
+<code>process.argv[3]</code> é a string <code>'3'</code>, ele escolheu grudar. Nada de errado com o
+terminal nem com a conta: os valores nunca foram números.</p>
+<p>Esse é o primeiro fato a gravar sobre linha de comando, e vale para qualquer linguagem: <strong>o que o
+usuário digita chega como texto</strong>. Quem sabe o que aquele texto significa é o seu programa. A
+conversão explícita — <code>Number</code> — é a versão 1.</p>
+
+<h2>Versão 1: somar dois números</h2>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ cat calc.js
+const a = Number(process.argv[2]);
+const b = Number(process.argv[3]);
+console.log('soma:', a + b);
+$ node calc.js 2 3
+soma: 5
+$ node calc.js 29.9 3
+soma: 32.9</pre>
+<p>Agora soma de verdade. Duas coisas mudaram: o <code>Number</code> em volta de cada argumento e a
+consciência de que <code>argv</code> é uma lista de posições. Vale conhecer a lista inteira:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>process.argv</code></dt>
+  <dd>Um array com o comando, o arquivo e os argumentos, nesta ordem. Rodando
+  <code>node calc.js 2 3</code> ele vale
+  <code>['/usr/bin/node', '/home/ana/loja/calc.js', '2', '3']</code>. Todos os itens são strings,
+  sempre.</dd>
+  <dt data-n="2"><code>[2]</code> e <code>[3]</code></dt>
+  <dd>As posições do primeiro e do segundo argumento. O <code>[0]</code> é o executável do Node e o
+  <code>[1]</code> é o caminho do arquivo — por isso os argumentos de verdade começam no índice 2. Quem lê
+  muitos argumentos usa <code>process.argv.slice(2)</code>.</dd>
+  <dt data-n="3"><code>Number(texto)</code></dt>
+  <dd>Converte a string em número. <code>Number('2')</code> é <code>2</code>, <code>Number('29.9')</code> é
+  <code>29.9</code> e <code>Number('banana')</code> é <code>NaN</code> ("not a number", o aviso de que a
+  conversão falhou). O ponto decimal é o ponto, não a vírgula.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:soma: 5">
+<p class="try-task"><strong>Missão:</strong> o programa soma 2 e 3 e imprime <code>soma: 23</code>. Faça o
+terminal responder <code>soma: 5</code> sem trocar o <code>node calc.js 2 3</code>.</p>
+<pre class="net">
+cat &gt; calc.js &lt;&lt;'EOF'
+const a = process.argv[2];
+const b = process.argv[3];
+console.log('soma:', a + b);
+EOF
+node calc.js 2 3
+</pre>
+<pre class="out">
+$ cat &gt; calc.js &lt;&lt;'EOF'
+$ node calc.js 2 3
+soma: 23
+</pre>
+<pre class="solucao">
+cat &gt; calc.js &lt;&lt;'EOF'
+const a = Number(process.argv[2]);
+const b = Number(process.argv[3]);
+console.log('soma:', a + b);
+EOF
+node calc.js 2 3
+</pre>
+</div>
+
+<h2>Versão 2: escolher a operação pelo nome</h2>
+<p>Uma calculadora que só soma não serve. A Ana quer dizer o que fazer: <code>somar</code>,
+<code>subtrair</code>, <code>multiplicar</code>, <code>dividir</code>. O primeiro argumento passa a ser o
+nome da operação e os números andam uma casa para a direita.</p>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ cat calc.js
+const [operacao, a, b] = process.argv.slice(2);
+const x = Number(a);
+const y = Number(b);
+
+if (operacao === 'somar') {
+  console.log('soma:', x + y);
+} else if (operacao === 'subtrair') {
+  console.log('subtração:', x - y);
+} else if (operacao === 'multiplicar') {
+  console.log('multiplicação:', x * y);
+} else if (operacao === 'dividir') {
+  console.log('divisão:', x / y);
+} else {
+  console.error('operação desconhecida:', operacao);
+  console.error('use: somar, subtrair, multiplicar ou dividir');
+  process.exitCode = 1;
+}
+$ node calc.js somar 2 3
+soma: 5
+$ node calc.js multiplicar 29.9 3
+multiplicação: 89.69999999999999
+$ node calc.js potencia 2 3
+operação desconhecida: potencia
+use: somar, subtrair, multiplicar ou dividir</pre>
+<p>Duas lições vieram juntas. A primeira é a desestruturação na primeira linha:
+<code>const [operacao, a, b] = process.argv.slice(2)</code> nomeia as três posições de uma vez. A segunda
+está na multiplicação: <code>89.69999999999999</code>. Não é bug do Node — é como o computador guarda
+números decimais. Essa é a conta que a Versão 3 conserta para o olho humano.</p>
+<p>E repare no final: a operação desconhecida não imprime um número, imprime uma instrução. Um programa de
+terminal bom ensina o uso quando o usuário erra.</p>
+<p>O <code>process.exitCode = 1</code> não muda nada na tela — ele é um recado para quem chamou o programa.
+Um script de backup que roda a calculadora pode perguntar "terminou bem?" e receber <code>false</code>; no
+terminal, o <code>echo $?</code> mostra o número. A diferença entre falhar em silêncio e falhar com código
+está em <a href="exit-codes.html">Exit codes</a>.</p>
+
+<h2>Versão 3: dinheiro tem duas casas e conta impossível tem recusa</h2>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ cat calc.js
+const [operacao, a, b] = process.argv.slice(2);
+const x = Number(a);
+const y = Number(b);
+const dinheiro = (valor) =&gt; valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+
+if (Number.isNaN(x) || Number.isNaN(y)) {
+  console.error('preciso de dois números — vieram', a, 'e', b);
+  process.exitCode = 1;
+} else if (operacao === 'dividir' &amp;&amp; y === 0) {
+  console.error('não dá para dividir por zero');
+  process.exitCode = 1;
+} else if (operacao === 'somar') {
+  console.log('soma:', dinheiro(x + y));
+} else if (operacao === 'subtrair') {
+  console.log('subtração:', dinheiro(x - y));
+} else if (operacao === 'multiplicar') {
+  console.log('multiplicação:', dinheiro(x * y));
+} else if (operacao === 'dividir') {
+  console.log('divisão:', dinheiro(x / y));
+}
+$ node calc.js multiplicar 29.9 3
+multiplicação: 89,70
+$ node calc.js somar 2 banana
+preciso de dois números — vieram 2 e banana
+$ node calc.js dividir 8 0
+não dá para dividir por zero</pre>
+<p>O <code>toLocaleString('pt-BR', { minimumFractionDigits: 2 })</code> resolve as duas pontas: mostra
+vírgula no lugar do ponto e sempre duas casas — <code>9</code> vira <code>9,00</code>. É formatação, não
+aritmética: o número guardado continua sendo <code>89.69999999999999</code>, mas ninguém precisa ver
+isso.</p>
+<p>As validações vêm <strong>antes</strong> do cálculo, e essa ordem é o projeto: <code>Number.isNaN</code>
+pergunta se a conversão falhou (e <code>NaN</code> não é igual nem a si mesmo, então
+<code>x === NaN</code> seria sempre falso); a divisão por zero é conferida no <code>y</code>, não no
+resultado. Quando a conta não pode ser feita, o programa explica e marca
+<code>process.exitCode = 1</code> — o assunto de <a href="exit-codes.html">Exit codes</a>.</p>
+<p>A função <code>dinheiro</code> foi escrita como <em>arrow</em> de uma linha
+(<code>const dinheiro = (valor) =&gt; …</code>) porque é uma transformação pura: entra número, sai texto
+formatado, sem <code>this</code> e sem estado. Função pequena e sem efeito colateral é o caso em que a
+arrow deixa o código mais legível — a aula <a href="arrow-e-this.html">Arrow e this</a> explica quando ela
+atrapalha.</p>
+
+<h2>Versão 4: o histórico em <code>dados/contas.json</code></h2>
+<pre class="term">$ cat &gt; calc.js &lt;&lt;'EOF'
+$ cat calc.js
+const fs = require('node:fs');
+
+const operacoes = {
+  somar: (x, y) =&gt; x + y,
+  subtrair: (x, y) =&gt; x - y,
+  multiplicar: (x, y) =&gt; x * y,
+  dividir: (x, y) =&gt; x / y
+};
+
+const caminho = 'dados/contas.json';
+const [operacao, a, b] = process.argv.slice(2);
+const dinheiro = (valor) =&gt; valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 });
+
+function lerContas() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function registrar(conta) {
+  const contas = lerContas();
+  contas.push(conta);
+  fs.writeFileSync(caminho, JSON.stringify(contas, null, 2) + '\n');
+  return contas.length;
+}
+
+if (operacao === 'historico') {
+  const contas = lerContas();
+  if (contas.length === 0) console.log('nenhuma conta registrada ainda');
+  else for (const c of contas.slice(-3)) console.log(c.operacao, c.a, c.b, '=', dinheiro(c.resultado));
+} else if (!operacoes[operacao]) {
+  console.error('operação desconhecida:', operacao);
+  console.error('use:', Object.keys(operacoes).join(', '), 'ou historico');
+  process.exitCode = 1;
+} else {
+  const x = Number(a);
+  const y = Number(b);
+  if (Number.isNaN(x) || Number.isNaN(y)) {
+    console.error('preciso de dois números — vieram', a, 'e', b);
+    process.exitCode = 1;
+  } else if (operacao === 'dividir' &amp;&amp; y === 0) {
+    console.error('não dá para dividir por zero');
+    process.exitCode = 1;
+  } else {
+    const resultado = operacoes[operacao](x, y);
+    console.log(operacao + ':', dinheiro(resultado));
+    const total = registrar({ operacao, a: x, b: y, resultado });
+    console.log('(' + total + ' conta' + (total === 1 ? '' : 's') + ' no histórico)');
+  }
+}
+$ node calc.js somar 29.9 3
+somar: 32,90
+(1 conta no histórico)
+$ node calc.js multiplicar 2 4.5
+multiplicar: 9,00
+(2 contas no histórico)
+$ node calc.js historico
+somar 29.9 3 = 32,90
+multiplicar 2 4.5 = 9,00
+$ cat dados/contas.json
+[
+  {
+    "operacao": "somar",
+    "a": 29.9,
+    "b": 3,
+    "resultado": 32.9
+  },
+  {
+    "operacao": "multiplicar",
+    "a": 2,
+    "b": 4.5,
+    "resultado": 9
+  }
+]</pre>
+<p>Duas mudanças de desenho, e as duas valem para todo programa de terminal que guarda dados. A primeira
+é o <strong>objeto de operações</strong>: em vez de uma escada de <code>if</code>, um objeto com uma função
+por nome. Escolher a operação virou <code>operacoes[operacao](x, y)</code>, e perguntar se a operação
+existe virou <code>!operacoes[operacao]</code> — nada de manter duas listas que precisam combinar.</p>
+<p>A segunda é o ciclo <strong>ler, acrescentar, gravar</strong> em <code>registrar</code>: o arquivo é lido
+inteiro, a conta nova entra no fim do array e o array todo é gravado de volta. É o jeito mais simples de
+guardar uma lista em JSON e o que a aula <a href="json-no-disco.html">JSON no disco</a> explica em
+detalhe. Se o arquivo não existe, <code>existsSync</code> devolve <code>false</code> e a lista começa
+vazia — sem erro na primeira execução.</p>
+<p>Repare na diferença entre o que está no disco e o que está na tela: o arquivo guarda
+<code>"resultado": 32.9</code> e o histórico mostra <code>32,90</code>. O JSON guarda o número cru; a
+formatação é sempre na hora de imprimir. Quem grava formatado perde a capacidade de somar depois — e um
+histórico que não pode ser somado é só um diário.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:multiplicação: 89,70">
+<p class="try-task"><strong>Missão:</strong> a multiplicação sai com <code>89.69999999999999</code>. Faça o
+terminal imprimir <code>multiplicação: 89,70</code>, com vírgula e duas casas.</p>
+<pre class="net">
+cat &gt; calc.js &lt;&lt;'EOF'
+const [operacao, a, b] = process.argv.slice(2);
+console.log('multiplicação:', Number(a) * Number(b));
+EOF
+node calc.js multiplicar 29.9 3
+</pre>
+<pre class="out">
+$ cat &gt; calc.js &lt;&lt;'EOF'
+$ node calc.js multiplicar 29.9 3
+multiplicação: 89.69999999999999
+</pre>
+<pre class="solucao">
+cat &gt; calc.js &lt;&lt;'EOF'
+const [operacao, a, b] = process.argv.slice(2);
+const resultado = Number(a) * Number(b);
+console.log('multiplicação:', resultado.toLocaleString('pt-BR', { minimumFractionDigits: 2 }));
+EOF
+node calc.js multiplicar 29.9 3
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a vírgula do preço brasileiro</strong>
+<p>A Ana digitou o preço como escreve no papel — <code>29,90</code> — e o programa reclamou de número
+inválido:</p>
+<pre class="term">$ node calc.js somar 29,90 3
+preciso de dois números — vieram 29,90 e 3</pre>
+<p><code>Number('29,90')</code> é <code>NaN</code>: a vírgula não é separador decimal para o JavaScript.
+Como consertar: trocar a vírgula por ponto antes de converter —
+<code>Number(texto.replace(',', '.'))</code> — ou pedir o número no formato do programa. O que não se faz
+é ignorar o <code>NaN</code>: ele contamina toda conta em que entra.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: faltou um argumento</strong>
+<p>O comando veio com um número só. O programa não estourou, mas a mensagem mostra o motivo:</p>
+<pre class="term">$ node calc.js somar 2
+preciso de dois números — vieram 2 e undefined</pre>
+<p><code>process.argv[3]</code> não existe, então vale <code>undefined</code>, e
+<code>Number(undefined)</code> é <code>NaN</code>. Como consertar: conferir o tamanho antes —
+<code>if (process.argv.length &lt; 5)</code> — e imprimir o uso do programa, em vez de esperar a mensagem
+genérica.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: as aspas que juntaram dois números</strong>
+<p>Para "proteger" o número, a Ana pôs aspas em volta de uma conta inteira. O terminal obedeceu: virou um
+argumento só.</p>
+<pre class="term">$ node calc.js somar "2 3"
+preciso de dois números — vieram 2 3 e undefined</pre>
+<p>O terminal separa argumentos por espaço — as aspas dizem "isto é um argumento só". Como consertar:
+aspas apenas quando o valor tiver espaço de verdade (um nome, uma frase); números vão soltos, um por
+argumento. É a mesma regra das aulas de terminal.</p>
+</div>
+
+<h2>Formas diferentes de entregar dados ao programa</h2>
+<p>Argumento posicional não é o único jeito de um programa receber informação — é só o mais simples. Vale
+conhecer os outros três, porque cada um resolve um problema que o posicional cria.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro entradas para o mesmo dado</caption>
+<thead>
+<tr><th>Forma</th><th>Na linha de comando</th><th>No código</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>posicional</td><td><code>node calc.js somar 2 3</code></td><td><code>process.argv[3]</code></td><td>poucos valores, e a ordem é óbvia</td></tr>
+<tr><td>nomeado</td><td><code>node calc.js --valor=2 --vezes=3</code></td><td>procurar <code>--valor=</code> em <code>argv</code></td><td>muitos valores, alguns opcionais</td></tr>
+<tr><td>ambiente</td><td><code>PORTA=3000 node app.js</code></td><td><code>process.env.PORTA</code></td><td>configuração da máquina, não do usuário</td></tr>
+<tr><td>arquivo</td><td>—</td><td><code>JSON.parse(fs.readFileSync(p, 'utf8'))</code></td><td>muitos valores, que mudam pouco</td></tr>
+</tbody>
+</table>
+</div>
+<p>A calculadora usa posicional porque a ordem é curta e clara: operação, primeiro número, segundo número.
+Se ela crescesse — desconto, parcelas, juros —, os argumentos nomeados ficariam melhores, porque
+<code>--desconto=10</code> diz o que é, enquanto o quarto argumento não diz nada a quem lê o comando.
+Configuração que não muda (a porta do servidor, a pasta de dados) vai de ambiente ou de arquivo, nunca de
+argumento digitado toda vez.</p>
+
+<h2>Desafio extra</h2>
+<p>A calculadora está pronta; estas quatro ideias usam tudo o que você praticou e cabem em poucas linhas:</p>
+<ul>
+  <li><strong>Desconto:</strong> <code>node calc.js desconto 59.9 10</code> mostra o valor com 10% a menos e
+  quanto foi tirado.</li>
+  <li><strong>Parcelas:</strong> <code>node calc.js parcelar 1200 7</code> divide e mostra
+  <code>R$ 171,43</code>, avisando que a última parcela fecha a conta.</li>
+  <li><strong>Limpar histórico:</strong> um comando <code>limpar</code> que apaga
+  <code>dados/contas.json</code> com <code>fs.rmSync</code> (e devolve "nada para limpar" quando o arquivo
+  não existe).</li>
+  <li><strong>Aceitar vírgula:</strong> converter <code>29,90</code> em <code>29.9</code> e somar — o
+  primeiro cenário de "Quando dá errado" ao contrário.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos da calculadora</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Saída</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node calc.js somar 29.9 3</code></td><td>soma e registra</td><td><code>somar: 32,90</code></td></tr>
+<tr><td><code>node calc.js dividir 15 4</code></td><td>divide e registra</td><td><code>dividir: 3,75</code></td></tr>
+<tr><td><code>node calc.js historico</code></td><td>mostra as três últimas contas</td><td>uma linha por conta</td></tr>
+<tr><td><code>node calc.js raiz 9</code></td><td>operação que não existe</td><td>mensagem de uso + <code>exitCode 1</code></td></tr>
+<tr><td><code>node calc.js somar 2 banana</code></td><td>argumento que não é número</td><td><code>preciso de dois números…</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças usadas, e onde estão</caption>
+<thead>
+<tr><th>Peça</th><th>Para que serve no projeto</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.argv.slice(2)</code></td><td>ler operação e números</td><td><a href="process-argv.html">process.argv</a></td></tr>
+<tr><td><code>Number</code> / <code>Number.isNaN</code></td><td>converter e validar</td><td><a href="variaveis-e-tipos.html">Variáveis e tipos</a></td></tr>
+<tr><td><code>toLocaleString('pt-BR')</code></td><td>duas casas com vírgula</td><td><a href="strings.html">Strings</a></td></tr>
+<tr><td><code>fs.readFileSync</code> / <code>writeFileSync</code></td><td>o histórico em JSON</td><td><a href="json-no-disco.html">JSON no disco</a></td></tr>
+<tr><td><code>process.exitCode</code></td><td>avisar falha sem derrubar</td><td><a href="exit-codes.html">Exit codes</a></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>soma: 23</code></td><td>somou textos, não números</td><td><code>Number()</code> nos argumentos</td></tr>
+<tr><td><code>soma: NaN</code></td><td>um argumento não converteu</td><td>validar antes com <code>Number.isNaN</code></td></tr>
+<tr><td><code>soma: 89.69999999999999</code></td><td>binário não guarda decimal exato</td><td>formatar com <code>toLocaleString</code></td></tr>
+<tr><td><code>Cannot read properties of undefined</code></td><td>chamou operação que não existe</td><td>conferir com <code>operacoes[operacao]</code></td></tr>
+<tr><td><code>ENOENT … open 'dados/contas.json'</code></td><td>leu o arquivo antes de ele existir</td><td><code>existsSync</code> e lista vazia</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para pegar os três argumentos de uma vez:
+<code>const [operacao, a, b] = process.argv.<input data-answer="slice(2)|slice">;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a conversão que evita o <code>23</code>:
+<code>const a = <input data-answer="Number">(process.argv[2]);</code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">3. Por que <code>node calc.js 2 3</code> imprime <code>23</code> antes da correção?</p>
+<label><input type="radio" name="q1"> Porque o terminal junta os argumentos</label>
+<label><input type="radio" name="q1"> Porque o Node converte para número só na Versão 1</label>
+<label><input type="radio" name="q1"> Porque os argumentos são strings e o <code>+</code> gruda textos</label>
+<label><input type="radio" name="q1"> Porque <code>console.log</code> arredonda</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">4. Para que serve o <code>process.exitCode = 1</code> na calculadora?</p>
+<label><input type="radio" name="q2"> Para imprimir o número 1 no fim da saída</label>
+<label><input type="radio" name="q2"> Para dividir por zero</label>
+<label><input type="radio" name="q2"> Para apagar o histórico</label>
+<label><input type="radio" name="q2"> Para avisar quem chamou o programa de que a conta falhou</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>process.argv</code> entrega o comando, o arquivo e os argumentos como strings; os argumentos de verdade começam no índice 2.</li>
+  <li>Sem <code>Number</code>, o <code>+</code> gruda textos: <code>'2' + '3'</code> vira <code>'23'</code> — e o programa não dá erro.</li>
+  <li><code>Number.isNaN</code> é a validação certa depois da conversão, porque <code>NaN</code> não é igual nem a si mesmo.</li>
+  <li><code>toLocaleString('pt-BR', { minimumFractionDigits: 2 })</code> mostra dinheiro com vírgula e duas casas sem mudar o número guardado.</li>
+  <li>O objeto de operações troca a escada de <code>if</code> por <code>operacoes[nome](x, y)</code> e deixa a validação numa linha só.</li>
+  <li>O histórico em <code>dados/contas.json</code> usa o ciclo ler → acrescentar → gravar, com <code>existsSync</code> para a primeira execução.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Código de saída | Guia Node.js</title>
+<meta name="description" content="Código de saída no Node.js: process.exit, por que 0 é sucesso, o erro não tratado que sai com 1, o que o shell lê em $?, o node --test em ✔/✖ e o catch que esconde a falha.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Código de <span class="hl">saída</span></h1>
+<p class="intro">O backup da Ana roda às três da manhã, num agendador que só avisa quando o comando termina
+mal — e durante três semanas o relatório não chegou sem nenhum aviso. O programa estava certo: ele não
+achava o arquivo, escrevia "não copiei: ENOENT" e terminava — como todo programa bem-comportado termina,
+com o número zero. O agendador leu zero, entendeu "deu tudo certo" e foi dormir. Nesta aula você vai
+aprender que todo programa termina com um número, que é esse número que o mundo lá fora lê, e como escolhê-lo
+sem mentir.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que todo processo termina com um número entre 0 e 255.</li>
+  <li>Que 0 é sucesso e qualquer outro valor é falha — e que o shell só olha isso.</li>
+  <li>Como encerrar com <code>process.exit(1)</code> e o que ele não espera.</li>
+  <li>Por que um erro não tratado já sai com 1, sem você escrever nada.</li>
+  <li>Como o <code>node --test</code> transforma o código em ✔ e ✖.</li>
+  <li>Como escolher o número: 1 para falha, 2 para uso errado.</li>
+  <li>Onde ver o código: <code>$?</code>, <code>||</code>, o cron e o Verificar da caixa.</li>
+</ul>
+</div>
+
+<h2>A ideia: a placa na porta quando o funcionário sai</h2>
+<p>No fim do expediente, cada funcionário da Ana pendura uma placa na porta antes de ir embora. A placa tem
+um número: <strong>0</strong> para "tudo certo", qualquer outro para "teve problema". O gerente da noite não
+lê o caderno, não vê a loja por dentro e não sabe quantas vendas houve: ele passa, olha a placa e decide se
+liga para alguém.</p>
+<p>O programa faz a mesma coisa ao terminar. Tudo o que ele escreveu na tela é conversa; o número é o recado
+oficial. Um programa pode imprimir dez linhas de erro, em vermelho, e pendurar a placa <strong>0</strong> —
+para o agendador, foi sucesso. E pode não imprimir nada e pendurar <strong>1</strong> — falhou, e alguém vai
+atrás.</p>
+<p>É por isso que "não apareceu erro na tela" não quer dizer "deu certo". Quem chama o programa — o shell, o
+cron, o <code>npm test</code>, o servidor de integração — não vê a tela: vê a placa. O resto da aula é sobre
+como não pendurar a placa errada.</p>
+
+<h2>1. O problema: o programa que "deu certo" sem fazer nada</h2>
+<p>O backup da Ana lia o arquivo de produtos, copiava e encerrava. Quando o arquivo não existia, o
+<code>try/catch</code> fazia o que parecia certo: avisava e seguia em frente.</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+  console.log('copiei', texto.length, 'bytes');
+} catch (e) {
+  console.error('não copiei:', e.code);
+}
+
+console.log('backup concluído');
+
+$ node backup.js
+não copiei: ENOENT
+backup concluído</pre>
+<p>Na tela, a mensagem é honesta: <code>não copiei: ENOENT</code>. O problema está no que não aparece: o
+programa terminou normalmente, com código <code>0</code>. Para o agendador, a execução foi um sucesso — não
+havia backup, mas o recado dizia que sim.</p>
+<p>O <code>catch</code> não é o culpado; ele é obrigatório. O culpado é o caminho de erro terminar do mesmo
+jeito que o caminho de sucesso. Se o programa não conseguiu fazer o trabalho, ele precisa dizer isso no
+número.</p>
+
+<h2>2. O número que o shell lê: <code>$?</code></h2>
+<p>No terminal, o código do último comando fica guardado em <code>$?</code>. É a primeira coisa que se olha
+quando um script funciona na mão e falha no agendador. Este bloco é a <strong>transcrição</strong> de um
+terminal de verdade, porque a caixa do guia não imprime <code>$?</code> na tela — ela mostra o código no
+botão Verificar:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">const estoque = -2;
+
+if (estoque &lt; 0) {
+  console.error('estoque negativo');
+  process.exit(1);
+}
+
+console.log('estoque ok');
+
+$ node verifica.js
+estoque negativo
+$ echo $?
+1
+$ node app.js
+Loja da Ana
+$ echo $?
+0</pre>
+<p>Dois programas, dois finais. <code>verifica.js</code> achou o estoque negativo e saiu com
+<code>1</code>; <code>app.js</code> só imprimiu a saudação e saiu com <code>0</code>, porque chegar ao fim do
+arquivo <em>é</em> sucesso. Não existe "esquecer de definir o código": existe o padrão, que é zero.</p>
+<p>E <code>$?</code> só guarda o último comando. Se você roda outra coisa no meio, o número se perde — por
+isso o script de verdade testa na hora, com <code>||</code>:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">$ node verifica.js || echo "o cron avisa"
+estoque negativo
+o cron avisa</pre>
+<p>A leitura é: "rode o programa; se ele sair com algo diferente de zero, rode o <code>echo</code>". O
+<code>||</code> só executa o lado direito quando o esquerdo falha, e "falhar" para o shell é exatamente
+"sair com código diferente de zero".</p>
+
+<div class="trynode" data-modo="js" data-goal="codigo:1;;texto:produto não encontrado">
+<p class="try-task"><strong>Missão:</strong> o <code>catch</code> avisa e o programa termina com zero — o
+caso do backup da Ana. Faça o caminho de erro terminar com código 1, mantendo a mensagem
+<code>produto não encontrado</code>.</p>
+<pre class="net">
+try {
+  throw new Error('produto não encontrado');
+} catch (e) {
+  console.error(e.message);
+}
+</pre>
+<pre class="out">
+produto não encontrado
+</pre>
+<pre class="solucao">
+try {
+  throw new Error('produto não encontrado');
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
+</pre>
+</div>
+
+<h2>3. Erro não tratado também sai com 1</h2>
+<p>Quando o programa lança um erro e ninguém pega, o Node faz duas coisas: imprime a pilha no canal de erro e
+termina com código <code>1</code>. Você não escolheu o número, mas ele está certo:</p>
+<pre class="term">const estoque = -2;
+
+if (estoque &lt; 0) {
+  throw new Error('estoque negativo');
+}
+
+console.log('estoque ok');
+
+$ node quebra.js
+Error: estoque negativo
+    at Object.&lt;anonymous&gt; (/home/ana/loja/quebra.js:6:9)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A primeira linha é a mensagem; as linhas com <code>at</code> são a pilha, do ponto do erro para fora. O
+código <code>1</code> é o padrão do Node para "terminou por exceção". É por isso que programas pequenos não
+precisam de <code>process.exit</code>: deixar o erro subir é uma forma legítima de falhar — e a pilha
+costuma dizer mais do que qualquer mensagem escrita à mão.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Error: estoque negativo</code></dt>
+  <dd>A mensagem que o <code>new Error</code> recebeu. É a parte que o leitor precisa entender; o resto é
+  endereço.</dd>
+  <dt data-n="2"><code>at Object.&lt;anonymous&gt; (/home/ana/loja/quebra.js:6:9)</code></dt>
+  <dd>O ponto do erro: arquivo, linha e coluna. <code>&lt;anonymous&gt;</code> é o corpo do módulo — o seu
+  arquivo não tem nome de função porque ninguém o chamou por nome.</dd>
+  <dt data-n="3"><code>at Module._compile (node:internal/…)</code></dt>
+  <dd>As tripas do Node carregando o seu arquivo. Você vai ver essa linha em quase toda pilha e pode
+  ignorá-la.</dd>
+  <dt data-n="4">o código <code>1</code></dt>
+  <dd>Não aparece na pilha: é o número que o processo deixa ao morrer. A tela mostra a causa; o número diz
+  "falhou".</dd>
+</dl>
+<p>O que não se deve fazer é pegar o erro só para não vê-lo. O <code>catch</code> da seção 1 avisou e
+engoliu; o resultado foi o pior possível: sem backup e com placa verde.</p>
+
+<div class="trynode" data-modo="js" data-goal="erro:estoque negativo;;codigo:1">
+<p class="try-task"><strong>Missão:</strong> o programa encontra o estoque negativo e só imprime. Troque o
+aviso por um erro de verdade — <code>throw new Error('estoque negativo')</code> — e deixe o Node terminar
+com código 1 e a mensagem no canal de erro.</p>
+<pre class="net">
+const estoque = -2;
+console.log('estoque:', estoque);
+</pre>
+<pre class="out">
+estoque: -2
+</pre>
+<pre class="solucao">
+const estoque = -2;
+
+if (estoque &lt; 0) {
+  throw new Error('estoque negativo');
+}
+
+console.log('estoque:', estoque);
+</pre>
+</div>
+
+<h2>4. <code>process.exit</code> não espera nada</h2>
+<p><code>process.exit(1)</code> não é um <code>return</code>: ele encerra o processo ali, naquele instante.
+Timers agendados, leituras em andamento e texto ainda na fila de saída ficam para trás.</p>
+<pre class="term">console.log('antes');
+setTimeout(() =&gt; console.log('depois'), 1000);
+process.exit(0);
+
+$ node sai.js
+antes   « o depois estava agendado para daqui a 1 segundo</pre>
+<p>O <code>depois</code> nunca apareceu: o timer estava agendado para daqui a um segundo e o processo já não
+existia. Em código de verdade, isso costuma ser o que se quer — falhou, sai agora —, mas é uma armadilha
+quando a última coisa que o programa faz é <code>console.log</code> antes de um <code>exit</code>: em
+terminal interativo o texto sai; quando a saída é um arquivo ou um pipe, ele pode ser cortado.</p>
+<p>A alternativa educada é <code>process.exitCode = 1</code>: marca a placa e deixa o programa terminar
+sozinho, com tudo o que estava pendente. A caixa do guia não simula essa propriedade — no seu terminal, o
+bloco abaixo mostra a diferença:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">process.exitCode = 1;
+setTimeout(() =&gt; console.log('ainda rodo'), 100);
+console.log('fim do arquivo');
+
+$ node espera.js
+fim do arquivo
+ainda rodo
+$ echo $?
+1</pre>
+<p>Repare: o timer rodou e o código saiu <code>1</code> do mesmo jeito. <code>exitCode</code> é a forma
+recomendada em bibliotecas, porque quem chamou ainda recebe o controle; <code>exit</code> é a forma direta,
+para quando não há mais nada a fazer.</p>
+
+<h2>5. O código em teste: <code>node --test</code></h2>
+<p>Quem mais lê o código de saída é o testador. O <code>node --test</code> roda cada arquivo de teste como
+um processo separado e olha a placa: zero é ✔, qualquer outro é ✖. Não é magia — é a mesma regra do
+shell.</p>
+<pre class="term">const assert = require('node:assert');
+
+const total = 10 + 20;
+assert.strictEqual(total, 40);
+
+$ node --test
+✖ soma.test.js (1.2ms)
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+30 !== 40
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.0000</pre>
+<p>Um teste que falha vira um processo que sai com <code>1</code>, e o resumo mostra <code>fail 1</code>. É
+esse número que faz o <code>npm test</code> falhar e a integração contínua parar antes de publicar. Se o
+teste passa, o arquivo termina sem erro e a placa é zero.</p>
+
+<h2>6. Escolher o número: 1 para falha, 2 para uso errado</h2>
+<p>Zero é sucesso; os outros são falha, mas não são todos iguais. A convenção mais útil separa "tentei e não
+consegui" de "você me chamou errado":</p>
+<pre class="term">if (!process.argv[2]) {
+  console.error('uso: node etiqueta.js &lt;produto&gt;');
+  process.exit(2);
+}
+
+console.log('Etiqueta de', process.argv[2]);
+
+$ node etiqueta.js
+uso: node etiqueta.js &lt;produto&gt;</pre>
+<p><code>2</code> é o número que o próprio shell usa para erro de sintaxe, e muitas ferramentas copiam a
+ideia para argumento inválido. O importante não é decorar a tabela: é que a pessoa que chamou consiga
+distinguir, pelo número, se o problema foi o dado ou o comando. A aula <a href="process-argv.html">Argumentos</a>
+mostra como validar antes de chegar aqui.</p>
+
+<h2>Formas diferentes de terminar</h2>
+<p>Todas as saídas abaixo são maneiras de pendurar a placa; a diferença é o que acontece com o que estava
+pendente.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cinco finais de programa</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Espera o que estava pendente?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>chegar ao fim</td><td><code>0</code></td><td>sim</td><td>é o caso normal; não escreva nada</td></tr>
+<tr><td><code>process.exit(1)</code></td><td><code>1</code></td><td>não</td><td>falhou e não há mais nada a fazer</td></tr>
+<tr><td><code>process.exitCode = 1</code></td><td><code>1</code></td><td>sim</td><td>marcar falha e deixar terminar</td></tr>
+<tr><td><code>throw new Error(…)</code></td><td><code>1</code></td><td>não</td><td>erro inesperado, com pilha</td></tr>
+<tr><td><code>process.exit(2)</code></td><td><code>2</code></td><td>não</td><td>argumento inválido ou uso errado</td></tr>
+</tbody>
+</table>
+</div>
+<p>Zero é tão padrão que nem aparece no código: o processo termina com zero quando o arquivo principal chega
+ao fim sem erro e sem timers pendentes. Um <code>setInterval</code> esquecido mantém o processo vivo para
+sempre — e um processo que não termina não deixa código de saída nenhum. A aula
+<a href="timers.html">Timers</a> volta a esse ponto.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>exit()</code> sem número depois de um erro</strong>
+<p>O programador quis sair "com erro" e chamou <code>process.exit()</code> sem argumento. O padrão do método
+é o código atual do processo — zero:</p>
+<pre class="term">console.error('não achei o arquivo');
+process.exit();
+
+$ node semNumero.js
+não achei o arquivo   « a placa, porém, é 0</pre>
+<p>A mensagem saiu no canal de erro, mas a placa foi <code>0</code>. <strong>Como consertar:</strong>
+<code>process.exit(1)</code>, com o número explícito, em todo caminho que representa falha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a mensagem depois do <code>exit</code></strong>
+<p>A ordem invertida parece inofensiva e não imprime nada:</p>
+<pre class="term">process.exit(1);
+console.error('não consegui abrir o arquivo');
+
+$ node ordem.js</pre>
+<p>O processo terminou com <code>1</code> e sem explicar por quê. <strong>Como consertar:</strong> escreva
+primeiro, saia depois. Se a mensagem é importante, ela vem antes do <code>exit</code> — e, de preferência,
+no canal de erro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro dentro de um timer</strong>
+<p>Um erro lançado dentro de um callback não tem <code>try/catch</code> em volta e derruba o processo:</p>
+<pre class="term">setTimeout(() =&gt; {
+  throw new Error('preço inválido');
+}, 1000);
+
+console.log('agendado');
+
+$ node timer.js
+agendado
+Error: preço inválido
+    at Object.&lt;anonymous&gt; (/home/ana/loja/timer.js:4:9)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A pilha mostra só o ponto do erro, sem a linha do <code>setTimeout</code> que o agendou, e o código é
+<code>1</code>. <strong>Como consertar:</strong> trate o erro dentro do próprio callback, ou deixe subir de
+propósito — mas saiba que a pilha será curta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o teste que passa sem testar nada</strong>
+<p>Um arquivo de teste sem nenhum <code>assert</code> termina sem erro, e o testador dá ✔:</p>
+<pre class="term">console.log('nada foi conferido');
+
+$ node --test
+✔ vazio.test.js (1.2ms)
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.0000</pre>
+<p>O arquivo rodou, imprimiu e saiu com zero: para o testador, passou. <strong>Como consertar:</strong> todo
+teste precisa de pelo menos uma verificação que possa falhar; um teste que não pode falhar não prova
+nada.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os números que você vai encontrar</caption>
+<thead>
+<tr><th>Código</th><th>Significa</th><th>Quem costuma usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>0</code></td><td>sucesso</td><td>todo programa que terminou o trabalho</td></tr>
+<tr><td><code>1</code></td><td>falha genérica</td><td><code>throw</code>, erro não tratado, <code>process.exit(1)</code></td></tr>
+<tr><td><code>2</code></td><td>uso errado</td><td>argumento inválido, opção desconhecida</td></tr>
+<tr><td><code>126</code></td><td>não consegui executar</td><td>o shell, quando o arquivo não é executável</td></tr>
+<tr><td><code>127</code></td><td>comando não encontrado</td><td>o shell</td></tr>
+<tr><td><code>130</code></td><td>interrompido por <code>Ctrl+C</code></td><td>o terminal</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem lê o código</caption>
+<thead>
+<tr><th>Quem</th><th>Como lê</th><th>O que faz com ele</th></tr>
+</thead>
+<tbody>
+<tr><td>o shell</td><td><code>echo $?</code></td><td>mostra para quem chamou</td></tr>
+<tr><td>uma cadeia</td><td><code>comando || echo falhou</code></td><td>roda o segundo só se o primeiro falhar</td></tr>
+<tr><td>o cron</td><td>recebe o código do processo</td><td>manda e-mail quando é diferente de zero</td></tr>
+<tr><td>o <code>node --test</code></td><td>roda cada teste como processo</td><td>✔ ou ✖ no resumo</td></tr>
+<tr><td>a caixa do guia</td><td>o botão Verificar</td><td>confere a meta <code>codigo:1</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o cron não avisa e o trabalho não foi feito</td><td>o erro foi capturado e o programa saiu com 0</td><td><code>process.exit(1)</code> no <code>catch</code></td></tr>
+<tr><td>mensagem de erro e código 0</td><td><code>exit()</code> sem número</td><td><code>exit(1)</code></td></tr>
+<tr><td>código 1 e nenhuma mensagem</td><td>o <code>exit</code> veio antes do <code>console.error</code></td><td>escrever antes de sair</td></tr>
+<tr><td>o teste passa sem verificar nada</td><td>faltou <code>assert</code></td><td>uma verificação que possa falhar</td></tr>
+<tr><td>o processo nunca termina</td><td>timer ou conexão aberta</td><td><code>clearInterval</code> / fechar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para sair com falha:
+<code>console.error('não copiei'); process.<input data-answer="exit">(1);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para uso errado, com a convenção do número:
+<code>process.exit(<input data-answer="2">);</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Qual código de saída significa sucesso?</p>
+<label><input type="radio" name="q1"> <code>1</code></label>
+<label><input type="radio" name="q1"> <code>2</code></label>
+<label><input type="radio" name="q1"> <code>0</code></label>
+<label><input type="radio" name="q1"> Qualquer número positivo</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O programa imprime <code>não copiei: ENOENT</code> com <code>console.error</code> e chega
+ao fim do arquivo. Qual é o código de saída?</p>
+<label><input type="radio" name="q2"> <code>1</code>, porque houve erro</label>
+<label><input type="radio" name="q2"> <code>0</code>, porque ninguém chamou <code>process.exit</code></label>
+<label><input type="radio" name="q2"> <code>ENOENT</code></label>
+<label><input type="radio" name="q2"> O código que o <code>catch</code> escolher</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. O que <code>process.exit(1)</code> faz com um <code>setTimeout</code> pendente?</p>
+<label><input type="radio" name="q3"> Espera ele rodar e sai com 1</label>
+<label><input type="radio" name="q3"> Roda o timer e sai com 0</label>
+<label><input type="radio" name="q3"> Transforma o timer em erro</label>
+<label><input type="radio" name="q3"> Descarta: o processo termina na hora</label>
+</div>
+
+<h2>Missão final: a etiqueta sem produto</h2>
+<p>A caixa roda sem argumento nenhum, e o programa não pode imprimir "undefined" como se fosse um produto. A
+missão junta as duas aulas: sem nome, mensagem de uso no canal de erro e código <code>2</code>. O Verificar
+confere o número, não a tela.</p>
+<div class="trynode" data-modo="js" data-goal="codigo:2;;texto:uso: node etiqueta.js --nome">
+<p class="try-task"><strong>Missão:</strong> o programa imprime a etiqueta com o argumento que não veio.
+Faça ele parar com <code>uso: node etiqueta.js --nome</code> no canal de erro e código de saída 2 quando o
+nome estiver faltando.</p>
+<pre class="net">
+const nome = process.argv[2];
+console.log('Etiqueta de ' + nome);
+</pre>
+<pre class="out">
+Etiqueta de undefined
+</pre>
+<pre class="solucao">
+const nome = process.argv[2];
+
+if (!nome) {
+  console.error('uso: node etiqueta.js --nome &lt;produto&gt;');
+  process.exit(2);
+}
+
+console.log('Etiqueta de ' + nome);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Todo processo termina com um número de 0 a 255: <code>0</code> é sucesso, o resto é falha.</li>
+  <li>O shell lê esse número em <code>$?</code> e usa <code>||</code> para reagir a ele.</li>
+  <li><code>process.exit(n)</code> encerra na hora e não espera timers nem saída pendente.</li>
+  <li><code>process.exitCode = n</code> marca a falha e deixa o programa terminar sozinho.</li>
+  <li>Um erro não tratado já imprime a pilha e sai com <code>1</code>, sem código extra.</li>
+  <li>O <code>node --test</code> transforma o código de cada teste em ✔ e ✖; teste sem <code>assert</code> passa vazio.</li>
+  <li>Escolha <code>1</code> para falha e <code>2</code> para uso errado: o número é o recado que fica.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

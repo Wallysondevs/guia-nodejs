@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>npm install | Guia Node.js</title>
+<meta name="description" content="npm install passo a passo: instalar um pacote, ler a linha added, o package.json, o node_modules, o erro E404 de nome que não existe e como remover com npm uninstall.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">npm install</span></h1>
+<p class="intro">A Ana queria duas coisas que o Node não traz: pintar uma linha do relatório de verde e
+transformar <code>'2h'</code> em milissegundos. Ela escreveu <code>require('picocolors')</code> e o programa
+morreu na primeira linha com <code>Cannot find module</code>. O pacote existia, era famoso, todo mundo usava —
+só não estava na pasta dela. Nesta aula você vai fazer a instalação com a Ana, ler a linha que o npm devolve,
+entender o que apareceu no <code>package.json</code> e no <code>node_modules</code> e reconhecer o erro de quem
+digita o nome errado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que <code>npm install</code> faz de verdade, em quatro linhas de saída.</li>
+  <li>O que é o <code>node_modules</code> e por que ele não vai para o <code>git</code>.</li>
+  <li>Como o pacote instalado aparece no <code>package.json</code>, com o <code>^</code> na frente.</li>
+  <li>De onde sai a versão que foi instalada, e como conferir com <code>npm ls</code>.</li>
+  <li>Por que <code>require('picocolors')</code> funciona depois do install e não antes.</li>
+  <li>O erro <code>E404</code> de um nome que não existe no registro.</li>
+  <li>Como remover um pacote e o que <code>npm install</code> sem argumentos faz.</li>
+</ul>
+</div>
+
+<h2>A ideia: o atacadão da esquina</h2>
+<p>A Ana não fabrica caneca, camiseta nem sacola: ela compra do atacadão. Fabricar seria possível e seria
+bobagem — o atacadão faz melhor, mais barato e entrega na porta. O que ela faz é escolher o fornecedor, conferir
+a nota e guardar a mercadoria no estoque dela.</p>
+<p>O <code>npm install</code> é a entrega do atacadão. O <code>npm</code> é a central que conhece milhares de
+pacotes; o <strong>registro</strong> é o catálogo; o <code>node_modules</code> é o estoque da loja, onde a
+mercadoria fica depois de chegar. Você não copia código de site nenhum: pede o nome, e a entrega vem com a nota
+— a linha <code>added 1 package</code> e o registro da dependência no <code>package.json</code>.</p>
+<p>A analogia tem um detalhe que vale a aula: o fornecedor pode não ter o produto. Se o nome está errado, o
+atacadão não inventa — devolve uma nota dizendo "não tenho". No npm, essa nota se chama <code>E404</code>. Saber
+distinguir "não instalei porque o nome está errado" de "não instalei porque a rede caiu" é metade do trabalho de
+quem começa.</p>
+
+<h2>1. O problema: o módulo que não está lá</h2>
+<p>Antes de qualquer instalação, o programa da Ana é só uma linha e um erro:</p>
+<pre class="term">const pc = require('picocolors');
+console.log(pc.green('Loja da Ana'));
+
+$ node colorir.js
+Error: Cannot find module 'picocolors'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia com atenção, porque a mensagem é precisa: <code>Cannot find module 'picocolors'</code> diz qual módulo
+faltou, e o <code>Require stack</code> mostra quem pediu. O Node procurou <code>picocolors</code> na pasta
+<code>node_modules</code> ao lado do programa, não achou, e parou. Ele não vai na internet — quem vai é o npm.</p>
+<p>Essa separação é a primeira coisa a entender: <strong>o Node carrega, o npm instala</strong>. Enquanto o
+pacote não estiver no disco, nenhuma linha de <code>require</code> vai funcionar, por mais famoso que o pacote
+seja.</p>
+
+<h2>2. <code>npm install picocolors</code>: a entrega</h2>
+<p>O comando tem duas palavras: o programa (<code>npm</code>) e a ação (<code>install</code>), seguidas do nome
+do pacote. A saída inteira são quatro linhas:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities</pre>
+<p>Pouca coisa, e cada pedaço responde uma pergunta. <code>added 1 package</code>: um pacote novo entrou no
+estoque. <code>audited 2 packages</code>: o npm conferiu a lista de segurança de dois pacotes — o que entrou e o
+projeto em si. <code>in 428ms</code>: o tempo da operação, que aqui é de mentira (o laboratório não baixa nada).
+<code>found 0 vulnerabilities</code>: nenhum problema conhecido na lista que ele consultou.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>added 1 package</code></dt>
+  <dd>Quantos pacotes entraram no <code>node_modules</code>. Um pacote pode trazer outros junto — quando isso
+  acontece, o número é maior que um e é normal.</dd>
+  <dt data-n="2"><code>audited 2 packages</code></dt>
+  <dd>A auditoria conta o pacote instalado mais o projeto. Ela não baixa nada: compara o que está instalado com a
+  lista pública de vulnerabilidades conhecidas.</dd>
+  <dt data-n="3"><code>found 0 vulnerabilities</code></dt>
+  <dd>O resultado da auditoria. Quando não é zero, o npm lista cada problema com severidade e o caminho da
+  correção — o assunto da aula <a href="seguranca-dependencias.html">Segurança</a>.</dd>
+</dl>
+<p>Repare no que a saída <em>não</em> mostra: a versão instalada. Ela existe, mas o npm não a coloca nessa linha
+— para saber, o comando é outro, e é o assunto dos próximos passos.</p>
+<p>Por baixo, <code>npm install picocolors</code> faz quatro coisas em ordem: pergunta ao registro qual é a
+última versão que atende à faixa pedida, baixa o arquivo do pacote, descompacta dentro de
+<code>node_modules/picocolors</code> e anota a dependência no <code>package.json</code>. Se a mesma versão já
+estiver no cache do npm, o download é pulado — é por isso que a segunda instalação do mesmo pacote costuma ser
+mais rápida que a primeira. Nesta caixa nada é baixado: o laboratório guarda dois pacotes no catálogo e responde
+na hora, e é por isso que os 428 ms são sempre os mesmos.</p>
+
+<h2>3. O que a instalação deixou no disco</h2>
+<p>Duas coisas mudaram na pasta: apareceu <code>node_modules</code> e o <code>package.json</code> ganhou uma
+seção nova. O <code>ls</code> mostra a pasta; o <code>cat</code> mostra a etiqueta:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ ls
+app.js  dados/  node_modules/  package.json
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  }
+}</pre>
+<p>A seção <code>dependencies</code> é o registro da compra: diz que este projeto precisa do
+<code>picocolors</code>, na faixa <code>^1.0.0</code>. O acento circunflexo é uma faixa de versões aceitáveis, e
+não uma versão exata — a aula <a href="semver.html">Semver</a> abre esse assunto por inteiro. Por ora, guarde a
+frase: <strong>o <code>package.json</code> é a lista de compras; o <code>node_modules</code> é o estoque</strong>.</p>
+<p>E é por isso que o <code>node_modules</code> não vai para o <code>git</code>: são milhares de arquivos que
+qualquer pessoa recria com <code>npm install</code> a partir da lista. O que se versiona é a lista, não o
+estoque. Num projeto com dez dependências diretas, a pasta passa fácil de vinte mil arquivos — e cada um deles é
+código de outra pessoa, que você não quer revisar no seu histórico.</p>
+<p>Na prática, isso vira uma linha no arquivo <code>.gitignore</code>:
+<code>node_modules/</code>. Com ela, o Git ignora a pasta inteira e o repositório fica do tamanho do seu código.
+Quem clona roda <code>npm install</code> e tem o mesmo estoque em segundos.</p>
+
+<h2>4. De onde veio a versão: <code>npm ls</code></h2>
+<p>O npm guarda, dentro de cada pacote instalado, uma cópia do <code>package.json</code> dele. É ali que a
+versão de verdade mora, e é isso que o <code>npm ls</code> lê para montar a árvore:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat node_modules/picocolors/package.json
+{
+  "name": "picocolors",
+  "version": "1.0.0",
+  "main": "index.js",
+  "license": "ISC"
+}
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0</pre>
+<p>Duas informações que o <code>install</code> não deu. O pacote está na versão <code>1.0.0</code> e o
+<code>main</code> dele é <code>index.js</code> — o arquivo que o <code>require('picocolors')</code> carrega
+quando você não diz o nome do arquivo. Se o pacote fosse uma pasta com vários arquivos, o <code>main</code>
+decidiria qual é a porta de entrada.</p>
+<p>A linha do <code>npm ls</code> tem três pedaços: o projeto (<code>loja-da-ana@1.0.0</code>), a pasta onde ele
+está, e a árvore de dependências. O <code>└──</code> é o último item da lista; quando há vários, os primeiros
+aparecem com <code>├──</code>. Com uma dependência só parece enfeite — com vinte, é o que deixa a lista
+legível.</p>
+
+
+
+<div class="trynode" data-modo="terminal" data-goal="texto:ms@2.1.3">
+<p class="try-task"><strong>Missão:</strong> o projeto tem uma dependência só. Instale o <code>ms</code> e rode
+<code>npm ls</code>: a árvore tem de mostrar <code>ms@2.1.3</code> além do <code>picocolors</code>.</p>
+<pre class="net">
+npm install picocolors
+npm ls
+</pre>
+<pre class="out">
+$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0
+</pre>
+<pre class="solucao">
+npm install picocolors ms
+npm ls
+</pre>
+</div>
+
+<h2>5. Agora o programa roda</h2>
+<p>Com o pacote no estoque, o <code>require</code> encontra o módulo e a linha colorida funciona. Aqui o programa
+vai em uma linha só, entre aspas, para caber no terminal:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ node -e "const pc = require('picocolors'); console.log(pc.green('Loja da Ana'))"
+Loja da Ana</pre>
+<p>O texto saiu sem cor porque o terminal do laboratório não é interativo: o <code>picocolors</code> detecta isso
+e devolve o texto puro, sem códigos de escape. Num terminal de verdade, a mesma linha sai verde — e o programa é
+o mesmo. É um bom lembrete de que biblioteca de cor não muda o dado, só a aparência.</p>
+<p>O importante é o que deixou de acontecer: o <code>Cannot find module</code> do passo 1 não aparece mais. A
+instalação não mudou o programa; mudou o disco.</p>
+
+<h2>6. O pacote que não existe: <code>E404</code></h2>
+<p>O registro do laboratório tem dois pacotes, e é de propósito: assim o erro de nome errado acontece na sua
+frente, em vez de virar lenda. Pedir qualquer outro nome devolve isto:</p>
+<pre class="term">$ npm install express
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/express - Not found
+npm error 404
+npm error 404  'express@*' is not in this registry.</pre>
+<p>Quatro linhas, todas começando com <code>npm error</code> — é o npm marcando que aquilo é diagnóstico, não
+resultado. <code>E404</code> é o código: o registro respondeu "não encontrado". A segunda linha mostra a
+<em>URL</em> que ele consultou, e é a mais útil de todas, porque nela aparece o nome exato que o npm procurou:
+<code>https://registry.npmjs.org/express</code>.</p>
+<p>O erro mais comum de quem começa é de digitação, e ele dá exatamente esta saída. Antes de desconfiar da rede,
+confira o nome letra por letra — e lembre que ele é sempre minúsculo, sem espaço e com hífen no lugar de
+espaço.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:added 1 package;;ok:">
+<p class="try-task"><strong>Missão:</strong> o nome do pacote está com uma letra a mais e o npm devolve a nota de
+"não tenho". Corrija o comando para instalar o <code>picocolors</code> de verdade — a saída tem de mostrar
+<code>added 1 package</code> sem erro nenhum.</p>
+<pre class="net">
+npm install picocolorss
+</pre>
+<pre class="out">
+$ npm install picocolorss
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/picocolorss - Not found
+npm error 404
+npm error 404  'picocolorss@*' is not in this registry.
+</pre>
+<pre class="solucao">
+npm install picocolors
+</pre>
+</div>
+
+<h2>7. Remover e reinstalar</h2>
+<p><code>npm uninstall</code> é o caminho de volta: tira o pacote do <code>node_modules</code> e apaga a linha do
+<code>package.json</code>. E <code>npm install</code> sem argumento nenhum não instala nada novo: ele lê a lista
+do <code>package.json</code> e confere o estoque.</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ npm uninstall picocolors
+removed 1 package, and audited 1 package in 231ms
+
+found 0 vulnerabilities
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+
+$ npm install
+up to date, audited 2 packages in 412ms
+
+found 0 vulnerabilities</pre>
+<p>Depois do <code>uninstall</code>, o <code>npm ls</code> mostra só o projeto — a árvore ficou vazia, porque a
+dependência saiu dos dois lugares. E o <code>install</code> sem nome respondeu <code>up to date</code> ("está em
+dia"): ele comparou a lista do <code>package.json</code> com o que está no <code>node_modules</code> e não tinha
+nada a fazer.</p>
+<p>Esse é o comando que você roda ao baixar um projeto de outra pessoa: o repositório traz o
+<code>package.json</code> e o código, não o <code>node_modules</code>; o <code>npm install</code> sem argumentos
+reconstrói o estoque a partir da lista. É também o primeiro comando depois de um <code>git pull</code> que mexeu
+nas dependências: a lista mudou, o estoque não, e o programa passa a pedir um módulo que ainda não está lá.</p>
+<p>Quando a instalação fica estranha — um pacote que existe mas o Node não acha, versões trocadas, erro que
+some quando você apaga a pasta —, o conserto é sempre o mesmo: apagar o <code>node_modules</code> e rodar
+<code>npm install</code> de novo. A pasta é descartável por projeto; a lista, não.</p>
+
+<h2>Formas diferentes de instalar</h2>
+<p>Seis comandos, e a diferença entre eles é o que cada um lê e o que cada um escreve:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos do dia a dia</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Escreve no <code>package.json</code>?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm install picocolors</code></td><td>instala um pacote e registra em <code>dependencies</code></td><td>sim</td><td>o programa precisa dele para rodar</td></tr>
+<tr><td><code>npm install picocolors ms</code></td><td>instala vários de uma vez</td><td>sim</td><td>você já sabe a lista</td></tr>
+<tr><td><code>npm install</code></td><td>lê a lista e completa o estoque</td><td>não</td><td>chegou num projeto novo</td></tr>
+<tr><td><code>npm uninstall picocolors</code></td><td>tira o pacote e a linha</td><td>sim (remove)</td><td>o pacote não é mais usado</td></tr>
+<tr><td><code>npm ls</code></td><td>mostra a árvore instalada</td><td>não</td><td>conferir versões</td></tr>
+<tr><td><code>npx picocolors</code></td><td>roda um pacote sem instalar</td><td>não</td><td>uma vez só, sem virar dependência</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha entre a primeira e a terceira linha confunde muita gente: <code>npm install x</code> é "compre isso
+e anote"; <code>npm install</code> é "compre o que está anotado". Um muda a lista, o outro obedece a lista.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o nome com uma letra a mais</strong>
+<p>A Ana digitou <code>npm install picocolorss</code> e levou o <code>E404</code>. O reflexo foi achar que o
+registro estava fora do ar. A URL da mensagem, <code>https://registry.npmjs.org/picocolorss</code>, mostrava o
+nome errado e entregava o diagnóstico. O conserto foi apagar uma letra. Sempre leia a URL antes de acusar a
+rede.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: instalar sem <code>package.json</code></strong>
+<p>Numa pasta sem <code>package.json</code>, o <code>npm install</code> sem argumentos não tem lista para ler. O
+conserto é criar a etiqueta primeiro com <code>npm init</code>, que é o assunto da aula <a
+href="npm-e-package-json.html">npm e package.json</a> — e que também serve para o <code>install</code> saber onde
+anotar a dependência.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>require</code> que continua falhando depois do install</strong>
+<p>Uma pessoa instalou o pacote numa pasta e rodou o programa de outra. O <code>Cannot find module</code>
+voltou, porque o Node procura o <code>node_modules</code> a partir da pasta do programa e vai subindo. O conserto
+é instalar na raiz do projeto, onde está o <code>package.json</code> — o mesmo lugar de onde o programa
+roda.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: apagar o <code>node_modules</code> "para economizar espaço"</strong>
+<p>Não é erro: é o que se faz quando a instalação fica inconsistente. Apagar a pasta e rodar <code>npm
+install</code> de novo reconstrói o estoque a partir da lista. O que não se faz é apagar o
+<code>package.json</code> — aí a lista se foi, e com ela a informação de quais versões o projeto aceita.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada arquivo é</caption>
+<thead>
+<tr><th>Caminho</th><th>O que é</th><th>Vai para o <code>git</code>?</th><th>Quem cria</th></tr>
+</thead>
+<tbody>
+<tr><td><code>package.json</code></td><td>a lista de compras e a etiqueta do projeto</td><td>sim</td><td>você (ou <code>npm init</code>)</td></tr>
+<tr><td><code>node_modules/</code></td><td>o estoque: o código dos pacotes</td><td>não</td><td><code>npm install</code></td></tr>
+<tr><td><code>node_modules/&lt;pkg&gt;/package.json</code></td><td>a etiqueta de um pacote instalado</td><td>não</td><td>o próprio pacote</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code></td><td>o pacote não está instalado (ou está em outra pasta)</td><td><code>npm install x</code> na raiz do projeto</td></tr>
+<tr><td><code>npm error code E404</code></td><td>nome errado ou pacote que não existe no registro</td><td>conferir a URL da mensagem e o nome</td></tr>
+<tr><td><code>added 1 package</code> mas o <code>require</code> falha</td><td>o programa roda de outra pasta</td><td>rodar de onde está o <code>package.json</code></td></tr>
+<tr><td><code>up to date</code> e nada instalado</td><td>a lista está vazia ou as pastas já existem</td><td>conferir <code>dependencies</code> no <code>package.json</code></td></tr>
+<tr><td><code>npm error Missing script</code></td><td>o comando era <code>npm run x</code> e o script não existe</td><td>ver a aula <a href="scripts.html">Scripts</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Instale um pacote e registre-o nas dependências:
+<code>npm <input data-answer="install"> picocolors</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Veja a árvore do que está instalado:
+<code>npm <input data-answer="ls"> </code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que o <code>npm install picocolors</code> cria no projeto?</p>
+<label><input type="radio" name="q1"> Um arquivo <code>picocolors.js</code> na raiz</label>
+<label><input type="radio" name="q1"> A pasta <code>node_modules/picocolors</code> e uma linha em <code>dependencies</code></label>
+<label><input type="radio" name="q1"> Uma cópia do registro do npm dentro do projeto</label>
+<label><input type="radio" name="q1"> Um script novo no <code>package.json</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que significa <code>npm error code E404</code>?</p>
+<label><input type="radio" name="q2"> Que a versão instalada é antiga</label>
+<label><input type="radio" name="q2"> Que o <code>node_modules</code> está corrompido</label>
+<label><input type="radio" name="q2"> Que o pacote não foi encontrado no registro</label>
+<label><input type="radio" name="q2"> Que falta permissão de escrita na pasta</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual comando reconstrói o <code>node_modules</code> a partir do <code>package.json</code>?</p>
+<label><input type="radio" name="q1"> <code>npm install</code>, sem argumentos</label>
+<label><input type="radio" name="q1"> <code>npm ls</code></label>
+<label><input type="radio" name="q1"> <code>npm start</code></label>
+<label><input type="radio" name="q1"> <code>node app.js</code></label>
+</div>
+
+<h2>Missão final: as duas dependências</h2>
+<p>A loja precisa do <code>picocolors</code> para a cor e do <code>ms</code> para o tempo. O terminal abaixo não
+tem nenhum dos dois instalado. Sua tarefa: instalar os dois e mostrar a árvore com as duas linhas, cada uma com
+seu <code>@versão</code>.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:picocolors@1.0.0;;texto:ms@2.1.3">
+<p class="try-task"><strong>Missão:</strong> instale <code>picocolors</code> e <code>ms</code> e rode
+<code>npm ls</code>. A saída tem de mostrar <code>picocolors@1.0.0</code> e <code>ms@2.1.3</code>.</p>
+<pre class="net">
+npm ls
+</pre>
+<pre class="out">
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+</pre>
+<pre class="solucao">
+npm install picocolors ms
+npm ls
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>Cannot find module</code> quer dizer que o pacote não está no <code>node_modules</code> — o Node não baixa nada.</li>
+  <li><code>npm install &lt;pacote&gt;</code> baixa, coloca no <code>node_modules</code> e registra a dependência no <code>package.json</code>.</li>
+  <li>A linha <code>added 1 package, and audited 2 packages…</code> conta o que entrou e o resultado da auditoria de segurança.</li>
+  <li>O <code>package.json</code> guarda a faixa (<code>^1.0.0</code>); a versão exata fica no <code>package.json</code> de dentro do pacote.</li>
+  <li><code>npm ls</code> mostra a árvore instalada com as versões de verdade.</li>
+  <li><code>E404</code> é nome não encontrado no registro — quase sempre uma letra trocada no comando.</li>
+  <li><code>npm install</code> sem argumentos e <code>npm uninstall &lt;pacote&gt;</code> completam o ciclo do dia a dia.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

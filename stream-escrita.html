@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream de escrita | Guia Node.js</title>
+<meta name="description" content="Stream de escrita no Node.js: createWriteStream, write e end, os eventos finish e close, o Buffer no pedaço e por que a memória agradece — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Stream de <span class="hl">escrita</span></h1>
+<p class="intro">A Ana precisava gerar o relatório do ano da loja: uma linha para cada mês, com o total
+vendido. O programa dela montava o texto inteiro numa variável e só no fim chamava o
+<code>writeFileSync</code>. Com três meses de teste foi instantâneo. Com o ano completo, o arquivo tinha
+12 linhas e nenhum problema — mas a planilha de vendas do fornecedor, que ela quis copiar para o mesmo
+formato, tinha 180 mil linhas, e aí o programa demorou e a máquina engasgou. O conserto não foi trocar de
+computador: foi parar de guardar tudo para depois e começar a escrever enquanto os números chegam.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o <code>writeFileSync</code> precisa do texto inteiro na memória, e o que fazer quando o texto é grande.</li>
+  <li>Como abrir um arquivo para escrita aos pedaços com <code>fs.createWriteStream</code>.</li>
+  <li>O que <code>write()</code> devolve — e por que às vezes ele diz <code>false</code>.</li>
+  <li>Que <code>end()</code> aceita o último pedaço, e que <code>end()</code> não é o fim.</li>
+  <li>A ordem dos eventos <code>finish</code> e <code>close</code> e o que fazer dentro deles.</li>
+  <li>Os erros reais: esqueceu o <code>end()</code>, duas torneiras no mesmo arquivo, a quebra de linha que faltou.</li>
+</ul>
+</div>
+
+<h2>A ideia: o cano, não o balde</h2>
+<p>Para regar o quintal, existem dois jeitos. No primeiro, você enche um balde na torneira, carrega o
+balde até o canteiro e despeja. No segundo, você liga uma <strong>mangueira</strong>: a água vai saindo da
+torneira e chegando ao canteiro ao mesmo tempo, e o balde nem entra na história. O primeiro jeito é mais
+simples de entender; o segundo é o único que serve quando o quintal é grande.</p>
+<p>O <code>fs.writeFileSync</code> é o balde. Ele recebe o texto completo, guarda tudo, e só então entrega
+ao disco. Para o relatório de 12 linhas, o balde é perfeito. Para 180 mil linhas, o balde precisa existir
+inteiro na memória antes de a primeira gota chegar ao disco — e se o texto não couber, o programa cai.</p>
+<p>O <code>createWriteStream</code> é a mangueira: você recebe uma <strong>torneira aberta</strong> para um
+arquivo e vai jogando pedaços. O Node acumula o que ainda não conseguiu entregar ao disco, avisa quando o
+acúmulo está grande (é o <code>false</code> do <code>write</code>) e fecha a torneira quando você manda. E
+tem um detalhe que pega todo mundo: fechar a torneira é um pedido, não um fato — o arquivo só está pronto
+quando o evento <code>finish</code> chega.</p>
+
+<h2>1. O problema: o relatório inteiro na memória</h2>
+<p>Este é o programa que a Ana já tinha. Ele monta o texto com <code>+=</code>, mede e grava de uma vez.</p>
+<pre class="term">const fs = require('node:fs');
+
+let relatorio = '';
+for (const mes of ['janeiro', 'fevereiro', 'março']) {
+  relatorio += '2026-' + mes + ': Caneca 29.9, Camiseta 59.9, Chaveiro 9.9\n';
+}
+console.log('linhas:', relatorio.split('\n').length - 1);
+console.log('bytes:', Buffer.byteLength(relatorio));
+fs.writeFileSync('dados/relatorio.txt', relatorio);
+console.log('gravado:', fs.statSync('dados/relatorio.txt').size);
+
+$ node relatorio.js
+linhas: 3
+bytes: 166
+gravado: 166</pre>
+<p>Enquanto o texto é pequeno, esse é o jeito certo: são três linhas de código e o arquivo está no disco
+quando a última linha termina. O problema é o que a variável <code>relatorio</code> representa: a cópia
+inteira do arquivo, viva na memória, até a gravação. Com 180 mil linhas são alguns megabytes; com o
+histórico de cinco anos, são centenas — e o <code>+=</code> de cada volta cria um texto novo, jogando fora
+o anterior.</p>
+<p>A conta que a Ana fez foi simples: se o programa não precisa do texto inteiro para nada, por que
+segurá-lo? Cada linha só depende dela mesma. É o caso perfeito para escrever aos poucos.</p>
+
+<h2>2. A torneira: <code>fs.createWriteStream</code></h2>
+<p>A troca é pequena no código e grande no comportamento: em vez de montar o texto, a Ana abre um stream
+de escrita e entrega linha por linha.</p>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/relatorio.txt');
+for (const mes of ['janeiro', 'fevereiro', 'março']) {
+  s.write('2026-' + mes + ': Caneca 29.9, Camiseta 59.9, Chaveiro 9.9\n');
+}
+s.end();
+s.on('finish', () =&gt; {
+  console.log('gravado:', fs.statSync('dados/relatorio.txt').size, 'bytes');
+  console.log(fs.readFileSync('dados/relatorio.txt', 'utf8').split('\n')[0]);
+});
+console.log('o laço terminou');
+
+$ node torneira.js
+o laço terminou
+gravado: 166 bytes
+2026-janeiro: Caneca 29.9, Camiseta 59.9, Chaveiro 9.9</pre>
+<p>O arquivo saiu igual ao anterior — mesmos 166 bytes —, mas a ordem da saída conta a história: <em>o
+laço terminou</em> apareceu antes do <em>gravado</em>. O <code>s.write</code> não grava na hora: ele
+entrega o pedaço ao stream, que vai empurrando para o disco enquanto o JavaScript continua. O
+<code>s.end()</code> avisa que não vem mais nada; o <code>finish</code> avisa que o disco recebeu tudo.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fs.createWriteStream(caminho)</code></dt>
+  <dd>Abre o arquivo para escrita e devolve um stream. Três coisas nascem juntas: a gravação sob demanda,
+  a lista de pedaços ainda não entregues e o caminho de erro, pelo evento <code>error</code>. O caminho
+  segue a regra de <a href="ler-arquivo.html">Ler um arquivo</a>: relativo ao lugar onde você rodou.</dd>
+  <dt data-n="2"><code>s.write(pedaco)</code></dt>
+  <dd>Enfileira um pedaço — string ou <code>Buffer</code> — e devolve <code>true</code> ou
+  <code>false</code>. Não é o "deu certo": é "coube no buffer". O pedaço entra na fila mesmo quando a
+  resposta é <code>false</code>, e é por isso que ignorar o retorno funciona por um tempo e depois
+  estoura.</dd>
+  <dt data-n="3"><code>s.end()</code></dt>
+  <dd>Fecha a torneira: não aceita mais pedaços, entrega o que falta e emite <code>finish</code>. Sem essa
+  chamada o arquivo nunca é fechado — o assunto do primeiro cenário de erro.</dd>
+</dl>
+
+<h2>3. <code>write</code> devolve um booleano</h2>
+<p>O valor de retorno do <code>write</code> não costuma aparecer nos exemplos, e é justamente ele que
+separa um programa que funciona de um que estoura em produção.</p>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/pedacos.txt');
+console.log('1:', s.write('Caneca 29.9\n'));
+console.log('2:', s.write('Camiseta 59.9\n'));
+console.log('3:', s.write('Chaveiro 9.9\n'));
+s.end();
+
+$ node retorno.js
+1: true
+2: true
+3: true</pre>
+<p><code>true</code> quer dizer: o Node guardou o pedaço e ainda tem espaço no buffer interno. Quando o
+disco não acompanha e o buffer enche, <code>write</code> devolve <code>false</code> — e o pedaço entra na
+fila do mesmo jeito, só que a fila está crescendo. Ler esse valor é o que permite <em>esperar</em> antes de
+mandar mais; a aula <a href="backpressure.html">Backpressure</a> é só sobre isso. Por enquanto, guarde a
+regra: <strong><code>false</code> não é erro, é um pedido para desacelerar</strong>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Chaveiro 9.9">
+<p class="try-task"><strong>Missão:</strong> o programa grava duas linhas e fecha o arquivo — a terceira
+ficou de fora. Sem acrescentar um <code>write</code> novo, faça o <code>Chaveiro</code> entrar no arquivo
+passando o último pedaço direto no <code>end</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.write('Caneca 29.9\n');
+s.write('Camiseta 59.9\n');
+s.end();
+s.on('finish', () =&gt; {
+  console.log('no arquivo:');
+  console.log(fs.readFileSync('dados/nota.txt', 'utf8'));
+});
+</pre>
+<pre class="out">
+no arquivo:
+Caneca 29.9
+Camiseta 59.9
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.write('Caneca 29.9\n');
+s.write('Camiseta 59.9\n');
+s.end('Chaveiro 9.9\n');
+s.on('finish', () =&gt; {
+  console.log('no arquivo:');
+  console.log(fs.readFileSync('dados/nota.txt', 'utf8'));
+});
+</pre>
+</div>
+
+<h2>4. <code>end()</code> aceita o último pedaço</h2>
+<p>O <code>end</code> recebe um argumento opcional: um pedaço que entra na fila e fecha a torneira na
+mesma chamada. É o atalho certo para a última linha de um relatório e para quem acabou de montar o
+cabeçalho.</p>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.write(Buffer.from('Caneca 29.9\n'));
+s.end('total: 29.9\n');
+s.on('close', () =&gt; console.log('fechado,', fs.statSync('dados/nota.txt').size, 'bytes'));
+
+$ node ultimo.js
+fechado, 24 bytes</pre>
+<p>Repare que a primeira linha foi um <code>Buffer</code> e a segunda, uma string: <code>write</code> e
+<code>end</code> aceitam os dois. Quando recebem string, o Node converte para bytes com
+<code>utf8</code>; quando recebem <code>Buffer</code>, entrega os bytes como estão. É a mesma escolha da
+<a href="ler-arquivo.html">leitura</a>, só que no sentido contrário — e é por isso que uma imagem se
+escreve com <code>Buffer</code> e um relatório se escreve com string.</p>
+<p>O evento aqui foi <code>close</code>, não <code>finish</code>. Os dois existem e chegam nesta ordem:
+<code>finish</code> ("todos os pedaços foram entregues") e depois <code>close</code> ("o arquivo foi
+fechado"). Para ler o arquivo de volta, os dois servem; para saber que os dados chegaram, use
+<code>finish</code>.</p>
+
+<h2>5. Os três eventos, na ordem</h2>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.on('finish', () =&gt; console.log('finish: todos os dados entregues'));
+s.on('close', () =&gt; console.log('close: o arquivo foi fechado'));
+s.on('error', (e) =&gt; console.log('error:', e.code));
+s.write('Caneca 29.9\n');
+s.end();
+console.log('ouvintes registrados');
+
+$ node eventos.js
+ouvintes registrados
+finish: todos os dados entregues
+close: o arquivo foi fechado</pre>
+<p>Os ouvintes foram registrados <em>antes</em> do <code>write</code> e o <code>error</code> não apareceu,
+porque nada deu errado. Esse é o ponto: um stream de escrita é um <code>EventEmitter</code> — o assunto de
+<a href="event-emitter.html">EventEmitter</a> — e a escrita acontece <em>depois</em> da linha que a pediu.
+Quem escreve o código precisa pensar em três momentos: o pedido (a linha do <code>write</code>), a entrega
+(<code>finish</code>) e a falha (<code>error</code>).</p>
+
+<h2>Formas diferentes de gravar um arquivo</h2>
+<p>O Node tem quatro jeitos de gravar, e a diferença entre eles é o que o programa faz enquanto o disco
+trabalha.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro escritas do <code>fs</code></caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Precisa do texto inteiro?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>writeFileSync</code></td><td><code>fs.writeFileSync(p, texto)</code></td><td>sim</td><td>script curto, configuração, arquivo de poucos KB</td></tr>
+<tr><td>callback</td><td><code>fs.writeFile(p, texto, cb)</code></td><td>sim</td><td>código antigo, ou quando não pode travar o processo</td></tr>
+<tr><td>promessa</td><td><code>await fs.writeFile(p, texto)</code></td><td>sim</td><td>qualquer código novo com <code>async</code></td></tr>
+<tr><td>stream</td><td><code>fs.createWriteStream(p)</code></td><td><strong>não</strong></td><td>relatório grande, log, download, cópia de arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<p>As três primeiras recebem o texto completo — o balde. A quarta recebe pedaços — a mangueira. Se o
+conteúdo já está numa variável, o <code>writeFile</code> é mais simples e não tem desvantagem nenhuma. Se
+o conteúdo é produzido aos poucos (um laço, uma consulta, outro arquivo), o stream é o único que não
+obriga a guardar tudo.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>end()</code></strong>
+<p>O programa rodou, imprimiu o que devia e o arquivo não apareceu. O <code>finish</code> nunca chegou
+porque o stream continua aberto esperando mais dados:</p>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.write('Caneca 29.9\n');
+s.on('finish', () =&gt; console.log('gravado'));
+console.log('fim do programa');
+
+$ node semEnd.js
+fim do programa</pre>
+<p>A mensagem <code>gravado</code> não saiu, e não é falha do evento: <code>finish</code> significa "não
+vem mais nada", e o programa nunca disse isso. Como consertar: uma chamada de <code>s.end()</code> depois
+do último <code>write</code>. Se o programa termina sem o arquivo no disco, procure o <code>end</code>
+antes de procurar qualquer outra coisa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: duas torneiras no mesmo arquivo</strong>
+<p>O programa abriu dois streams para o mesmo caminho — o que acontece quando o stream nasce dentro do
+laço. O último a fechar apagou o trabalho do outro:</p>
+<pre class="term">const fs = require('node:fs');
+
+const s1 = fs.createWriteStream('dados/nota.txt');
+const s2 = fs.createWriteStream('dados/nota.txt');
+s1.write('Caneca 29.9\n');
+s2.write('Camiseta 59.9\n');
+s1.end();
+s2.end();
+s1.on('finish', () =&gt; console.log('s1 terminou'));
+s2.on('finish', () =&gt; console.log('s2 terminou'));
+setTimeout(() =&gt; console.log('no disco:\n' + fs.readFileSync('dados/nota.txt', 'utf8')), 10);
+
+$ node duasTorneiras.js
+s1 terminou
+s2 terminou
+no disco:
+Camiseta 59.9</pre>
+<p>Cada stream é uma abertura independente do arquivo, com o seu próprio cursor e o seu próprio buffer:
+dois canos no mesmo balde, um despejando por cima do outro. Como consertar: <strong>um stream por
+arquivo</strong>, criado fora do laço, com todos os pedaços passando por ele.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a quebra de linha que ninguém pôs</strong>
+<p>O arquivo saiu com as três linhas coladas numa só. O <code>\n</code> do fim de cada pedaço é que
+separa as linhas — o <code>write</code> não acrescenta nada por conta própria:</p>
+<pre class="term">const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/nota.txt');
+s.write('Caneca 29.9');
+s.write('Camiseta 59.9');
+s.end();
+s.on('finish', () =&gt; {
+  const t = fs.readFileSync('dados/nota.txt', 'utf8');
+  console.log(t.split('\n').length, 'linha(s)');
+  console.log(t);
+});
+
+$ node colado.js
+1 linha(s)
+Caneca 29.9Camiseta 59.9</pre>
+<p><code>split('\n').length</code> deu 1: não existe quebra nenhuma no arquivo. Como consertar: terminar
+cada pedaço com <code>\n</code> — e, se o formato for CSV, cuidado com o último campo, que também não pode
+levar quebra no meio.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o arquivo de ontem apagado</strong>
+<p>A Ana rodou o programa de novo para acrescentar as vendas do dia e o arquivo ficou com uma linha só.
+Cada <code>createWriteStream</code> abre o caminho <strong>do zero</strong>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const primeira = fs.createWriteStream('dados/nota.txt');
+primeira.end('Caneca 29.9\n');
+console.log('depois da primeira:', fs.statSync('dados/nota.txt').size, 'bytes');
+
+const segunda = fs.createWriteStream('dados/nota.txt');
+segunda.end('Camiseta 59.9\n');
+segunda.on('finish', () =&gt; {
+  console.log('depois da segunda:', fs.statSync('dados/nota.txt').size, 'bytes');
+  console.log(fs.readFileSync('dados/nota.txt', 'utf8').trim());
+});
+
+$ node duasExecucoes.js
+depois da primeira: 12 bytes
+depois da segunda: 14 bytes
+Camiseta 59.9</pre>
+<p>A segunda abertura truncou o arquivo antes de escrever: a Caneca sumiu e não houve erro nenhum. Como
+consertar: para acrescentar ao que já existe, use <code>fs.appendFileSync</code>; o stream é para criar o
+arquivo do zero.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O stream de escrita de ponta a ponta</caption>
+<thead>
+<tr><th>Peça</th><th>O que faz</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.createWriteStream(p)</code></td><td>abre o arquivo para escrita</td><td>trunca o que existia</td></tr>
+<tr><td><code>s.write(pedaco)</code></td><td>enfileira string ou <code>Buffer</code></td><td>devolve <code>false</code> quando o buffer encheu</td></tr>
+<tr><td><code>s.end()</code></td><td>fecha a torneira</td><td>aceita o último pedaço: <code>end('fim\n')</code></td></tr>
+<tr><td><code>s.on('finish', fn)</code></td><td>todos os dados entregues</td><td>é aqui que se lê o arquivo de volta</td></tr>
+<tr><td><code>s.on('close', fn)</code></td><td>arquivo fechado</td><td>chega depois do <code>finish</code></td></tr>
+<tr><td><code>s.on('error', fn)</code></td><td>falha na escrita</td><td>sem ouvinte, o erro derruba o processo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>arquivo vazio ou inexistente</td><td>faltou <code>end()</code></td><td>fechar o stream depois do último <code>write</code></td></tr>
+<tr><td>só a última parte do conteúdo</td><td>vários streams no mesmo caminho</td><td>um stream só, fora do laço</td></tr>
+<tr><td>tudo numa linha só</td><td>faltou <code>\n</code> no fim do pedaço</td><td>terminar cada pedaço com a quebra</td></tr>
+<tr><td>conteúdo duplicado ou perdido</td><td>o stream trunca o arquivo ao abrir</td><td>usar <code>appendFileSync</code> para acrescentar</td></tr>
+<tr><td><code>ENOENT … open '/dados/x'</code></td><td>caminho relativo à pasta errada</td><td>montar com <code>path.join(__dirname, …)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para fechar o stream e esperar a entrega:
+<code>s.<input data-answer="end()|end">();</code> e depois <code>s.on('<input data-answer="finish">', fn)</code>.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método abre um arquivo para escrita aos pedaços?
+<code>fs.<input data-answer="createWriteStream"></code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que <code>s.write('Caneca\n')</code> devolve quando ainda há espaço no buffer?</p>
+<label><input type="radio" name="q1"> O número de bytes escritos</label>
+<label><input type="radio" name="q1"> Nada, porque a escrita é assíncrona</label>
+<label><input type="radio" name="q1"> <code>true</code>, porque o pedaço coube no buffer</label>
+<label><input type="radio" name="q1"> O caminho do arquivo</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Quando o arquivo está garantidamente completo no disco?</p>
+<label><input type="radio" name="q2"> Assim que o <code>write</code> devolve <code>true</code></label>
+<label><input type="radio" name="q2"> No evento <code>finish</code>, depois do <code>end()</code></label>
+<label><input type="radio" name="q2"> Quando o laço que chama <code>write</code> termina</label>
+<label><input type="radio" name="q2"> Quando o programa imprime a última linha</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">5. Por que o <code>createWriteStream</code> ajuda com um relatório de 180 mil linhas?</p>
+<label><input type="radio" name="q3"> Porque ele comprime o texto antes de gravar</label>
+<label><input type="radio" name="q3"> Porque ele usa outro disco</label>
+<label><input type="radio" name="q3"> Porque ele grava mais rápido que o <code>writeFileSync</code> sempre</label>
+<label><input type="radio" name="q3"> Porque o texto não precisa existir inteiro na memória</label>
+</div>
+
+<h2>Missão final: o catálogo com três produtos</h2>
+<p>O catálogo da Ana tem uma linha por produto, no formato <code>nome;preço</code>. O programa abaixo
+escreve as três linhas e conta quantas ficaram no arquivo — só que ele esqueceu de fechar a torneira, e a
+contagem nunca aparece.</p>
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos no catálogo">
+<p class="try-task"><strong>Missão:</strong> feche o stream no lugar certo para o <code>finish</code>
+chegar e imprimir <code>3 produtos no catálogo</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/catalogo.txt');
+s.write('Caneca;29.9\n');
+s.write('Camiseta;59.9\n');
+s.write('Chaveiro;9.9\n');
+console.log('gravando o catálogo…');
+s.on('finish', () =&gt; {
+  const linhas = fs.readFileSync('dados/catalogo.txt', 'utf8').trim().split('\n');
+  console.log(linhas.length + ' produtos no catálogo');
+});
+</pre>
+<pre class="out">
+gravando o catálogo…
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const s = fs.createWriteStream('dados/catalogo.txt');
+s.write('Caneca;29.9\n');
+s.write('Camiseta;59.9\n');
+s.write('Chaveiro;9.9\n');
+console.log('gravando o catálogo…');
+s.end();
+s.on('finish', () =&gt; {
+  const linhas = fs.readFileSync('dados/catalogo.txt', 'utf8').trim().split('\n');
+  console.log(linhas.length + ' produtos no catálogo');
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>writeFileSync</code> precisa do texto inteiro na memória; o <code>createWriteStream</code> aceita o conteúdo aos pedaços.</li>
+  <li><code>s.write(pedaco)</code> enfileira string ou <code>Buffer</code> e devolve <code>false</code> quando o buffer interno encheu — não é erro, é pedido para desacelerar.</li>
+  <li><code>s.end()</code> fecha a torneira e aceita o último pedaço; sem ele o arquivo nunca é finalizado.</li>
+  <li>O arquivo está pronto no evento <code>finish</code>; <code>close</code> vem depois, quando o arquivo é efetivamente fechado.</li>
+  <li>Um stream por arquivo, criado fora do laço: duas aberturas no mesmo caminho fazem uma apagar o trabalho da outra.</li>
+  <li>O <code>write</code> não acrescenta quebra de linha: cada pedaço precisa trazer o seu <code>\n</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

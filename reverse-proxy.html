@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reverse proxy | Guia Node.js</title>
+<meta name="description" content="Reverse proxy no Node.js: o nginx na frente do servidor, proxy_pass, os cabeçalhos X-Forwarded-For e X-Forwarded-Proto, trust proxy, 502, 504 e 413.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Reverse proxy</span></h1>
+<p class="intro">O servidor da Ana já sobe sozinho, graças ao <a href="systemd.html">systemd</a>. Mas ele
+ainda está na porta 3000, e a cliente precisa digitar <code>192.0.2.10:3000</code> — com o número e tudo.
+Pior: no dia em que a Ana quiser HTTPS, quem vai segurar o certificado? O Node sabe fazer TLS, mas não é
+bom lugar para isso. A solução é colocar alguém <strong>na frente</strong> da loja: um programa que recebe as
+conexões na porta 80, conversa com o Node ali atrás e devolve a resposta. Esse alguém é o nginx, e o papel
+dele tem nome: <em>reverse proxy</em>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um reverse proxy e por que quase todo servidor Node tem um na frente.</li>
+  <li>Como o nginx entrega a requisição para o Node com <code>proxy_pass</code>.</li>
+  <li>Os três cabeçalhos que o proxy acrescenta: <code>X-Forwarded-For</code>, <code>X-Real-IP</code> e <code>X-Forwarded-Proto</code>.</li>
+  <li>Por que confiar nesses cabeçalhos sem cuidado é um presente para quem quer forjar IP.</li>
+  <li>O que <code>app.set('trust proxy', …)</code> resolve, e o que ele não resolve.</li>
+  <li>Os três erros clássicos do proxy: 502, 504 e 413.</li>
+  <li>O que o proxy faz que o Node não deveria fazer — e o contrário também.</li>
+</ul>
+</div>
+
+<h2>A ideia: o atendente na porta</h2>
+<p>A loja da Ana tem um balcão e uma porta. Se cada cliente entrar direto pela porta dos fundos, ninguém
+sabe quem chegou, quantos chegaram nem o que pediram. Um reverse proxy é o atendente na porta da frente: ele
+recebe todo mundo, anota quem é (<em>de onde veio, que caminho quer</em>), e só então leva a pessoa até o
+balcão. O balcão continua fazendo o que sabe fazer — a loja —, e o atendente cuida do resto.</p>
+<p>“Reverse” (reverso) é porque o fluxo é ao contrário do proxy comum. Um proxy normal fica do lado do
+cliente, escondendo quem <em>pede</em>: é o que sua operadora usa. O reverse proxy fica do lado do servidor e
+esconde quem <em>responde</em>: o cliente fala com <code>loja.test</code> e nunca sabe que existe um Node na
+porta 3000.</p>
+<p>Essa posição estratégica resolve quatro coisas de uma vez: o domínio e a porta 80/443 (o Node fica na
+3000, sem número no navegador), o TLS (concentrado em um lugar, com um certificado só), os arquivos
+estáticos (o nginx serve arquivo do disco muito melhor que o Node) e a defesa (limite de tamanho de corpo,
+timeouts, cabeçalhos).</p>
+
+<h2>1. O nginx na frente, o Node atrás</h2>
+<p>A configuração do site mora num arquivo de texto. Na caixa, dá para escrever e ler com heredoc e
+<code>cat</code> — é só texto, e é assim que ele fica no servidor:</p>
+<pre class="term">$ cat &gt; loja.conf &lt;&lt;'FIM'
+server {
+    listen 80;
+    server_name loja.test;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+FIM
+$ cat loja.conf
+server {
+    listen 80;
+    server_name loja.test;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}</pre>
+<p>São dez linhas. <code>listen 80</code> é a porta em que o nginx espera o cliente;
+<code>server_name</code> é o domínio que ele atende — e é isso que permite vários sites na mesma máquina.
+<code>location /</code> quer dizer “qualquer caminho”, e <code>proxy_pass</code> é a linha que entrega tudo
+para o Node em <code>127.0.0.1:3000</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>proxy_pass http://127.0.0.1:3000;</code></dt>
+  <dd>O endereço de quem responde. <code>127.0.0.1</code> quer dizer “a própria máquina” — por isso o Node
+  pode escutar só no local e ficar invisível para a internet.</dd>
+  <dt data-n="2"><code>proxy_set_header Host $host;</code></dt>
+  <dd>Repassa o domínio que o cliente pediu. Sem essa linha, o Node recebe <code>Host: 127.0.0.1:3000</code>
+  e não sabe qual site está servindo.</dd>
+  <dt data-n="3"><code>$remote_addr</code> e <code>$proxy_add_x_forwarded_for</code></dt>
+  <dd>Variáveis do nginx preenchidas com o IP de quem conectou. A primeira é o IP cru; a segunda acrescenta
+  esse IP à lista que já veio no cabeçalho.</dd>
+</dl>
+
+<h2>2. O que o Node vê quando tem alguém na frente</h2>
+<p>Aqui está a parte que surpreende. O programa abaixo sobe, recebe uma requisição com os cabeçalhos que o
+nginx colocaria, e mostra o que o seu código enxerga:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('socket:', req.socket.remoteAddress);
+  console.log('host:', req.headers.host);
+  console.log('x-forwarded-for:', req.headers['x-forwarded-for']);
+  console.log('x-forwarded-proto:', req.headers['x-forwarded-proto']);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/', {
+    headers: {
+      'x-forwarded-for': '203.0.113.9',
+      'x-forwarded-proto': 'https'
+    }
+  });
+  servidor.close();
+});
+
+$ node verCabecalhos.js
+socket: 127.0.0.1
+host: loja.test:3000
+x-forwarded-for: 203.0.113.9
+x-forwarded-proto: https</pre>
+<p><code>req.socket.remoteAddress</code> é <code>127.0.0.1</code> porque, para o Node,
+<strong>quem conectou foi o nginx</strong> — e o nginx roda na mesma máquina. O IP de verdade do cliente não
+está no socket: está no cabeçalho <code>x-forwarded-for</code>, que o proxy acrescentou. É por isso que todo
+código de servidor Node que roda atrás de proxy precisa decidir, explicitamente, de onde tira o IP do
+cliente.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.socket.remoteAddress</code></dt>
+  <dd>O endereço TCP de quem abriu a conexão. Sempre confiável, mas com proxy ele é o IP do proxy — é o
+  “endereço do atendente”, não do cliente.</dd>
+  <dt data-n="2"><code>req.headers['x-forwarded-for']</code></dt>
+  <dd>Uma lista separada por vírgula, do cliente para o proxy: <code>"203.0.113.9, 10.0.0.5"</code>. O
+  primeiro item é o cliente; os seguintes são proxies no caminho. Vem minúsculo, sempre.</dd>
+  <dt data-n="3"><code>x-forwarded-proto</code></dt>
+  <dd><code>http</code> ou <code>https</code> do lado de fora. Serve para o Node saber que, apesar de falar
+  HTTP puro com o proxy, o cliente está numa conexão segura.</dd>
+</dl>
+
+<h2>3. O perigo: cabeçalho é o que o cliente mandar</h2>
+<p>Um cabeçalho HTTP não é atestado de nada: quem faz a requisição escreve o que quiser ali. Se o seu código
+confia em <code>x-forwarded-for</code> só porque ele existe, qualquer pessoa escolhe o próprio IP. O código
+abaixo mostra o problema em duas requisições — uma com o cabeçalho, outra com ele forjado:</p>
+<pre class="term">const http = require('node:http');
+
+function ipDoCliente(req, confiarNoProxy) {
+  const xff = req.headers['x-forwarded-for'];
+  if (confiarNoProxy &amp;&amp; xff) return xff.split(',')[0].trim();
+  return req.socket.remoteAddress;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const ip = ipDoCliente(req, true);
+  console.log('ip do cliente:', ip);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/', { headers: { 'x-forwarded-for': '203.0.113.9' } });
+  await fetch('http://loja.test:3000/', { headers: { 'x-forwarded-for': '1.2.3.4' } });
+  servidor.close();
+});
+
+$ node ipDoCliente.js
+ip do cliente: 203.0.113.9
+ip do cliente: 1.2.3.4</pre>
+<p>As duas requisições vieram do mesmo lugar — a caixa, o seu próprio programa. O “IP” mudou porque o
+cabeçalho mudou. Agora imagine esse valor num log de acesso: você juraria que dois clientes diferentes
+passaram por ali. Pior ainda no <a href="rate-limit.html">rate limit</a>: quem quer burlar o limite só
+precisa trocar o número a cada requisição.</p>
+<p>A regra é: <strong>só confie no cabeçalho quando a conexão veio do proxy</strong>. No servidor da Ana, o
+Node escuta em <code>127.0.0.1</code>, então a única origem possível de uma conexão é a própria máquina —
+e aí confiar no cabeçalho é razoável, desde que o nginx seja o único a falar com essa porta.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>confiarNoProxy &amp;&amp; xff</code></dt>
+  <dd>A decisão fica em <em>um</em> lugar do código, com nome e valor explícitos — e não espalhada por dez
+  <code>if</code> diferentes.</dd>
+  <dt data-n="2"><code>xff.split(',')[0].trim()</code></dt>
+  <dd>O primeiro item é o cliente. Pegar o último, ou a lista inteira, produz resultados esquisitos quando
+  existe mais de um proxy no caminho.</dd>
+  <dt data-n="3"><code>req.socket.remoteAddress</code> no <code>else</code></dt>
+  <dd>Sem proxy confiável, o único dado honesto é o do socket. Ele pode ser o IP do proxy, mas ao menos
+  ninguém o forjou.</dd>
+</dl>
+
+<h2>4. <code>trust proxy</code>: o mesmo problema, resolvido por framework</h2>
+<p>Quem usa Express não escreve essa função: escreve uma linha de configuração. Este guia trabalha com o
+módulo <code>http</code> puro, então o que importa é entender <em>o que</em> a linha faz:</p>
+<pre class="term">app.set('trust proxy', 1);   // confia em 1 salto de proxy
+req.ip;                      // o IP do cliente, já resolvido
+req.protocol;                // 'https' quando X-Forwarded-Proto diz isso</pre>
+<p>O número é quantos proxies confiáveis existem entre o cliente e o seu código. <code>1</code> quer dizer
+“o nginx desta máquina”; <code>2</code> seria “o nginx e o balanceador da nuvem”. Com esse valor errado, o
+Express lê a posição errada da lista — e o IP que ele devolve é o que o cliente inventou. Com
+<code>true</code>, ele aceita qualquer coisa, que é o mesmo que não confiar em nada.</p>
+<p>Um detalhe que morde: no Express, <code>req.protocol</code> passa a vir de <code>X-Forwarded-Proto</code>,
+e o cookie <code>secure</code> decide se pode ir. Se a configuração estiver errada, o cookie marcado como
+seguro é recusado — ou pior, vai sem a flag. O assunto aparece de novo em <a href="https.html">HTTPS</a>.</p>
+
+<h2>5. Testar a configuração antes de recarregar</h2>
+<p>O nginx tem um verificador de sintaxe, e ele é obrigatório antes de qualquer recarga — a transcrição é de
+um servidor de verdade, porque a caixa desta aula não roda <code>nginx</code>:</p>
+<pre class="term">ana@192.0.2.10:~$ sudo nginx -t
+nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+nginx: configuration file /etc/nginx/nginx.conf test is successful
+ana@192.0.2.10:~$ sudo systemctl reload nginx
+ana@192.0.2.10:~$ curl -I http://loja.test/
+HTTP/1.1 200 OK
+Server: nginx/1.24.0
+Content-Type: application/json; charset=utf-8
+Transfer-Encoding: chunked
+Connection: keep-alive</pre>
+<p><code>nginx -t</code> lê todos os arquivos de configuração e diz se entendem — sem tocar no que está
+rodando. <code>reload</code> aplica a configuração nova <strong>sem derrubar</strong> as conexões em curso,
+diferente de <code>restart</code>. E o <code>curl -I</code> mostra o que o cliente recebe: o
+<code>Server: nginx</code> prova que a resposta passou pelo proxy, e o <code>Content-Type</code> veio do
+Node.</p>
+<p>Repare que a porta 3000 não aparece em lugar nenhum para o cliente. O endereço público é
+<code>http://loja.test/</code>, na 80; a 3000 é assunto interno, entre o nginx e o Node. Essa separação é o
+que permite trocar o Node de porta, reiniciar o serviço ou subir duas versões ao mesmo tempo sem que o
+domínio mude.</p>
+
+<h2>6. O que o proxy não faz</h2>
+<p>Reverse proxy não é mágica: ele encaminha bytes. Se o Node demora 90 segundos para responder, o nginx
+desiste antes disso e devolve erro próprio — porque ele tem um prazo (<code>proxy_read_timeout</code>, 60
+segundos por padrão). E se o corpo da requisição passa de <code>client_max_body_size</code> (1 MB por
+padrão), o nginx nem entrega: responde por conta própria.</p>
+<p>Isso explica dois erros que parecem do Node e não são:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I -X POST --data-binary @foto-grande.jpg http://loja.test/pedidos
+HTTP/1.1 413 Request Entity Too Large
+Server: nginx/1.24.0
+Content-Type: text/html
+Connection: close</pre>
+<p>O <code>413</code> tem a assinatura do nginx no <code>Server</code> e um corpo HTML que o seu servidor
+nunca escreveu. O seu log de aplicação não tem uma linha sobre essa requisição — ela não chegou lá. O
+conserto é no nginx: <code>client_max_body_size 10m;</code> dentro do <code>server</code> ou do
+<code>location</code>.</p>
+<p>O mesmo raciocínio vale para <code>502</code> e <code>504</code>: os dois vêm do proxy e os dois querem
+dizer “problema entre eu e o Node”. A diferença é o motivo, e a próxima seção separa os dois.</p>
+
+<h2>7. O que o nginx serve sozinho</h2>
+<p>Tem uma parte da loja que não precisa passar pelo Node: CSS, imagens, o favicon. O nginx lê arquivo do
+disco e devolve em milissegundos, sem gastar o laço de eventos que vai atender os pedidos de verdade. Para
+isso, um segundo <code>location</code> que responde no lugar do <code>proxy_pass</code>:</p>
+<pre class="term">$ cat &gt; estatico.conf &lt;&lt;'FIM'
+location /assets/ {
+    root /home/ana/loja/public;
+    expires 30d;
+    add_header Cache-Control "public, max-age=2592000";
+    try_files $uri =404;
+}
+FIM
+$ cat estatico.conf
+location /assets/ {
+    root /home/ana/loja/public;
+    expires 30d;
+    add_header Cache-Control "public, max-age=2592000";
+    try_files $uri =404;
+}</pre>
+<p>Com esse bloco, <code>/assets/logo.png</code> é
+<code>/home/ana/loja/public/assets/logo.png</code> no disco — o <code>root</code> junta a pasta e o caminho
+pedido. Nenhuma linha disso chega ao Node, e o <code>curl -I</code> denuncia: a resposta vem com
+<code>Server: nginx</code>, <code>ETag</code> gerado pelo nginx e <code>Cache-Control</code> de 30 dias, sem
+um <code>content-type</code> escrito pelo seu código.</p>
+<p>O <code>try_files $uri =404</code> é a linha que evita um susto: sem ela, um pedido para arquivo
+inexistente pode cair em outro <code>location</code> e voltar como <code>200</code> com a página errada. Com
+ela, arquivo que não existe é <code>404</code> — do nginx, direto, sem enganar ninguém.</p>
+<p>A divisão que costuma funcionar é essa: arquivo que existe no disco, o proxy serve; qualquer coisa que
+depende de regra de negócio, o Node responde. E o cache de verdade — o que muda por cliente e por versão —
+continua sendo assunto de <a href="cache.html">Cache</a>.</p>
+
+<h2>Formas diferentes de ficar na frente do servidor</h2>
+<p>O papel de reverse proxy é o mesmo; quem faz muda. A escolha depende de quanto você quer configurar à mão
+e de quanto quer que o programa decida por você.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Opções de proxy</caption>
+<thead>
+<tr><th>Programa</th><th>Configuração</th><th>Costuma ser escolhido por</th></tr>
+</thead>
+<tbody>
+<tr><td>nginx</td><td>arquivos em <code>/etc/nginx/</code></td><td>padrão de mercado, documentação enorme, TLS com certbot</td></tr>
+<tr><td>Caddy</td><td><code>Caddyfile</code></td><td>HTTPS automático sem configurar certificado</td></tr>
+<tr><td>Traefik</td><td>rótulos no container</td><td>muitos serviços em Docker, rotas dinâmicas</td></tr>
+<tr><td>balanceador da nuvem</td><td>painel do provedor</td><td>TLS e IP público gerenciados, sem máquina exposta</td></tr>
+</tbody>
+</table>
+</div>
+<p>Em todos eles, o contrato com o Node é o mesmo: entregar a requisição, repassar <code>Host</code> e
+acrescentar <code>X-Forwarded-*</code>. Trocar de nginx para Caddy não muda uma linha do seu código — muda
+o arquivo de configuração e o nome do comando de recarga.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>502 Bad Gateway</code> porque o Node não está lá</strong>
+<p>O nginx está de pé, o site responde rápido, mas com erro. O <code>proxy_pass</code> aponta para uma porta
+onde ninguém escuta:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I http://loja.test/
+HTTP/1.1 502 Bad Gateway
+Server: nginx/1.24.0
+Content-Type: text/html
+Connection: close
+ana@192.0.2.10:~$ sudo tail -n 2 /var/log/nginx/error.log
+2024/11/30 09:41:07 [error] 912#912: *3 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.9, server: loja.test, request: "GET / HTTP/1.1", upstream: "http://127.0.0.1:3000/", host: "loja.test"</pre>
+<p><code>Connection refused</code> quer dizer que ninguém está escutando naquela porta — o Node caiu, ou está
+em outra porta, ou escuta em <code>0.0.0.0</code> e o proxy aponta para outro endereço. O
+<code>systemctl status loja</code> responde a primeira hipótese; o <code>ss -ltnp | grep 3000</code>, a
+segunda.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>504 Gateway Time-out</code></strong>
+<p>A conexão foi feita, mas a resposta não chegou a tempo. O <code>proxy_read_timeout</code> estourou:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I http://loja.test/relatorio
+HTTP/1.1 504 Gateway Time-out
+Server: nginx/1.24.0
+Content-Type: text/html
+Connection: close
+ana@192.0.2.10:~$ sudo tail -n 1 /var/log/nginx/error.log
+2024/11/30 09:44:52 [error] 912#912: *7 upstream timed out (110: Connection timed out) while reading response header from upstream, client: 203.0.113.9, server: loja.test, request: "GET /relatorio HTTP/1.1", upstream: "http://127.0.0.1:3000/relatorio"</pre>
+<p><code>upstream timed out</code> é o proxy dizendo “eu esperei e desisti”. Antes de aumentar o timeout,
+vale perguntar por que a rota demora: quase sempre é conta pesada no meio de uma requisição. Se for
+inevitável, o ajuste é <code>proxy_read_timeout 120s;</code> — e, do lado do Node, um limite próprio para não
+segurar conexão para sempre.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>nginx -t</code> reprovando a configuração</strong>
+<p>Um erro de digitação numa diretiva e o nginx se recusa a recarregar. Melhor assim do que descobrir no ar:</p>
+<pre class="term">ana@192.0.2.10:~$ sudo nginx -t
+nginx: [emerg] unknown directive "proxy_passs" in /etc/nginx/sites-enabled/loja:8
+nginx: configuration file /etc/nginx/nginx.conf test failed</pre>
+<p><code>[emerg]</code> é nível de emergência, e a mensagem traz arquivo e linha. Corrija e rode
+<code>nginx -t</code> de novo: enquanto ele reprovar, o <code>reload</code> não aplica nada — a configuração
+antiga continua no ar, funcionando.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o Node exposto direto na 3000</strong>
+<p>O serviço escuta em <code>0.0.0.0</code> e o firewall deixa passar. Aí o proxy vira decoração: qualquer
+um acessa a porta crua, sem TLS e sem os limites do nginx.</p>
+<pre class="term">ana@192.0.2.10:~$ curl -s http://192.0.2.10:3000/saude
+{"ok":true,"versao":"1.0.0"}
+ana@192.0.2.10:~$ ss -ltnp | grep 3000
+LISTEN 0  511  0.0.0.0:3000  0.0.0.0:*  users:(("node",pid=1187,fd=20))</pre>
+<p>O <code>0.0.0.0</code> na saída do <code>ss</code> é a assinatura do problema. Com proxy na frente, o
+certo é <code>127.0.0.1</code> — e a unit do systemd não muda: só o host no <code>listen</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: todo mundo com o mesmo IP no log</strong>
+<p>O <code>x-forwarded-for</code> nunca foi lido, e o log grava o socket. Cem clientes diferentes, uma linha
+repetida:</p>
+<pre class="term">ip do cliente: 127.0.0.1
+ip do cliente: 127.0.0.1
+ip do cliente: 127.0.0.1</pre>
+<p>Não é bug do nginx: ele está mandando o cabeçalho. O código é que escolheu a fonte errada. O conserto é a
+função da seção 3 — e a decisão de confiar precisa combinar com o fato de o Node escutar só em
+<code>127.0.0.1</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os cabeçalhos que o proxy acrescenta</caption>
+<thead>
+<tr><th>Cabeçalho</th><th>Conteúdo</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>X-Forwarded-For</code></td><td>lista de IPs, do cliente para o proxy</td><td>IP do cliente em log e rate limit</td></tr>
+<tr><td><code>X-Real-IP</code></td><td>um IP só, o de quem conectou no proxy</td><td>atalho quando há um proxy apenas</td></tr>
+<tr><td><code>X-Forwarded-Proto</code></td><td><code>http</code> ou <code>https</code></td><td>saber se o cliente está em TLS, gerar URL absoluta</td></tr>
+<tr><td><code>X-Forwarded-Host</code></td><td>o domínio pedido</td><td>quando o <code>Host</code> não é repassado</td></tr>
+<tr><td><code>Host</code></td><td>o domínio original</td><td>rotear por site dentro do Node</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Diretivas do nginx que aparecem no dia a dia</caption>
+<thead>
+<tr><th>Diretiva</th><th>Para que serve</th><th>Padrão</th></tr>
+</thead>
+<tbody>
+<tr><td><code>proxy_pass</code></td><td>endereço de quem responde</td><td>obrigatória no <code>location</code></td></tr>
+<tr><td><code>proxy_set_header</code></td><td>acrescenta ou troca cabeçalho indo para o Node</td><td>nenhum</td></tr>
+<tr><td><code>client_max_body_size</code></td><td>tamanho máximo do corpo aceito</td><td><code>1m</code></td></tr>
+<tr><td><code>proxy_read_timeout</code></td><td>quanto esperar a resposta do Node</td><td><code>60s</code></td></tr>
+<tr><td><code>proxy_http_version</code></td><td>versão do HTTP usada no trecho interno</td><td><code>1.0</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>502 Bad Gateway</code></td><td>ninguém escutando no <code>proxy_pass</code></td><td><code>systemctl status</code> e <code>ss -ltnp</code></td></tr>
+<tr><td><code>504 Gateway Time-out</code></td><td>resposta passou do <code>proxy_read_timeout</code></td><td>investigar a rota; ajustar o timeout se for real</td></tr>
+<tr><td><code>413 Request Entity Too Large</code></td><td>corpo maior que <code>client_max_body_size</code></td><td>aumentar a diretiva, não o limite do Node</td></tr>
+<tr><td>IP do log sempre igual</td><td>lendo o socket em vez de <code>X-Forwarded-For</code></td><td>usar o cabeçalho só quando o proxy é confiável</td></tr>
+<tr><td>IP do log muda a cada requisição</td><td>confiando no cabeçalho sem proxy</td><td>ler o socket, ou restringir a porta ao proxy</td></tr>
+<tr><td>site abre em <code>:3000</code></td><td>Node escutando em <code>0.0.0.0</code></td><td>escutar em <code>127.0.0.1</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que traz o IP do cliente:
+<code>req.headers['<input data-answer="x-forwarded-for">']</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a diretiva que entrega a requisição ao Node:
+<code><input data-answer="proxy_pass"> http://127.0.0.1:3000;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que <code>req.socket.remoteAddress</code> mostra <code>127.0.0.1</code> quando existe nginx na frente?</p>
+<label><input type="radio" name="q1"> Porque o Node perde a informação do cliente</label>
+<label><input type="radio" name="q1"> Porque quem abriu a conexão TCP foi o proxy, que roda na mesma máquina</label>
+<label><input type="radio" name="q1"> Porque o nginx apaga o IP do cliente por segurança</label>
+<label><input type="radio" name="q1"> Porque o servidor está em rede local</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que acontece se o código confiar em <code>x-forwarded-for</code> sem checar quem conectou?</p>
+<label><input type="radio" name="q2"> Nada: o cabeçalho só existe quando vem do nginx</label>
+<label><input type="radio" name="q2"> O Node recusa a requisição com 400</label>
+<label><input type="radio" name="q2"> O cliente escolhe o próprio IP, e log e rate limit ficam inúteis</label>
+<label><input type="radio" name="q2"> O nginx sobrescreve o valor com o IP verdadeiro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um <code>404</code> do seu código e um <code>502</code> do proxy se distinguem como?</p>
+<label><input type="radio" name="q3"> O 502 vem do nginx, com corpo e <code>Server</code> que o Node nunca escreveu, e aparece no <code>error.log</code> do nginx</label>
+<label><input type="radio" name="q3"> O 502 é sempre culpa do banco de dados</label>
+<label><input type="radio" name="q3"> Os dois são do Node; o navegador é que mostra diferente</label>
+<label><input type="radio" name="q3"> Não há como distinguir sem abrir o código</label>
+</div>
+
+<h2>Missão final: tirar o IP do cliente do lugar certo</h2>
+<p>O log da caixa está gravando <code>127.0.0.1</code> para todas as requisições. Sua tarefa: pegar o IP do
+cabeçalho <code>x-forwarded-for</code>, cortando a lista na primeira vírgula — a saída tem de mostrar
+<code>ip do cliente: 203.0.113.9</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:ip do cliente: 203.0.113.9;;nao:ip do cliente: 127.0.0.1">
+<p class="try-task"><strong>Missão:</strong> troque a fonte do IP. A função deve devolver o primeiro item de
+<code>x-forwarded-for</code> quando ele existir, e cair no socket quando não existir.</p>
+<pre class="net">
+const http = require('node:http');
+
+function ipDoCliente(req) {
+  return req.socket.remoteAddress;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('ip do cliente:', ipDoCliente(req));
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/', {
+    headers: { 'x-forwarded-for': '203.0.113.9' }
+  });
+  servidor.close();
+});
+</pre>
+<pre class="out">
+ip do cliente: 127.0.0.1
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+function ipDoCliente(req) {
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return xff.split(',')[0].trim();
+  return req.socket.remoteAddress;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('ip do cliente:', ipDoCliente(req));
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/', {
+    headers: { 'x-forwarded-for': '203.0.113.9' }
+  });
+  servidor.close();
+});
+</pre>
+</div>
+<div class="trynode" data-modo="terminal" data-goal="texto:proxy_pass http://127.0.0.1:3000;">
+<p class="try-task"><strong>Missão:</strong> o arquivo <code>loja.conf</code> da caixa está sem a linha que
+entrega a requisição ao Node. Escreva o <code>server</code> com
+<code>proxy_pass http://127.0.0.1:3000;</code> e confirme com <code>cat</code>.</p>
+<pre class="net">
+cat &gt; loja.conf &lt;&lt;'FIM'
+server {
+    listen 80;
+    server_name loja.test;
+
+    location / {
+        proxy_set_header Host $host;
+    }
+}
+FIM
+cat loja.conf
+</pre>
+<pre class="out">
+$ cat &gt; loja.conf &lt;&lt;'FIM'
+$ cat loja.conf
+server {
+    listen 80;
+    server_name loja.test;
+
+    location / {
+        proxy_set_header Host $host;
+    }
+}
+</pre>
+<pre class="solucao">
+cat &gt; loja.conf &lt;&lt;'FIM'
+server {
+    listen 80;
+    server_name loja.test;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+FIM
+cat loja.conf
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Reverse proxy é quem fica na frente: recebe o cliente na 80/443 e entrega a requisição ao Node na 3000.</li>
+  <li>No nginx, <code>proxy_pass</code> aponta para <code>127.0.0.1:3000</code> e <code>proxy_set_header</code> repassa domínio e IP.</li>
+  <li>Atrás de proxy, <code>req.socket.remoteAddress</code> é o IP do proxy; o do cliente vem em <code>X-Forwarded-For</code>.</li>
+  <li>Cabeçalho é o que o cliente mandar: só confie nele quando a conexão vem de um proxy conhecido.</li>
+  <li><code>trust proxy</code> é a versão Express da mesma decisão, e o número é a quantidade de proxies confiáveis.</li>
+  <li><code>nginx -t</code> antes de <code>reload</code>; <code>reload</code> aplica sem derrubar conexão.</li>
+  <li><code>413</code>, <code>502</code> e <code>504</code> costumam ser do proxy, não do seu código — o log do nginx diz qual.</li>
+  <li>Com proxy na frente, o Node escuta em <code>127.0.0.1</code>; expor a 3000 anula o trabalho todo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instalar o Node | Guia Node.js</title>
+<meta name="description" content="Instalar o Node.js no Ubuntu (apt, NodeSource, nvm) e no Windows (instalador e winget), com a conferência real de node --version, npm --version e o primeiro programa rodando.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Instalar o <span class="hl">Node</span></h1>
+<p class="intro">A Ana trocou o notebook velho por um novo e copiou a pasta da loja inteira para ele. Na
+primeira noite, digitou o comando de sempre — <code>node app.js</code> — e recebeu de volta uma linha seca:
+<code>node: command not found</code>. A pasta estava lá, os arquivos estavam lá, o programa era o mesmo.
+Faltava o Node: no notebook novo, ninguém tinha instalado o programa que executa JavaScript. Esta aula é
+o caminho até o terminal voltar a responder <code>v20.11.1</code>, no Ubuntu e no Windows, sem chutar
+versão nem misturar duas instalações.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que <code>node: command not found</code> quer dizer — e por que a culpa não é do seu código.</li>
+  <li>Instalar no Ubuntu com <code>apt</code>, com o repositório do NodeSource e com o <code>nvm</code>.</li>
+  <li>Instalar no Windows com o instalador oficial e com o <code>winget</code>.</li>
+  <li>Por que a versão do pacote do sistema costuma ser mais velha que a LTS.</li>
+  <li>As três conferências que provam que a instalação deu certo.</li>
+  <li>O que é o PATH e por que <code>./node app.js</code> não é a mesma coisa que <code>node app.js</code>.</li>
+  <li>O que fazer quando duas versões do Node aparecem na mesma máquina.</li>
+</ul>
+</div>
+
+<h2>A ideia: contratar a mesma cozinheira na cidade nova</h2>
+<p>Na aula anterior, o Node era uma cozinheira: o V8 com acesso à despensa. Quando a Ana mudou de
+notebook, mudou de <strong>cidade</strong>. As receitas vieram na pasta, intactas — o código é texto e
+viaja bem. Mas a cozinheira não veio: ela mora na máquina, não na pasta. Instalar o Node é contratar a
+mesma profissional na cidade nova, e isso tem três passos que não podem ser pulados.</p>
+<p>Primeiro, a <strong>origem</strong>: de onde vem a cozinheira. No Ubuntu, o fornecedor pode ser o
+repositório da distribuição (rápido, mas costuma entregar uma versão antiga), o repositório oficial do
+Node (a versão que você escolhe) ou o <code>nvm</code>, que instala só para o seu usuário. No Windows, é
+o instalador do site oficial ou o <code>winget</code>. Segundo, a <strong>chave da porta</strong>: o lugar
+onde o terminal procura os programas, chamado PATH. Sem ela, a cozinheira está na cidade e ninguém a
+encontra — é exatamente o que produz o <code>command not found</code>. Terceiro, o <strong>prato de
+teste</strong>: um programa pequeno rodando de verdade, porque “instalei” não é prova de nada.</p>
+<p>A ordem importa. Instalar antes de saber qual versão você quer é como contratar sem perguntar o nome:
+dá certo às vezes, e quando não dá, ninguém sabe explicar por quê.</p>
+
+<h2>1. O problema: a mensagem que não fala do seu código</h2>
+<p>Antes de instalar, vale aprender a ler a mensagem, porque ela aparece em todas as máquinas novas e não
+tem nada a ver com JavaScript:</p>
+<pre class="term">$ sudo apt install nodejs
+sudo: command not found</pre>
+<p>Essa resposta veio da caixa do guia, que é o projeto da Ana e não um sistema operacional: ali
+<code>sudo</code>, <code>apt</code>, <code>curl</code> e <code>nvm</code> não existem. É por isso que, nesta
+página, os comandos de instalação aparecem como <strong>transcrição</strong> — o que roda na caixa é a
+conferência, no fim de cada passo. Mas a forma da mensagem é a mesma que o seu terminal dá, e é ela que
+importa agora.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>sudo</code></dt>
+  <dd>A primeira palavra do comando é o <strong>nome do programa</strong>. É esse nome que o terminal
+  procura; se não acha, o resto da linha nem é lido. No exemplo, quem faltou foi o <code>sudo</code>, não
+  o <code>apt</code>.</dd>
+  <dt data-n="2"><code>apt install nodejs</code></dt>
+  <dd>São argumentos do programa, e não nomes de arquivo. O terminal não tenta abrir nada aqui: entrega a
+  linha ao <code>sudo</code>, que a entrega ao <code>apt</code>.</dd>
+  <dt data-n="3"><code>: command not found</code></dt>
+  <dd>“Procurei esse nome no PATH e não achei.” Quando o nome é <code>node</code>, significa que o Node
+  não está instalado <em>ou</em> que está fora do PATH. As duas coisas se parecem por fora e se consertam
+  de jeitos diferentes.</dd>
+</dl>
+<p>O teste que separa uma coisa da outra é o mesmo em qualquer sistema: pedir a versão. Na caixa, esse
+teste passa, porque a caixa já tem o Node do laboratório:</p>
+<pre class="term">$ node --version
+v20.11.1
+$ node app.js
+Loja da Ana</pre>
+<p>Duas linhas que valem mais que qualquer tutorial: <code>v20.11.1</code> diz que existe um Node e qual
+é; <code>Loja da Ana</code> diz que ele executa um arquivo do projeto. Se você acabou de instalar e as
+duas respondem isso, acabou — o resto da aula é para quem ainda não chegou aí. (A aula
+<a href="o-que-e-node.html">O que é o Node</a> explica de onde vem essa caixa e por que ela já responde
+pronta.)</p>
+
+<h2>2. Ubuntu: o caminho curto do <code>apt</code></h2>
+<p>No Ubuntu, o Node está no repositório da própria distribuição. É o caminho de uma linha, e é bom
+saber onde ele falha.</p>
+<pre class="term" data-title="Ubuntu (transcrição)">$ sudo apt update
+$ sudo apt install -y nodejs npm
+$ node --version
+v20.11.1</pre>
+<p>O bloco acima é a <strong>transcrição</strong> da sessão do Ubuntu da Ana: o <code>apt</code> imprime
+dezenas de linhas de pacotes, e aqui ficaram só os comandos e a conferência. O <code>-y</code> responde
+“sim” a todas as perguntas, para a instalação não parar no meio esperando um <code>S/n</code>. O <code>update</code> antes não é enfeite: sem ele, o <code>apt</code> usa a lista de
+pacotes que estava no disco desde a última atualização e pode instalar algo que já não existe no
+repositório.</p>
+<p>O problema do <code>apt</code> é a <strong>idade</strong>. A distribuição congela as versões quando é
+lançada e só corrige falhas de segurança: no Ubuntu 24.04 o pacote <code>nodejs</code> é o 18.19; no
+22.04, o 12.22. Os dois funcionam para estudar, mas o guia inteiro roda no Node 20, e um recurso que
+existe no 20 pode simplesmente não existir no 12 — sem aviso, com um erro de sintaxe no meio do arquivo.
+Se o <code>node --version</code> do seu Ubuntu disser um número menor que 20, siga para o próximo passo em
+vez de brigar com o código.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:v20.11.1;;texto:10.2.4">
+<p class="try-task"><strong>Missão:</strong> a instalação só termina quando as duas conferências respondem.
+O terminal abaixo mostra apenas a versão do Node. Complete com o comando que mostra a versão do npm, que
+vem no mesmo pacote.</p>
+<pre class="net">
+node --version
+</pre>
+<pre class="out">
+$ node --version
+v20.11.1
+</pre>
+<pre class="solucao">
+node --version
+npm --version
+</pre>
+</div>
+
+<h2>3. Ubuntu com a versão do guia: NodeSource e nvm</h2>
+<p>Para ter o Node 20 no Ubuntu, há dois caminhos honestos. O primeiro é acrescentar o repositório
+oficial do Node ao <code>apt</code>, com um script que o próprio projeto NodeSource distribui:</p>
+<pre class="term" data-title="NodeSource (transcrição)">$ curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+$ sudo apt install -y nodejs
+$ node --version
+v20.11.1</pre>
+<p>O <code>setup_20.x</code> é o que escolhe a versão: trocar para <code>setup_22.x</code> instala a 22.
+O <code>-fsSL</code> são quatro opções do <code>curl</code> (falhar em erro, sem barra de progresso, sem
+mensagem de erro e seguindo redirecionamento) e não valem decoreba — o que importa é que o texto baixado
+vai direto para o <code>bash</code>, que o executa como <code>root</code>. É por isso que esse comando só
+se digita em endereço confiável.</p>
+<p>O segundo caminho é o <strong>nvm</strong>, que instala o Node na pasta do seu usuário e permite
+trocar de versão a qualquer momento, sem <code>sudo</code> e sem mexer no sistema:</p>
+<pre class="term" data-title="nvm — transcrição">$ nvm install 20
+$ nvm use 20
+$ node --version
+v20.11.1</pre>
+<p>Com o <code>nvm</code>, cada projeto pode ter a sua versão, e o comando <code>nvm use 18</code> troca
+na hora. A desvantagem é que ele só vale no seu terminal: um serviço que começa sem passar pelo seu
+perfil de shell — justamente o caso de um servidor — pode não enxergar a versão escolhida. Para uma
+máquina de estudo, <code>nvm</code> é o caminho mais confortável; para um servidor, o repositório do
+sistema é mais previsível.</p>
+
+<h2>4. Windows: instalador oficial ou <code>winget</code></h2>
+<p>No Windows não existe <code>apt</code>. Ou você baixa o instalador no site oficial do Node e aceita o
+padrão (que já registra o <code>node</code> no PATH), ou usa o <code>winget</code>, o gerenciador de
+pacotes que vem no Windows 11:</p>
+<pre class="term" data-title="PowerShell (transcrição)">PS C:\Users\ana&gt; winget install OpenJS.NodeJS.LTS
+PS C:\Users\ana&gt; node --version
+v20.11.1</pre>
+<p>A transcrição mostra os dois comandos e a conferência; o <code>winget</code> desenha uma barra de
+progresso no meio, que não acrescenta nada à aula. O identificador <code>OpenJS.NodeJS.LTS</code> é o
+pacote da versão LTS; existe também
+<code>OpenJS.NodeJS</code>, que instala a versão corrente. Depois de instalar, <strong>feche e abra o
+terminal</strong>: a janela aberta antes da instalação guarda uma cópia antiga do PATH e vai continuar
+dizendo <code>node: command not found</code> por mais correta que a instalação esteja. Esse é o motivo
+número um de “instalei e não funcionou”.</p>
+<pre class="term">$ node --version
+v20.11.1
+$ npm --version
+10.2.4</pre>
+<p>No Windows o comando é o mesmo, e a saída também — a caixa do guia mostra as duas linhas. O que muda é
+o terminal: PowerShell e <code>cmd</code> respondem no mesmo formato, mas com caminhos de barra invertida
+(<code>C:\Users\ana\loja</code>) em vez de <code>/home/ana/loja</code>. Se você preferir o ambiente do
+guia, o <strong>WSL</strong> instala um Ubuntu dentro do Windows e aí vale a seção anterior. O
+<code>npm</code> que aparece na conferência é a outra metade da instalação: é ele que baixa as
+bibliotecas do projeto (aula <a href="npm-e-package-json.html">npm e package.json</a>).</p>
+
+<h2>5. A prova: um programa de verdade rodando</h2>
+<p>Versão respondida não é instalação provada. A prova é escrever um arquivo e executá-lo — e o teste
+abaixo é o primeiro programa do guia que existe no disco:</p>
+<pre class="term">$ cat &gt; ola.js &lt;&lt; 'EOF'
+console.log('Node instalado na loja da Ana');
+EOF
+$ node ola.js
+Node instalado na loja da Ana
+$ ls
+app.js  dados/  ola.js  package.json</pre>
+<p>Três coisas aconteceram. O <code>cat &gt; ola.js</code> escreveu o arquivo (o <code>EOF</code> no fim
+diz onde o texto termina; é o mesmo que criar pelo editor, só que sem sair do terminal). O
+<code>node ola.js</code> executou e imprimiu. O <code>ls</code> mostrou que o <code>ola.js</code> está
+mesmo na pasta, ao lado de <code>app.js</code> e de <code>dados/</code>.</p>
+<p>Se as três linhas apareceram, o Node está instalado, no PATH e executando código do seu disco. Se o
+<code>node ola.js</code> deu <code>Cannot find module</code>, o problema é o nome do arquivo ou a pasta em
+que você está — o Node está funcionando, ele só não achou o que rodar. Se deu
+<code>node: command not found</code>, volte ao começo desta aula: a instalação não terminou. O ciclo de
+escrever, salvar e rodar está inteiro em <a href="primeiro-script.html">O primeiro script</a>.</p>
+
+<h2>6. <code>node</code> é do PATH, não da pasta</h2>
+<p>Há uma diferença que confunde muita gente no primeiro dia: o comando <code>node</code> não é um arquivo
+da pasta do projeto. Ele é um programa procurado numa lista de pastas do sistema — o PATH. Por isso
+<code>./node</code> não funciona:</p>
+<pre class="term">$ ./node app.js
+./node: command not found
+$ node app.js
+Loja da Ana</pre>
+<p>O <code>./</code> manda o terminal procurar <strong>ali</strong>, na pasta atual, um arquivo chamado
+<code>node</code>. Não existe: o programa está em <code>/usr/bin/node</code>, que é uma das pastas do
+PATH. Sem o <code>./</code>, o terminal procura na lista e acha. É a mesma regra que faz
+<code>node ola.js</code> funcionar de qualquer pasta do projeto e <code>node ola.js</code> falhar quando o
+arquivo está em outra.</p>
+<p>Entender isso resolve dois terços dos “não funciona” de instalação. O outro terço é versão: quando a
+máquina tem o Node do sistema e o do <code>nvm</code>, quem responde ao <code>node</code> é o primeiro da
+lista do PATH, e a lista muda quando você abre um terminal novo. Na dúvida, <code>node --version</code>:
+o número não mente.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:v20.11.1">
+<p class="try-task"><strong>Missão:</strong> alguém tentou achar o Node na pasta do projeto com
+<code>./node</code>, e o terminal respondeu que o programa não existe. Troque o comando para a forma que
+procura no PATH e imprima a versão <code>v20.11.1</code>.</p>
+<pre class="net">
+./node --version
+</pre>
+<pre class="out">
+$ ./node --version
+./node: command not found
+</pre>
+<pre class="solucao">
+node --version
+</pre>
+</div>
+
+<h2>Formas diferentes de instalar</h2>
+<p>Cinco caminhos, um resultado. A diferença está em quem manda na versão e em quanto do sistema é
+mexido.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Instalar o Node: qual usar</caption>
+<thead>
+<tr><th>Caminho</th><th>Sistema</th><th>Versão que vem</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>sudo apt install nodejs</code></td><td>Ubuntu</td><td>a do repositório (12 no 22.04, 18 no 24.04)</td><td>você quer algo rápido e não precisa do Node 20</td></tr>
+<tr><td>NodeSource + <code>apt</code></td><td>Ubuntu</td><td>a que você escolher no <code>setup_20.x</code></td><td>servidor ou máquina que precisa da versão do guia</td></tr>
+<tr><td><code>nvm install 20</code></td><td>Ubuntu e macOS</td><td>qualquer uma, trocável por projeto</td><td>estudo, vários projetos, sem <code>sudo</code></td></tr>
+<tr><td>instalador oficial</td><td>Windows</td><td>LTS por padrão</td><td>primeira instalação no Windows, com PATH automático</td></tr>
+<tr><td><code>winget install OpenJS.NodeJS.LTS</code></td><td>Windows 11</td><td>LTS</td><td>quem já usa <code>winget</code> para o resto</td></tr>
+<tr><td>WSL + <code>apt</code></td><td>Windows</td><td>a do Ubuntu do WSL</td><td>quem quer o mesmo ambiente dos exemplos do guia</td></tr>
+</tbody>
+</table>
+</div>
+<p>Duas regras valem para todos: uma versão só por caminho (misturar <code>nvm</code> com
+<code>apt</code> é a receita de duas versões e uma confusão) e a conferência sempre com
+<code>node --version</code>, nunca com “acho que instalou”.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>./node app.js</code> e o programa não roda</strong>
+<p>O comando parece mais explícito, e por isso é escolhido por quem quer “ter certeza”. Ele procura um
+arquivo na pasta:</p>
+<pre class="term">$ ./node app.js
+./node: command not found</pre>
+<p>O <code>./</code> é um caminho: “nesta pasta”. O Node não está nesta pasta, está onde o PATH mandar.
+<strong>Como consertar:</strong> digite <code>node app.js</code>, sem <code>./</code>. O
+<code>./</code> só é necessário para executar um <em>script seu</em> que já nasceu executável, como
+<code>./backup.sh</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>-v</code> come o nome do arquivo</strong>
+<p>A Ana quis ver a versão e rodar o programa na mesma linha:</p>
+<pre class="term">$ node -v app.js
+v20.11.1</pre>
+<p>Nada de errado aconteceu — e o programa não rodou. O <code>-v</code> é uma opção do Node, não um
+pedido de “rode o arquivo”: quando ele a encontra, imprime a versão e sai, ignorando o resto da linha.
+<strong>Como consertar:</strong> um comando por vez, ou <code>node --version</code> seguido de
+<code>node app.js</code> em outra linha. Desconfie de toda linha que mistura opção e arquivo: o resultado
+costuma ser “funcionou, mas não era isso”.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>sudo</code> e <code>curl</code> não existem na caixa do guia</strong>
+<p>Quem tenta seguir a instalação dentro das caixas desta página vê isto:</p>
+<pre class="term">$ curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+curl: command not found
+$ sudo apt install -y nodejs
+sudo: command not found</pre>
+<p>A caixa é o projeto da Ana rodando num motor de JavaScript, não um Ubuntu completo: ela tem o Node,
+o npm, os arquivos e o terminal, mas não tem <code>curl</code>, <code>sudo</code> nem <code>apt</code>.
+<strong>Como consertar:</strong> os comandos de instalação rodam no terminal do <em>seu</em> sistema; na
+caixa, rode só as conferências (<code>node --version</code>, <code>npm --version</code>) e os programas
+em JavaScript. Isso vale para o guia inteiro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>nvm</code> instalado, <code>nvm</code> não encontrado</strong>
+<p>O <code>nvm</code> é um script que precisa ser carregado pelo seu shell a cada sessão. Instalado e sem
+a linha do <code>.bashrc</code>, o terminal responde o de sempre:</p>
+<pre class="term">$ nvm --version
+nvm: command not found</pre>
+<p>Não é o Node que falta: é o <code>nvm</code> que não foi carregado. <strong>Como consertar:</strong>
+acrescente a linha de carga que o instalador do <code>nvm</code> imprime no fim da instalação ao
+<code>~/.bashrc</code>, abra um terminal novo e teste de novo com <code>nvm --version</code> — só depois
+vale culpar a instalação.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Conferir e provar a instalação</caption>
+<thead>
+<tr><th>Comando</th><th>Saída no laboratório</th><th>O que prova</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node --version</code></td><td><code>v20.11.1</code></td><td>existe um Node no PATH, e é o 20</td></tr>
+<tr><td><code>node -v</code></td><td><code>v20.11.1</code></td><td>o mesmo, em forma curta</td></tr>
+<tr><td><code>npm --version</code></td><td><code>10.2.4</code></td><td>o npm veio junto com o Node</td></tr>
+<tr><td><code>node app.js</code></td><td><code>Loja da Ana</code></td><td>ele executa arquivo do projeto</td></tr>
+<tr><td><code>node -e "console.log(2 + 3)"</code></td><td><code>5</code></td><td>avalia código sem arquivo</td></tr>
+<tr><td><code>ls</code></td><td><code>app.js  dados/  ola.js  package.json</code></td><td>o arquivo que você criou está na pasta</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>De onde vem o Node em cada sistema</caption>
+<thead>
+<tr><th>Sistema</th><th>Comando de instalação</th><th>Troca de versão</th></tr>
+</thead>
+<tbody>
+<tr><td>Ubuntu, versão do sistema</td><td><code>sudo apt install -y nodejs npm</code></td><td>só trocando de repositório</td></tr>
+<tr><td>Ubuntu, versão do Node</td><td><code>curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -</code></td><td>rodando o script da outra versão</td></tr>
+<tr><td>Ubuntu e macOS, por usuário</td><td><code>nvm install 20</code></td><td><code>nvm use 18</code></td></tr>
+<tr><td>Windows, site oficial</td><td>instalador LTS do site do Node</td><td>instalador da outra versão por cima</td></tr>
+<tr><td>Windows 11</td><td><code>winget install OpenJS.NodeJS.LTS</code></td><td>o mesmo comando com outro pacote</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node: command not found</code></td><td>não instalado, ou terminal aberto antes da instalação</td><td>instalar e abrir um terminal novo</td></tr>
+<tr><td><code>sudo: command not found</code></td><td>você está na caixa do guia, não no seu sistema</td><td>rodar a instalação no terminal da sua máquina</td></tr>
+<tr><td><code>./node: command not found</code></td><td>o <code>./</code> procura na pasta, não no PATH</td><td><code>node app.js</code></td></tr>
+<tr><td><code>v12.x</code> ou <code>v18.x</code> em <code>node -v</code></td><td>o Node do sistema veio antes na lista do PATH</td><td>NodeSource ou <code>nvm use 20</code></td></tr>
+<tr><td><code>nvm: command not found</code></td><td>o script do <code>nvm</code> não foi carregado no shell</td><td>acrescentar a linha no <code>~/.bashrc</code> e abrir terminal novo</td></tr>
+<tr><td><code>Cannot find module '/home/ana/loja/x.js'</code></td><td>o Node está ok; o nome do arquivo é que está errado</td><td><code>ls</code> e usar o nome certo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Para mostrar a versão do Node instalada:
+<code>$ node <input data-answer="--version|-v"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Para trocar para a versão 18 com o <code>nvm</code>:
+<code>$ nvm <input data-answer="use"> 18</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que <code>node: command not found</code> significa?</p>
+<label><input type="radio" name="q1"> O arquivo <code>app.js</code> tem um erro de sintaxe</label>
+<label><input type="radio" name="q1"> O Node está numa versão antiga</label>
+<label><input type="radio" name="q1"> O terminal não achou nenhum programa chamado <code>node</code> no PATH</label>
+<label><input type="radio" name="q1"> O npm precisa ser atualizado</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Por que o <code>apt install nodejs</code> costuma não bastar para este guia?</p>
+<label><input type="radio" name="q2"> Porque o <code>apt</code> não instala o npm</label>
+<label><input type="radio" name="q2"> Porque a versão do repositório é congelada no lançamento e pode ser bem mais velha que a 20</label>
+<label><input type="radio" name="q2"> Porque o <code>apt</code> só funciona como <code>root</code></label>
+<label><input type="radio" name="q2"> Porque o Node do <code>apt</code> não executa arquivos <code>.js</code></label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Instalou no Windows, abriu o terminal e continua dando <code>command not found</code>. O que tentar primeiro?</p>
+<label><input type="radio" name="q3"> Reinstalar o Windows</label>
+<label><input type="radio" name="q3"> Rodar <code>node app.js</code> com <code>./</code> na frente</label>
+<label><input type="radio" name="q3"> Instalar o Node de novo por cima</label>
+<label><input type="radio" name="q3"> Fechar e abrir o terminal, porque ele guardou o PATH antigo</label>
+</div>
+
+<h2>Missão final: a versão lida de dentro do programa</h2>
+<p>Nem sempre a Ana vai estar no terminal para conferir: um programa pode querer saber em que Node está
+rodando antes de usar um recurso novo. A resposta está em <code>process.version</code>, e a caixa já
+mostra o valor cru. Falta transformá-lo em uma frase.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Node 20 pronto">
+<p class="try-task"><strong>Missão:</strong> leia o número principal de <code>process.version</code> (o
+que vem logo depois do <code>v</code>) e imprima <code>Node 20 pronto</code> quando ele for 20 ou mais.
+Aqui, a saída tem de ser exatamente <code>Node 20 pronto</code>.</p>
+<pre class="net">
+console.log(process.version);
+</pre>
+<pre class="out">
+v20.11.1
+</pre>
+<pre class="solucao">
+const maior = Number(process.version.slice(1).split('.')[0]);
+if (maior &gt;= 20) {
+  console.log('Node ' + maior + ' pronto');
+} else {
+  console.log('Node ' + maior + ' é velho demais');
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>node: command not found</code> é o terminal dizendo que não achou o nome <code>node</code> no PATH — não é erro do seu código.</li>
+  <li>No Ubuntu, <code>sudo apt install -y nodejs npm</code> é o caminho curto; a versão vem do repositório e costuma ser mais velha que a LTS.</li>
+  <li>Para a versão do guia, use o repositório do NodeSource (<code>setup_20.x</code>) ou o <code>nvm</code>, que instala por usuário e troca com <code>nvm use</code>.</li>
+  <li>No Windows, o instalador oficial e o <code>winget install OpenJS.NodeJS.LTS</code> fazem o mesmo serviço; depois de instalar, feche e abra o terminal.</li>
+  <li>A instalação só está provada quando <code>node --version</code> responde <code>v20.11.1</code>, <code>npm --version</code> responde <code>10.2.4</code> e um <code>node ola.js</code> seu imprime alguma coisa.</li>
+  <li><code>./node</code> procura um arquivo na pasta; <code>node</code> procura no PATH. São coisas diferentes.</li>
+  <li>Duas versões na mesma máquina é o estado normal; quem responde é a primeira do PATH, e <code>node --version</code> é o único jeito de saber qual.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Injeção | Guia Node.js</title>
+<meta name="description" content="Injeção de dependências no Node.js: passar repositório e relógio por parâmetro, criar fakes no teste, evitar singleton global e testar TTL com relógio controlado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Injeção</span></h1>
+<p class="intro">O serviço de preços da Ana buscava os dados num módulo importado direto no topo do arquivo. Os
+testes rodavam contra o banco de verdade, porque não havia como apontar para outro lugar: o caminho estava
+soldado dentro da função. Numa sexta-feira, um teste chamado “deve listar produtos” apagou os sete produtos de
+demonstração, e o site ficou sem vitrine até alguém rodar o script de carga de novo. Nesta aula o serviço
+recebe de fora aquilo de que precisa — banco, relógio, gerador de id — e o teste escolhe o que entregar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Enxergar a dependência escondida dentro da função.</li>
+  <li>Passar a dependência por parâmetro em vez de criar por dentro.</li>
+  <li>Montar o serviço com uma factory que recebe um objeto de dependências.</li>
+  <li>Trocar o banco por um objeto falso no teste, com <code>assert</code>.</li>
+  <li>Injetar o relógio para testar prazo (TTL) sem esperar.</li>
+  <li>Compor tudo na partida, num lugar só.</li>
+  <li>Os erros: singleton global compartilhado, padrão que esconde acoplamento e escolha por string.</li>
+</ul>
+</div>
+
+<h2>A ideia: a tomada na parede</h2>
+<p>Um aparelho elétrico não traz o gerador junto: ele tem um plugue e espera que a tomada da parede forneça a
+energia. Quem instala decide de onde vem a energia — rede elétrica, gerador, bateria — e o aparelho funciona
+igual. O aparelho soldado ao gerador é o serviço que cria o próprio banco: só funciona num lugar, e testá-lo
+exige ligar o gerador de verdade.</p>
+<p><strong>Injeção de dependência</strong> é isso, sem mistério: quem usa pede a tomada, quem instala liga a
+tomada. No código, a função recebe o objeto de que precisa em vez de construí-lo lá dentro. Quem chama escolhe
+o que entregar — o banco em produção, um mapa em memória no teste, um objeto que só conta chamadas quando você
+quer medir. A mesma função serve nos três casos.</p>
+
+<h2>1. A dependência escondida</h2>
+<p>O jeito mais comum de escrever, e o que dá mais trabalho depois: a fonte de dados mora no módulo, e a
+função lê direto dela:</p>
+<pre class="term">const FONTE = new Map([[1, 29.9], [2, 45.0]]);
+
+function buscarPreco(id) {
+  return FONTE.get(id);          // o serviço escolhe a fonte sozinho
+}
+
+console.log('preco: ' + buscarPreco(1));
+console.log('fonte: ' + FONTE.size + ' produto(s) fixos');
+
+$ node preco.js
+preco: 29.9
+fonte: 2 produto(s) fixos</pre>
+<p>Para testar “e quando o produto não existe?”, você edita o arquivo. Para testar “e quando o preço é 99,90?”,
+edita o arquivo de novo. Cada teste é uma alteração no código de produção, e a suíte inteira depende daquele
+<code>Map</code> estar no estado certo — o que, num arquivo com mais de uma dezena de testes, ninguém garante.</p>
+<p>Repare que o problema não é a função ser pequena ou o <code>Map</code> ser simples: é a função ter escolhido
+a própria dependência. Quem escolhe não pode ser substituído.</p>
+
+<h2>2. Passar por parâmetro</h2>
+<p>A versão injetável recebe a fonte. Uma linha a mais na assinatura, e a função passa a servir para qualquer
+origem de dados:</p>
+<pre class="term">function criarServico({ repositorio, relogio }) {
+  return {
+    listar: () =&gt; repositorio.listar(),
+    buscar(id) {
+      const p = repositorio.porId(id);
+      if (!p) throw new Error('produto nao encontrado');
+      return p;
+    },
+    agora: () =&gt; relogio(),
+  };
+}
+
+const servico = criarServico({
+  repositorio: { porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca' } })[id], listar: () =&gt; [] },
+  relogio: () =&gt; 1000,
+});
+console.log('busca: ' + servico.buscar(1).nome);
+console.log('relogio: ' + servico.agora());
+try { servico.buscar(9); } catch (e) { console.log('erro: ' + e.message); }
+
+$ node injetado.js
+busca: Caneca
+relogio: 1000
+erro: produto nao encontrado</pre>
+<p>Três coisas mudaram, e todas para melhor. O serviço não sabe se o repositório é banco, arquivo ou mapa —
+só conhece os dois métodos que usa. O relógio também entrou de fora, o que parece exagero e é o que permite
+testar o TTL daqui a duas seções. E a criação está separada do uso: <code>criarServico</code> monta, o resto
+chama.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>criarServico({ ... })</code></dt>
+  <dd>Recebe um objeto com nomes em vez de vários parâmetros posicionais. Acrescentar uma dependência nova não
+  muda a ordem de ninguém, e cada chamada diz o que está passando.</dd>
+  <dt data-n="2"><code>{ repositorio, relogio }</code></dt>
+  <dd>Desestruturação com os nomes exatos das dependências. Quem chama precisa fornecer as duas; o serviço não
+  tem plano B escondido.</dd>
+  <dt data-n="3"><code>repositorio.porId(id)</code></dt>
+  <dd>O único contrato entre as camadas: um objeto com <code>porId</code> e <code>listar</code>. Qualquer coisa
+  que tenha esses métodos serve, inclusive um literal de três linhas.</dd>
+  <dt data-n="4"><code>relogio()</code></dt>
+  <dd>O tempo também é dependência. Chamar <code>Date.now()</code> direto faz o serviço depender do relógio do
+  mundo, que o teste não controla.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:preco: 99.9">
+<p class="try-task"><strong>Missão:</strong> a função abaixo lê sempre do <code>Map</code> fixo e imprime
+<code>preco: 29.9</code>. Faça a fonte entrar por parâmetro e passe o mapa falso, para a saída ser
+<code>preco: 99.9</code>.</p>
+<pre class="net">
+const FONTE = new Map([[1, 29.9]]);
+
+function buscarPreco(id) {
+  return FONTE.get(id);
+}
+
+console.log('preco: ' + buscarPreco(1));
+</pre>
+<pre class="out">
+preco: 29.9
+</pre>
+<pre class="solucao">
+const FONTE = new Map([[1, 29.9]]);
+
+function buscarPreco(id, fonte) {
+  return fonte.get(id);
+}
+
+const falso = new Map([[1, 99.9]]);
+console.log('preco: ' + buscarPreco(1, falso));
+</pre>
+</div>
+
+<h2>3. O fake no teste</h2>
+<p>Com a dependência injetada, o teste não precisa de banco: ele entrega um objeto de mentira com os métodos
+que o serviço usa e confere o resultado com <code>assert</code>:</p>
+<pre class="term">const assert = require('node:assert');
+
+function criarServico({ repositorio }) {
+  return {
+    buscar(id) {
+      const p = repositorio.porId(id);
+      if (!p) throw new Error('produto nao encontrado');
+      return p;
+    },
+  };
+}
+
+const falso = {
+  porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca', preco: 99.9 } })[id],
+};
+
+const servico = criarServico({ repositorio: falso });
+assert.strictEqual(servico.buscar(1).nome, 'Caneca');
+assert.strictEqual(servico.buscar(1).preco, 99.9);
+assert.throws(() =&gt; servico.buscar(9), /nao encontrado/);
+console.log('teste com repositorio falso: ok');
+
+$ node teste.js
+teste com repositorio falso: ok</pre>
+<p>O fake tem exatamente um método, porque o serviço usa exatamente um método. Isso é o melhor sinal de que a
+fronteira está no lugar certo: se o fake precisasse de doze métodos, o serviço estaria pegando o repositório
+inteiro para fazer uma conta. E note o preço 99,90: só é possível testar esse valor porque ele não está
+escrito no código de produção.</p>
+<p><a href="testes.html">Testes</a> e <a href="testes-de-integracao.html">Testes de integração</a> mostram onde
+cada tipo de teste entra; aqui o ponto é que a injeção é o que torna o teste de unidade possível.</p>
+
+<h2>4. Injetar o relógio e testar o prazo</h2>
+<p>Prazo é tempo, e tempo é a dependência mais fácil de esquecer. Este serviço guarda preço com validade de
+100 ms e lê <code>performance.now()</code> direto:</p>
+<pre class="term">function criarServico({ repositorio }) {
+  const cache = new Map();
+  const TTL = 100;
+  return {
+    buscar(id) {
+      const guardado = cache.get(id);
+      if (guardado &amp;&amp; performance.now() - guardado.quando &lt; TTL) {
+        return { preco: guardado.preco, origem: 'cache' };
+      }
+      const preco = repositorio.preco(id);
+      cache.set(id, { preco, quando: performance.now() });
+      return { preco, origem: 'consulta' };
+    },
+  };
+}
+
+const servico = criarServico({ repositorio: { preco: () =&gt; 29.9 } });
+console.log('1: ' + servico.buscar(1).origem);
+console.log('2: ' + servico.buscar(1).origem);
+console.log('3: ' + servico.buscar(1).origem);
+
+$ node relogio-real.js
+1: consulta
+2: cache
+3: cache</pre>
+<p>A terceira chamada deveria ter expirado o cache, e não expirou: nenhum tempo passou entre as chamadas. Para
+testar a expiração de verdade, seria preciso esperar 100 ms em cada teste — lento, e ainda sujeito a variação
+da máquina. Com o relógio injetado, o teste decide que horas são:</p>
+<pre class="term">function criarServico({ repositorio, agora }) {
+  const cache = new Map();
+  const TTL = 100;
+  return {
+    buscar(id) {
+      const guardado = cache.get(id);
+      if (guardado &amp;&amp; agora() - guardado.quando &lt; TTL) {
+        return { preco: guardado.preco, origem: 'cache' };
+      }
+      const preco = repositorio.preco(id);
+      cache.set(id, { preco, quando: agora() });
+      return { preco, origem: 'consulta' };
+    },
+  };
+}
+
+let t = 0;
+const servico = criarServico({ repositorio: { preco: () =&gt; 29.9 }, agora: () =&gt; t });
+console.log('1: ' + servico.buscar(1).origem);
+console.log('2: ' + servico.buscar(1).origem);
+t = 200;
+console.log('3: ' + servico.buscar(1).origem);
+
+$ node relogio-injetado.js
+1: consulta
+2: cache
+3: consulta</pre>
+<p>Uma variável <code>t</code> faz o papel do tempo: 0 na primeira chamada, 0 na segunda (cache), 200 na
+terceira (expirou). O teste roda em microssegundos, não depende da máquina e não tem intervalo de espera. Em
+produção, a mesma factory recebe <code>() =&gt; performance.now()</code> e ninguém percebe a diferença.</p>
+<p>O mesmo raciocínio vale para gerador de id, fila de e-mail, cliente HTTP e logger. Tudo o que responde
+“agora”, “aleatório” ou “lá fora” é dependência: se a função chama direto, o teste não controla; se recebe por
+parâmetro, controla.</p>
+
+<h2>5. Compor na partida</h2>
+<p>Alguém precisa escolher as peças de verdade, e esse alguém é o arquivo que sobe o servidor — uma vez, no
+começo, e em nenhum outro lugar:</p>
+<pre class="term">const http = require('node:http');
+
+function criarServico({ repositorio, agora }) {
+  const cache = new Map();
+  const TTL = 100;
+  return {
+    buscar(id) {
+      const guardado = cache.get(id);
+      if (guardado &amp;&amp; agora() - guardado.quando &lt; TTL) {
+        return { preco: guardado.preco, origem: 'cache' };
+      }
+      const preco = repositorio.preco(id);
+      cache.set(id, { preco, quando: agora() });
+      return { preco, origem: 'consulta' };
+    },
+  };
+}
+
+function criarApp(servico) {
+  return http.createServer((req, res) =&gt; {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(servico.buscar(1)));
+  });
+}
+
+const app = criarApp(
+  criarServico({ repositorio: { preco: () =&gt; 29.9 }, agora: () =&gt; performance.now() })
+);
+
+app.listen(3000, async () =&gt; {
+  for (const i of [1, 2]) {
+    const r = await fetch('http://loja.test:3000/produtos/1');
+    console.log(i + ': ' + (await r.text()));
+  }
+  app.close();
+});
+
+$ node app.js
+1: {"preco":29.9,"origem":"consulta"}
+2: {"preco":29.9,"origem":"cache"}</pre>
+<p>A linha comprida é o mapa da aplicação: <code>criarApp</code> recebe um serviço, e o serviço recebe
+repositório e relógio. Trocar o banco é trocar um objeto ali; trocar o relógio no teste é outra linha. Nada
+mais no projeto precisa saber que existe um banco.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Injetar ou criar dentro?</caption>
+<thead>
+<tr><th>Coisa</th><th>Criar dentro</th><th>Injetar</th></tr>
+</thead>
+<tbody>
+<tr><td>cálculo puro (desconto, formatação)</td><td>pode</td><td>não precisa</td></tr>
+<tr><td>acesso a banco ou arquivo</td><td>não</td><td>sim</td></tr>
+<tr><td>relógio, aleatório, id</td><td>não</td><td>sim</td></tr>
+<tr><td>cliente HTTP, fila, e-mail</td><td>não</td><td>sim</td></tr>
+<tr><td>logger</td><td>depende</td><td>sim, para testar mensagem</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o singleton que atravessa os testes</strong>
+<p>Um estado criado fora da factory é compartilhado por todas as instâncias. O segundo teste enxerga o que o
+primeiro gravou:</p>
+<pre class="term">const ESTADO = { produtos: [] };
+
+function criarRepositorio() {
+  return {
+    salvar: (p) =&gt; { ESTADO.produtos.push(p); return p; },
+    listar: () =&gt; ESTADO.produtos,
+  };
+}
+
+const teste1 = () =&gt; criarRepositorio().salvar({ nome: 'Caneca' });
+const teste2 = () =&gt; criarRepositorio().listar().length;
+
+teste1();
+console.log('teste 2 ve: ' + teste2() + ' produto(s)');
+
+$ node singleton.js
+teste 2 ve: 1 produto(s)</pre>
+<p>O teste 2 começou esperando zero produtos e encontrou um. A correção é criar o estado <em>dentro</em> da
+factory — <code>criarRepositorio</code> devolve um <code>Map</code> novo a cada chamada — e deixar o estado
+compartilhado apenas onde ele é intencional, como o pool de conexões do banco em produção.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o padrão que esconde o acoplamento</strong>
+<p>Uma factory com valor padrão parece injetável, mas quem chama sem argumento recebe a dependência real — e o
+teste passa a exercitar o banco sem querer:</p>
+<pre class="term">function criarServico(repositorio = criarRepositorioDeBanco()) {
+  return { listar: () =&gt; repositorio.listar() };
+}
+
+function criarRepositorioDeBanco() {
+  return { listar: () =&gt; [{ id: 1, nome: 'Caneca' }, { id: 2, nome: 'Prato' }] };
+}
+
+console.log('servico com padrao escondido: ' + criarServico().listar().length + ' produto(s)');
+
+$ node padrao.js
+servico com padrao escondido: 2 produto(s)</pre>
+<p>O teste queria uma lista vazia e recebeu os dois produtos do “banco”. Padrão para dependência externa é
+uma armadilha: ele transforma esquecimento em acesso real. Se a dependência é obrigatória, não dê padrão — o
+erro na partida é melhor que o teste silenciosamente errado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: escolher a implementação por string</strong>
+<p>Trocar o <code>if</code> de configuração por injeção é o objetivo; fazer o contrário é voltar ao problema com
+outro nome:</p>
+<pre class="term">function criarServico(tipo) {
+  return {
+    listar() {
+      if (tipo === 'memoria') return [{ id: 1, nome: 'Caneca' }];
+      if (tipo === 'arquivo') return [{ id: 1, nome: 'Caneca' }, { id: 2, nome: 'Prato' }];
+      throw new Error('tipo desconhecido: ' + tipo);
+    },
+  };
+}
+
+for (const tipo of ['memoria', 'arquivo', 'banco']) {
+  try {
+    console.log(tipo + ': ' + criarServico(tipo).listar().length + ' produto(s)');
+  } catch (e) {
+    console.log(tipo + ': ' + e.message);
+  }
+}
+
+$ node porString.js
+memoria: 1 produto(s)
+arquivo: 2 produto(s)
+banco: tipo desconhecido: banco</pre>
+<p>O serviço passou a conhecer todas as implementações e a lista de nomes aceitos. A cada origem nova, um
+<code>if</code> novo dentro do serviço — e o teste do serviço passa a testar o <code>if</code>. A injeção
+verdadeira recebe o objeto pronto: <code>criarServico({ repositorio })</code> e quem monta decide qual.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o fake gigante</strong>
+<p>Quando o teste precisa de um objeto com doze métodos para exercitar uma conta, o problema não é o teste: é
+a fronteira. O serviço está recebendo o repositório inteiro e usando um método — o que significa que ele pode
+usar os outros onze amanhã, e o fake quebra sem aviso. A correção é estreitar o contrato: passar só o que é
+usado, ou criar uma função específica (<code>buscarPreco</code>) em vez de passar o módulo todo. Fake pequeno é
+sintoma de desenho bom; fake grande é aviso de acoplamento.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem faz o quê</caption>
+<thead>
+<tr><th>Papel</th><th>Responsabilidade</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>factory</td><td>montar o objeto com as dependências recebidas</td><td><code>criarServico({ repositorio, agora })</code></td></tr>
+<tr><td>quem usa</td><td>chamar métodos, sem saber a origem</td><td><code>servico.buscar(1)</code></td></tr>
+<tr><td>quem monta</td><td>escolher as peças reais na partida</td><td><code>criarApp(criarServico({...}))</code></td></tr>
+<tr><td>teste</td><td>entregar fakes e conferir com <code>assert</code></td><td><code>criarServico({ repositorio: falso })</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>No teste</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>teste toca o banco de verdade</td><td>dependência criada dentro da função</td><td>receber por parâmetro</td></tr>
+<tr><td>um teste afeta o outro</td><td>estado fora da factory</td><td>estado dentro da factory</td></tr>
+<tr><td>teste sem argumento usa produção</td><td>valor padrão com dependência real</td><td>dependência obrigatória</td></tr>
+<tr><td>expiração de cache não testa</td><td>relógio lido direto</td><td>injetar <code>agora</code></td></tr>
+<tr><td>fake com doze métodos</td><td>contrato largo demais</td><td>estreitar o que é passado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que costuma ser injetado</caption>
+<thead>
+<tr><th>Dependência</th><th>Produção</th><th>Teste</th></tr>
+</thead>
+<tbody>
+<tr><td>repositório</td><td>banco</td><td>objeto com os métodos usados</td></tr>
+<tr><td>relógio</td><td><code>() =&gt; performance.now()</code></td><td><code>() =&gt; t</code> com <code>t</code> controlado</td></tr>
+<tr><td>gerador de id</td><td><code>crypto.randomUUID</code></td><td><code>() =&gt; 'id-1'</code></td></tr>
+<tr><td>cliente HTTP</td><td><code>fetch</code></td><td>função que devolve resposta fixa</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a assinatura que recebe o repositório em vez de criá-lo:
+<code>function criarServico({ <input data-answer="repositorio">, relogio })</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função do <code>assert</code> confere igualdade estrita?
+<code>assert.<input data-answer="strictEqual">(servico.buscar(1).preco, 99.9)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que é injeção de dependência, na prática?</p>
+<label><input type="radio" name="q1"> Instalar as dependências com <code>npm install</code></label>
+<label><input type="radio" name="q1"> Importar o módulo certo no topo do arquivo</label>
+<label><input type="radio" name="q1"> Receber de fora o objeto de que se precisa, em vez de criá-lo dentro</label>
+<label><input type="radio" name="q1"> Usar <code>require</code> dentro da função</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Por que injetar o relógio?</p>
+<label><input type="radio" name="q2"> Porque <code>performance.now()</code> é lento</label>
+<label><input type="radio" name="q2"> Para o teste controlar o tempo e conferir prazo sem esperar</label>
+<label><input type="radio" name="q2"> Porque o Node não tem relógio em produção</label>
+<label><input type="radio" name="q2"> Para o serviço saber que horas são</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um teste começou a falhar porque outro rodou antes. O que provavelmente aconteceu?</p>
+<label><input type="radio" name="q3"> Existe estado compartilhado fora da factory</label>
+<label><input type="radio" name="q3"> O <code>assert</code> guarda resultados entre execuções</label>
+<label><input type="radio" name="q3"> O Node reaproveita objetos entre processos</label>
+<label><input type="radio" name="q3"> Falta dar <code>await</code> no teste</label>
+</div>
+
+<h2>Missão final: o tempo vem de fora</h2>
+<p>O serviço abaixo lê o relógio direto e nunca expira o cache: a terceira linha imprime <code>cache</code>.
+Injete o relógio e avance o tempo antes da terceira chamada, para a saída ser
+<code>1: consulta</code>, <code>2: cache</code> e <code>3: consulta</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:3: consulta">
+<p class="try-task"><strong>Missão:</strong> troque <code>performance.now()</code> por um relógio recebido na
+factory e mova <code>t</code> para 200 antes da terceira chamada, sem usar espera.</p>
+<pre class="net">
+function criarServico({ repositorio }) {
+  const cache = new Map();
+  const TTL = 100;
+  return {
+    buscar(id) {
+      const guardado = cache.get(id);
+      if (guardado &amp;&amp; performance.now() - guardado.quando &lt; TTL) {
+        return { preco: guardado.preco, origem: 'cache' };
+      }
+      const preco = repositorio.preco(id);
+      cache.set(id, { preco, quando: performance.now() });
+      return { preco, origem: 'consulta' };
+    },
+  };
+}
+
+const servico = criarServico({ repositorio: { preco: () =&gt; 29.9 } });
+console.log('1: ' + servico.buscar(1).origem);
+console.log('2: ' + servico.buscar(1).origem);
+console.log('3: ' + servico.buscar(1).origem);
+</pre>
+<pre class="out">
+1: consulta
+2: cache
+3: cache
+</pre>
+<pre class="solucao">
+function criarServico({ repositorio, agora }) {
+  const cache = new Map();
+  const TTL = 100;
+  return {
+    buscar(id) {
+      const guardado = cache.get(id);
+      if (guardado &amp;&amp; agora() - guardado.quando &lt; TTL) {
+        return { preco: guardado.preco, origem: 'cache' };
+      }
+      const preco = repositorio.preco(id);
+      cache.set(id, { preco, quando: agora() });
+      return { preco, origem: 'consulta' };
+    },
+  };
+}
+
+let t = 0;
+const servico = criarServico({ repositorio: { preco: () =&gt; 29.9 }, agora: () =&gt; t });
+console.log('1: ' + servico.buscar(1).origem);
+console.log('2: ' + servico.buscar(1).origem);
+t = 200;
+console.log('3: ' + servico.buscar(1).origem);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Dependência criada dentro da função não pode ser trocada: o teste edita produção ou usa o banco de verdade.</li>
+  <li>Receber por parâmetro resolve: <code>criarServico({ repositorio, agora })</code> monta com o que vier.</li>
+  <li>Fake com os métodos usados + <code>assert</code> testa a regra em microssegundos, sem porta nem rede.</li>
+  <li>Relógio injetado torna prazo testável: 0, 0 e 200 ms mostram consulta, cache e consulta.</li>
+  <li>Estado dentro da factory; estado fora dela atravessa os testes e cria falhas em ordem.</li>
+  <li>Sem valor padrão para dependência externa: esquecer deve falhar na partida, não acertar o banco.</li>
+  <li>A composição acontece uma vez, na partida, e é a única linha que conhece todas as peças.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

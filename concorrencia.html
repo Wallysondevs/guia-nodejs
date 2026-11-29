@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concorrência | Guia Node.js</title>
+<meta name="description" content="Concorrência no Node.js com saída real: Promise.all, allSettled, race e any, limite de paralelismo com um pool de tarefas e os erros de quem dispara promessa sem esperar.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Fazer várias coisas ao mesmo <span class="hl">tempo</span></h1>
+<p class="intro">A Ana passou a comprar de três fornecedores e, toda segunda, pedia o preço de cada um por
+telefone. O programa funcionava: uma consulta, espera; outra consulta, espera. Só que ele levava três vezes
+o tempo de uma consulta para responder o que ela queria saber de uma vez. Quando ela tentou "resolver" com
+um <code>for</code> e <code>await</code> dentro, ficou igual. Nesta aula você vai disparar as três juntas,
+ver com a saída de verdade que o relógio cai para o tempo da mais lenta, e aprender a segurar a mão quando
+forem trezentas.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que três <code>await</code> seguidos somam os tempos e três promises juntas não.</li>
+  <li><code>Promise.all</code>: dispara todas, devolve na ordem da lista, espera a última.</li>
+  <li>A diferença entre <code>all</code>, <code>allSettled</code>, <code>race</code> e <code>any</code>.</li>
+  <li>Como limitar o paralelismo com um pool de N vagas, sem biblioteca.</li>
+  <li>Por que <code>forEach</code> com <code>await</code> não espera nada.</li>
+  <li>O que uma rejeição faz com as outras promessas ainda em voo.</li>
+  <li>Quando a concorrência é o problema, e não a solução.</li>
+</ul>
+</div>
+
+<h2>A ideia: os três telefones</h2>
+<p>A Ana tem um telefone e três fornecedores. Do jeito antigo, ela liga para o primeiro, espera ele achar o
+preço — e só depois desliga e liga para o segundo. O tempo total é a <em>soma</em> das três conversas. É
+isso que uma sequência de <code>await</code> faz: cada linha espera a anterior terminar antes de a próxima
+começar.</p>
+<p>O jeito novo é ter três telefones na mesa. Ela disca os três números <strong>um atrás do outro</strong>,
+sem esperar ninguém atender, e vai anotando as respostas conforme chegam. O tempo total passa a ser o da
+conversa <em>mais longa</em>, e não a soma delas. O trabalho dela de discar é o mesmo de antes; o que muda é
+que ninguém fica esperando na linha.</p>
+<p>E aí entra a parte que separa quem sabe de quem só copiou: não dá para atender trinta telefones. A Ana
+tem duas mãos. O <strong>limite de paralelismo</strong> é isso — quantas ligações ficam abertas ao mesmo
+tempo. Disparar duzentas promises de uma vez não deixa o programa mais rápido: ele compete consigo mesmo, e
+o provedor do outro lado começa a recusar. A aula termina com esse número na mão.</p>
+
+<h2>1. O problema: esperar uma consulta para começar a outra</h2>
+<p>O programa de segunda-feira consulta os três fornecedores, e cada consulta demora 150 ms — o tempo do
+telefone tocar e alguém atender. A função <code>consultar</code> devolve uma promessa que resolve depois
+desse tempo.</p>
+<pre class="term">const consultar = (nome, ms) =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+
+async function main() {
+  const t0 = performance.now();
+  console.log(await consultar('fornecedor A', 150));
+  console.log(await consultar('fornecedor B', 150));
+  console.log(await consultar('fornecedor C', 150));
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+fornecedor A
+fornecedor B
+fornecedor C
+levou 450ms</pre>
+<p>450 ms: a soma exata. Cada <code>await</code> para a função <code>main</code> até a promessa resolver, e
+só então a linha seguinte roda. Durante esses 150 ms o processo não está fazendo nada — ele está com a
+linha ocupada esperando. Para o fornecedor, é uma ligação por vez; para a Ana, é a segunda-feira inteira
+esperando.</p>
+<p>Repare que a <em>ordem</em> da resposta é a ordem em que a Ana ligou, e não a ordem de chegada. Isso vai
+importar daqui a dois parágrafos.</p>
+
+<h2>2. Disparar as três juntas: <code>Promise.all</code></h2>
+<p>Agora as três consultas começam antes de qualquer espera. O <code>Promise.all</code> recebe um
+<strong>array de promises</strong> e devolve <strong>uma promessa</strong> com um array de resultados.</p>
+<pre class="term">const consultar = (nome, ms) =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome + ' respondeu em ' + ms + 'ms'), ms));
+
+async function main() {
+  const t0 = performance.now();
+  const respostas = await Promise.all([
+    consultar('A', 200),
+    consultar('B', 100),
+    consultar('C', 50)
+  ]);
+  console.log(respostas);
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+[ 'A respondeu em 200ms', 'B respondeu em 100ms', 'C respondeu em 50ms' ]
+levou 200ms</pre>
+<p>200 ms — o tempo da consulta mais lenta, não a soma. As três começaram no mesmo instante, e o
+<code>await</code> esperou só a última terminar. O <code>C</code> respondeu em 50 ms, o <code>B</code> em
+100 ms, e ainda assim o array veio na ordem da lista: <strong><code>Promise.all</code> preserva a posição
+de cada promessa</strong>, não a ordem de chegada. Isso é o que permite dizer
+<code>const [a, b, c] = await Promise.all(...)</code> sem conferir quem respondeu primeiro.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Promise.all([ ... ])</code></dt>
+  <dd>Recebe um <em>array</em> (ou qualquer iterável) de promises. Devolve uma promise nova, que resolve
+  quando todas resolverem, com um array do mesmo tamanho.</dd>
+  <dt data-n="2"><code>consultar('A', 200)</code></dt>
+  <dd>Cada item é uma promessa <strong>já em andamento</strong>: a função foi chamada ao montar o array, e
+  o timer já está agendado. É por isso que eles correm juntos — não é o <code>all</code> que dispara, é a
+  chamada.</dd>
+  <dt data-n="3"><code>await</code></dt>
+  <dd>Espera o array completo. Sem ele, <code>respostas</code> guardaria a promessa, e não os valores —
+  <code>console.log</code> mostraria <code>Promise { &lt;pending&gt; }</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:levou 100ms;;nao:levou 300ms">
+<p class="try-task"><strong>Missão:</strong> o programa consulta os três fornecedores um de cada vez e
+leva 300 ms. Faça as três consultas ao mesmo tempo e deixe o relógio cair para <code>levou 100ms</code>,
+mantendo os nomes na ordem A, B, C.</p>
+<pre class="net">
+const consultar = (nome, ms) =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+
+async function main() {
+  const t0 = performance.now();
+  const a = await consultar('A', 100);
+  const b = await consultar('B', 100);
+  const c = await consultar('C', 100);
+  console.log(a + ', ' + b + ', ' + c);
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+<pre class="out">
+A, B, C
+levou 300ms
+</pre>
+<pre class="solucao">
+const consultar = (nome, ms) =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+
+async function main() {
+  const t0 = performance.now();
+  const [a, b, c] = await Promise.all([
+    consultar('A', 100),
+    consultar('B', 100),
+    consultar('C', 100)
+  ]);
+  console.log(a + ', ' + b + ', ' + c);
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+</div>
+
+<h2>3. Quando uma delas falha: <code>all</code> × <code>allSettled</code></h2>
+<p>O fornecedor B está fora do ar e a promessa dele rejeita. O que acontece com as outras duas? A resposta
+muda conforme o combinador que você escolheu.</p>
+<pre class="term">const consultar = (nome, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+const falhar = (nome, ms) =&gt;
+  new Promise((ok, no) =&gt; setTimeout(() =&gt; no(new Error(nome + ' fora do ar')), ms));
+
+async function main() {
+  try {
+    const r = await Promise.all([consultar('A', 50), falhar('B', 100), consultar('C', 150)]);
+    console.log(r);
+  } catch (e) {
+    console.log('parou em: ' + e.message);
+  }
+  const todos = await Promise.allSettled([consultar('A', 50), falhar('B', 100)]);
+  console.log(todos.map((x) =&gt; x.status).join(' | '));
+}
+main();
+
+$ node app.js
+parou em: B fora do ar
+fulfilled | rejected</pre>
+<p><code>Promise.all</code> rejeita na <strong>primeira</strong> que falhar, mesmo que as outras ainda
+estejam no meio do caminho. O <code>try/catch</code> pega o erro e o programa segue — mas note que ele
+segue <em>sem</em> o resultado do A e do C, que podem ter terminado depois. Já o
+<code>allSettled</code> nunca rejeita: ele espera todas e devolve um objeto por promessa, com
+<code>status: 'fulfilled'</code> e <code>value</code>, ou <code>status: 'rejected'</code> e
+<code>reason</code>.</p>
+<p>A regra: se o resultado só faz sentido <strong>com tudo</strong> — somar três saldos, montar um relatório
+— use <code>all</code> e trate o erro. Se cada resultado vale por si — mandar três e-mails, consultar três
+fornecedores — use <code>allSettled</code> e conte quantos falharam.</p>
+
+<h2>4. A primeira que chegar: <code>race</code> e <code>any</code></h2>
+<p>Às vezes você não quer todas: quer a mais rápida. O <code>Promise.race</code> resolve (ou rejeita) com o
+que acontecer primeiro; o <code>Promise.any</code> ignora as rejeições e resolve com a primeira que der
+certo.</p>
+<pre class="term">const consultar = (nome, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+
+async function main() {
+  const rapido = await Promise.race([consultar('A', 200), consultar('B', 50)]);
+  console.log('race: ' + rapido);
+
+  const primeiro = await Promise.any([Promise.reject(new Error('A fora do ar')), consultar('B', 80)]);
+  console.log('any: ' + primeiro);
+
+  try {
+    await Promise.any([Promise.reject(new Error('A fora do ar')), Promise.reject(new Error('B fora do ar'))]);
+  } catch (e) {
+    console.log(e.name + ' com ' + e.errors.length + ' motivos');
+  }
+}
+main();
+
+$ node app.js
+race: B
+any: B
+AggregateError com 2 motivos</pre>
+<p>O <code>race</code> devolveu B porque B chegou em 50 ms. O <code>any</code> devolveu B porque a promessa
+do A já estava rejeitada antes de a corrida começar — e rejeição não ganha a corrida do <code>any</code>,
+só a do <code>race</code>. Quando <strong>todas</strong> falham, o <code>any</code> rejeita com um
+<code>AggregateError</code>, que guarda cada motivo em <code>.errors</code>.</p>
+<p>Cuidado com o que a corrida <em>não</em> faz: <code>race</code> não cancela os perdedores. Eles continuam
+rodando, gastando rede e memória, até terminar sozinhos. Corrida que precisa parar o resto é assunto de
+<a href="timeout-e-abort.html">Timeout e abort</a>.</p>
+
+<h2>5. Um limite de paralelismo, sem biblioteca</h2>
+<p>A Ana passou de três fornecedores para trezentos pedidos. Disparar tudo de uma vez funciona no papel e
+derruba o servidor na prática. O que ela precisa é de um <strong>pool</strong>: N trabalhadores que puxam
+da mesma lista até ela acabar.</p>
+<pre class="term">const agora = () =&gt; Math.round(performance.now()) + 'ms';
+const pedido = (n, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok('pedido ' + n), ms));
+
+async function comLimite(itens, limite, tarefa) {
+  const resultados = new Array(itens.length);
+  let proximo = 0;
+  async function trabalhar() {
+    while (proximo &lt; itens.length) {
+      const i = proximo++;
+      console.log(agora() + ' pegou ' + itens[i]);
+      resultados[i] = await tarefa(itens[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: limite }, () =&gt; trabalhar()));
+  return resultados;
+}
+
+async function main() {
+  const t0 = performance.now();
+  const r = await comLimite([1, 2, 3, 4, 5], 2, (n) =&gt; pedido(n, 100));
+  console.log(r.join(', '));
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+0ms pegou 1
+0ms pegou 2
+100ms pegou 3
+100ms pegou 4
+200ms pegou 5
+pedido 1, pedido 2, pedido 3, pedido 4, pedido 5
+levou 300ms</pre>
+<p>O relógio conta a história: dois pedidos começam em 0 ms, os dois seguintes só em 100 ms, e o último em
+200 ms. Fila de duas vagas, cinco pedidos, três rodadas de 100 ms — 300 ms. Sem limite seriam 100 ms e cinco
+conexões abertas ao mesmo tempo; com limite de um seriam 500 ms. O número de vagas é uma decisão de
+negócio, não de código.</p>
+<p>A parte do <code>Array.from({ length: limite }, () =&gt; trabalhar())</code> é a menos óbvia: ela cria
+<code>limite</code> chamadas da mesma função, e cada uma vai puxando índices com <code>proximo++</code>
+enquanto houver item. O <code>++</code> é atômico dentro do mesmo fio, então dois trabalhadores nunca pegam
+o mesmo índice — essa é uma das vantagens de o Node rodar JavaScript em uma linha só.</p>
+
+<h2>Formas diferentes de esperar várias</h2>
+<p>Os quatro combinadores parecem iguais e não são. O que muda é <em>quando</em> a promessa devolvida
+resolve, e o que ela faz com os erros.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual combinador usar</caption>
+<thead>
+<tr><th>Combinador</th><th>Resolve quando</th><th>Se uma falhar</th><th>Devolve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Promise.all</code></td><td>todas resolvem</td><td>rejeita na primeira</td><td>array na ordem da lista</td></tr>
+<tr><td><code>Promise.allSettled</code></td><td>todas terminam</td><td>nunca rejeita</td><td>array de <code>{status, value|reason}</code></td></tr>
+<tr><td><code>Promise.race</code></td><td>a primeira termina (resolve ou rejeita)</td><td>rejeita se a primeira for rejeição</td><td>o valor (ou erro) da primeira</td></tr>
+<tr><td><code>Promise.any</code></td><td>a primeira <em>resolve</em></td><td>só rejeita se todas falharem</td><td>o valor da primeira que deu certo</td></tr>
+</tbody>
+</table>
+</div>
+<p>E existe o jeito que não é combinador nenhum: <code>for (const p of promises) await p</code> espera uma de
+cada vez. Só use quando a ordem das operações for obrigatória — gravar o mesmo arquivo três vezes, por
+exemplo. Para o resto, é tempo jogado fora.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>forEach</code> com <code>await</code> não espera nada</strong>
+<p>Parece a solução natural: percorrer a lista e esperar cada item. Mas o <code>forEach</code> chama a
+função e descarta o que ela devolve — e uma função <code>async</code> devolve uma promessa.</p>
+<pre class="term">const consultar = (nome, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+const nomes = ['A', 'B', 'C'];
+
+async function main() {
+  nomes.forEach(async (n) =&gt; {
+    const r = await consultar(n, 100);
+    console.log('chegou ' + r);
+  });
+  console.log('fim do main');
+}
+main();
+
+$ node app.js
+fim do main
+chegou A
+chegou B
+chegou C</pre>
+<p><code>fim do main</code> saiu antes de a primeira consulta terminar: o <code>forEach</code> não espera, e
+o <code>main</code> seguiu. Pior: se uma dessas consultas rejeitasse, o erro viraria
+<code>UnhandledPromiseRejection</code>, porque ninguém está esperando aquela promessa. Como consertar:
+<code>for (const n of nomes) { await consultar(n) }</code> quando a ordem importa, ou
+<code>await Promise.all(nomes.map(...))</code> quando não importa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>var</code> no laço — todas as promises veem o último valor</strong>
+<p>A Ana disparou três consultas num <code>for</code> e quis imprimir o índice junto com a resposta. Saiu
+<code>3</code> três vezes.</p>
+<pre class="term">const consultar = (nome, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(nome), ms));
+
+async function main() {
+  for (var i = 0; i &lt; 3; i++) {
+    consultar('fornecedor ' + i, 10).then((r) =&gt; console.log(i + ': ' + r));
+  }
+}
+main();
+
+$ node app.js
+3: fornecedor 0
+3: fornecedor 1
+3: fornecedor 2</pre>
+<p>O laço terminou com <code>i</code> valendo <code>3</code> antes de qualquer callback rodar, e
+<code>var</code> tem <em>uma</em> variável para todas as voltas. As respostas estão certas, porque o nome foi
+montado na hora da chamada; o número, não. Como consertar: <code>let i</code> — cada volta ganha a sua
+variável — ou uma constante dentro do laço, <code>const n = i</code>, usada no lugar de <code>i</code> dentro
+do callback.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a corrida terminou, mas os perdedores continuam</strong>
+<p>O <code>race</code> devolve o primeiro resultado e o programa segue — só que as outras promises não
+foram avisadas de nada.</p>
+<pre class="term">const consultar = (nome, ms) =&gt; new Promise((ok) =&gt;
+  setTimeout(() =&gt; { console.log(nome + ' terminou'); ok(nome); }, ms));
+
+async function main() {
+  const vencedor = await Promise.race([consultar('A', 50), consultar('B', 200)]);
+  console.log('vencedor: ' + vencedor);
+}
+main();
+
+$ node app.js
+A terminou
+vencedor: A
+B terminou</pre>
+<p><code>B terminou</code> apareceu <em>depois</em> da corrida, quando ninguém mais queria o resultado. Num
+programa de verdade, isso é uma conexão que fica aberta, um arquivo que é gravado sem necessidade, uma cota
+de API gasta. Como consertar: <code>race</code> serve para escolher, não para cancelar; para cancelar de
+verdade, o perdedor precisa escutar um <code>AbortSignal</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Promise.race([])</code> nunca resolve</strong>
+<p>Lista vazia é a entrada que ninguém testa. No <code>race</code>, ela não dá erro e não dá resultado: a
+promessa fica pendente para sempre.</p>
+<pre class="term">async function main() {
+  const vencedor = await Promise.race([]);
+  console.log('vencedor:', vencedor);
+  console.log('esta linha nunca aparece');
+}
+main();
+
+$ node app.js
+« nada foi impresso; o programa terminou sem erro</pre>
+<p>Como não sobrou nada no event loop, o processo terminou sozinho — em silêncio, com código 0, e o
+<code>console.log</code> de dentro nunca rodou. Sintoma clássico em produção: a rota responde com timeout e
+o log não mostra erro nenhum. Como consertar: só chame <code>race</code> com lista conferida
+(<code>if (!lista.length) return</code>) e prefira <code>allSettled</code> quando a lista vem de fora.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada chamada faz</caption>
+<thead>
+<tr><th>Código</th><th>Faz</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Promise.all(lista)</code></td><td>espera todas</td><td>rejeita na primeira falha; as outras seguem rodando</td></tr>
+<tr><td><code>await p1; await p2</code></td><td>espera em série</td><td>soma os tempos — só quando a ordem importa</td></tr>
+<tr><td><code>lista.map(fn)</code> + <code>await</code></td><td>dispara todas</td><td><code>fn</code> precisa devolver promessa</td></tr>
+<tr><td><code>Array.from({length: n}, fn)</code></td><td>cria n trabalhadores</td><td>a base do pool</td></tr>
+<tr><td><code>performance.now()</code></td><td>milissegundos desde o início</td><td>para medir a diferença entre série e paralelo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o relógio soma os tempos</td><td><code>await</code> dentro do laço, um por vez</td><td>disparar com <code>map</code> + <code>Promise.all</code></td></tr>
+<tr><td>a mensagem "fim" sai antes de tudo</td><td><code>forEach</code> com callback <code>async</code></td><td><code>for...of</code> com <code>await</code> ou <code>Promise.all</code></td></tr>
+<tr><td>todos os logs com o mesmo número</td><td><code>var</code> no laço</td><td><code>let</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code> em disparo múltiplo</td><td>promessa criada sem <code>await</code> nem <code>.catch</code></td><td>guardar as promises e usar <code>allSettled</code></td></tr>
+<tr><td>o provedor começa a recusar conexões</td><td>paralelismo sem limite</td><td>pool com N vagas</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para esperar as três consultas ao mesmo tempo:
+<code>const r = await Promise.<input data-answer="all">([a, b, c]);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual combinador nunca rejeita e devolve <code>status</code> de cada promessa?
+<code>Promise.<input data-answer="allSettled"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Três consultas de 100 ms cada, disparadas com <code>Promise.all</code>, levam quanto?</p>
+<label><input type="radio" name="q1"> 300 ms, porque somam</label>
+<label><input type="radio" name="q1"> 100 ms, porque correm juntas</label>
+<label><input type="radio" name="q1"> 100 ms só se a primeira responder primeiro</label>
+<label><input type="radio" name="q1"> Depende da ordem do array</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Uma das promises do <code>Promise.all</code> rejeita. O que acontece com as outras?</p>
+<label><input type="radio" name="q2"> São canceladas na hora</label>
+<label><input type="radio" name="q2"> Viram <code>Promise { &lt;pending&gt; }</code> para sempre</label>
+<label><input type="radio" name="q2"> Continuam rodando; o <code>all</code> só não espera mais por elas</label>
+<label><input type="radio" name="q2"> Rejeitam também, com o mesmo erro</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Por que um pool com duas vagas processa cinco pedidos de 100 ms em 300 ms?</p>
+<label><input type="radio" name="q3"> Porque o Node divide o trabalho entre dois núcleos</label>
+<label><input type="radio" name="q3"> Porque cada pedido passa a demorar 60 ms</label>
+<label><input type="radio" name="q3"> Porque o <code>Promise.all</code> encurta os timers</label>
+<label><input type="radio" name="q3"> Porque são três rodadas de duas vagas, e a última leva um pedido só</label>
+</div>
+
+<h2>Missão final: cinco pedidos, duas vagas</h2>
+<p>O programa abaixo dispara os cinco pedidos de uma vez — todos em 0 ms, e o relógio marca 100 ms. A Ana
+não pode abrir mais de duas conexões ao mesmo tempo. Sua tarefa: limitar para <strong>dois por vez</strong>,
+fazendo a terceira chamada aparecer em <code>100ms</code> e o total em <code>300ms</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:100ms pegou 3;;texto:levou 300ms">
+<p class="try-task"><strong>Missão:</strong> use um pool de duas vagas: dois trabalhadores puxam da mesma
+lista até acabarem os cinco pedidos de 100 ms. O relógio tem de mostrar as chamadas em 0 ms, 0 ms, 100 ms,
+100 ms e 200 ms, e o total <code>levou 300ms</code>.</p>
+<pre class="net">
+const agora = () =&gt; Math.round(performance.now()) + 'ms';
+const pedido = (n, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok('pedido ' + n), ms));
+
+async function main() {
+  const t0 = performance.now();
+  const itens = [1, 2, 3, 4, 5];
+  const r = await Promise.all(itens.map((n) =&gt; {
+    console.log(agora() + ' pegou ' + n);
+    return pedido(n, 100);
+  }));
+  console.log(r.join(', '));
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+<pre class="out">
+0ms pegou 1
+0ms pegou 2
+0ms pegou 3
+0ms pegou 4
+0ms pegou 5
+pedido 1, pedido 2, pedido 3, pedido 4, pedido 5
+levou 100ms
+</pre>
+<pre class="solucao">
+const agora = () =&gt; Math.round(performance.now()) + 'ms';
+const pedido = (n, ms) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok('pedido ' + n), ms));
+
+async function comLimite(itens, limite, tarefa) {
+  const resultados = new Array(itens.length);
+  let proximo = 0;
+  async function trabalhar() {
+    while (proximo &lt; itens.length) {
+      const i = proximo++;
+      console.log(agora() + ' pegou ' + itens[i]);
+      resultados[i] = await tarefa(itens[i]);
+    }
+  }
+  await Promise.all(Array.from({ length: limite }, () =&gt; trabalhar()));
+  return resultados;
+}
+
+async function main() {
+  const t0 = performance.now();
+  const r = await comLimite([1, 2, 3, 4, 5], 2, (n) =&gt; pedido(n, 100));
+  console.log(r.join(', '));
+  console.log('levou ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>await</code> em série soma os tempos; promises disparadas juntas custam o tempo da mais lenta.</li>
+  <li><code>Promise.all</code> devolve os resultados na ordem da lista, mesmo que a chegada seja outra.</li>
+  <li><code>Promise.all</code> rejeita na primeira falha; <code>allSettled</code> espera todas e informa o status de cada uma.</li>
+  <li><code>race</code> devolve o primeiro que terminar, inclusive erro; <code>any</code> só aceita sucesso e falha com <code>AggregateError</code>.</li>
+  <li>Nenhum combinador cancela as promises perdedoras: cancelar é trabalho do <code>AbortSignal</code>.</li>
+  <li>Paralelismo sem limite derruba o serviço; um pool de N trabalhadores resolve com <code>Array.from</code> e um contador.</li>
+  <li><code>forEach</code> com <code>async</code> não espera e transforma erro em <code>UnhandledPromiseRejection</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

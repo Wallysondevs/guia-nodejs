@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Query string | Guia Node.js</title>
+<meta name="description" content="Query string no Node.js: new URL, searchParams, get, getAll, filtro de busca, paginação com limite e página, validação com 400 e acentos na URL — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Query string</span></h1>
+<p class="intro">A Ana abriu a busca do site e digitou “caneca”. A resposta foi a lista inteira:
+Caneca, Camiseta e Chaveiro. Digitou “xyz” — que não existe em lugar nenhum — e veio a lista inteira de
+novo. Na página de produtos, o botão “próxima página” recarregava a mesma primeira página. E a busca por
+“café”, que ela cadastrou com acento, não achava nada. O servidor estava fazendo o que sabia: devolver a
+lista. Ele nunca olhava para o que vinha <em>depois da interrogação</em> no endereço. Nesta aula a Ana
+aprende a ler essa parte — a query string — com <code>URL</code> e <code>URLSearchParams</code>, a
+filtrar de verdade, a paginar, a validar o que o cliente digitou e a explicar, com <code>400</code>, por
+que um pedido foi recusado.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é a query string e por que ela não faz parte do caminho da rota.</li>
+  <li><code>new URL(req.url, 'http://loja.test')</code>: <code>pathname</code> e <code>searchParams</code> de uma vez.</li>
+  <li><code>get</code>, <code>has</code> e <code>getAll</code>: um valor, “veio ou não”, e valores repetidos.</li>
+  <li>Filtrar a lista da loja por <code>busca</code>, sem diferenciar maiúsculas.</li>
+  <li>Paginar com <code>limite</code> e <code>pagina</code>, transformando texto em número com validação.</li>
+  <li>Lista branca para ordenar: só o que o servidor conhece, nunca o que o cliente inventou.</li>
+  <li>Acentos, <code>%C3%A9</code> e o <code>+</code> que vira espaço — e por que decodificar duas vezes estraga.</li>
+</ul>
+</div>
+
+<h2>A ideia: o bilhete com o pedido e os detalhes</h2>
+<p>No balcão da Ana, o cliente diz “uma camiseta” e, em seguida, os detalhes: tamanho, cor, se quer
+embalagem de presente. O item é o mesmo, o pedido é o mesmo — o que muda são os detalhes que vieram
+depois. No endereço da web acontece igual: <code>/produtos</code> é o item, e tudo o que vem depois do
+<code>?</code> são os detalhes, escritos em pares <code>nome=valor</code> separados por <code>&amp;</code>.</p>
+<p>A comparação seguinte é a que resolve metade dos problemas da aula: os detalhes são <strong>opcionais
+por natureza</strong>. <code>/produtos</code> e <code>/produtos?busca=caneca</code> são o mesmo corredor
+da loja; o segundo pedido só pediu um recorte. Por isso a rota tem de ser comparada com o caminho, nunca
+com a URL inteira — e o dicionário de detalhes tem de aceitar “não veio nada” como resposta normal, com um
+padrão sensato.</p>
+<p>O terceiro ponto é que esses detalhes vêm de fora: quem digita na barra de endereço é o cliente, e
+cliente digita qualquer coisa. <code>?limite=abc</code>, <code>?limite=-5</code>,
+<code>?ordem=preco;rm</code>. Um servidor que confia no que veio depois do <code>?</code> é como um balcão
+que entrega o que o cliente rabiscou no verso do bilhete sem ler: uma hora o pedido não faz sentido, e
+quem paga a conta é a loja.</p>
+
+<h2>1. O problema: o servidor ignora tudo depois do <code>?</code></h2>
+<p>Este é o servidor da Ana. Ele devolve os três produtos para qualquer endereço que termine em
+<code>/produtos</code>, com ou sem busca:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?busca=caneca', '/produtos?busca=xyz']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    const lista = await r.json();
+    console.log(caminho, '→', r.status, '|', lista.length, 'produto(s)');
+  }
+  servidor.close();
+});
+
+$ node busca.js
+/produtos → 200 | 3 produto(s)
+/produtos?busca=caneca → 200 | 3 produto(s)
+/produtos?busca=xyz → 200 | 3 produto(s)</pre>
+<p>Três pedidos diferentes, três respostas iguais. A busca por <code>xyz</code>, que deveria devolver
+lista vazia, devolveu a loja inteira — para o cliente, parece que o filtro não existe, e ele está certo.
+O servidor recebeu a query string em <code>req.url</code>, mas ninguém a leu.</p>
+
+<h2>2. Ler a URL inteira com <code>new URL</code></h2>
+<p>Quem separa caminho e detalhes é o <code>URL</code>, que já existe no Node e no navegador. Ele precisa
+de uma base para completar o que falta — o endereço do servidor serve:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('caminho: ' + url.pathname + ' | busca: ' + JSON.stringify(url.searchParams.get('busca')));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?busca=caneca', '/produtos?busca=caneca&amp;ordem=preco']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node partes.js
+caminho: /produtos | busca: null
+caminho: /produtos | busca: "caneca"
+caminho: /produtos | busca: "caneca"</pre>
+<p>O <code>pathname</code> é <code>/produtos</code> nas três linhas: a query string sumiu do caminho, que
+é exatamente o que a rota precisa. E o <code>searchParams.get('busca')</code> devolveu <code>null</code>
+quando não veio, <code>"caneca"</code> quando veio — o <code>JSON.stringify</code> só está aí para
+mostrar as aspas e o <code>null</code> sem ambiguidade.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new URL(req.url, 'http://loja.test')</code></dt>
+  <dd>O segundo argumento é a base: <code>req.url</code> vem sem domínio, e o <code>URL</code> precisa de
+  um para montar o objeto. Pode ser o host do pedido ou um valor fixo — ele não vai para a resposta.</dd>
+  <dt data-n="2"><code>url.pathname</code></dt>
+  <dd>O caminho puro, do primeiro <code>/</code> até antes do <code>?</code>. É com ele que a rota é
+  comparada. Nunca com <code>req.url</code>.</dd>
+  <dt data-n="3"><code>url.searchParams.get('busca')</code></dt>
+  <dd>O valor do parâmetro <code>busca</code>, já decodificado, ou <code>null</code> se não veio. É
+  sempre texto: <code>'2'</code>, nunca <code>2</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:busca=caneca → 1 | Caneca">
+<p class="try-task"><strong>Missão:</strong> o servidor devolve os três produtos para qualquer busca.
+Faça ele ler <code>busca</code> e devolver só o que casar — a busca por <code>caneca</code> tem de
+devolver um produto só, e o resto do programa já imprime o resultado.</p>
+<pre class="net">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos?busca=caneca');
+  const lista = await r.json();
+  console.log('busca=caneca →', lista.length, '|', lista.map((p) =&gt; p.nome).join(', '));
+  servidor.close();
+});
+</pre>
+<pre class="out">
+busca=caneca → 3 | Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test');
+  const busca = (url.searchParams.get('busca') || '').toLowerCase();
+  const lista = produtos.filter((p) =&gt; p.nome.toLowerCase().includes(busca));
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(lista));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos?busca=caneca');
+  const lista = await r.json();
+  console.log('busca=caneca →', lista.length, '|', lista.map((p) =&gt; p.nome).join(', '));
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>3. O filtro de verdade</h2>
+<p>Com o parâmetro na mão, filtrar é JavaScript comum. Três decisões definem a busca da loja: vazio traz
+tudo, maiúscula e minúscula não fazem diferença, e o resultado vazio é um resultado válido:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test');
+  const busca = (url.searchParams.get('busca') || '').toLowerCase().trim();
+  const lista = produtos.filter((p) =&gt; p.nome.toLowerCase().includes(busca));
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(lista));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos?busca=caneca', '/produtos?busca=cami', '/produtos?busca=']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    const lista = await r.json();
+    console.log(caminho, '→', lista.length, '|', lista.map((p) =&gt; p.nome).join(', ') || '(nada)');
+  }
+  servidor.close();
+});
+
+$ node filtro.js
+/produtos?busca=caneca → 1 | Caneca
+/produtos?busca=cami → 1 | Camiseta
+/produtos?busca= → 3 | Caneca, Camiseta, Chaveiro</pre>
+<p>Repare no último caso: <code>?busca=</code> veio com o parâmetro e valor vazio. O
+<code>get</code> devolve <code>''</code>, o <code>|| ''</code> mantém vazio, e
+<code>includes('')</code> é verdadeiro para qualquer texto — então a lista inteira volta, que é o
+comportamento que a Ana quer para “campo em branco”. Se o <code>get</code> devolvesse <code>null</code>,
+o <code>|| ''</code> também resolveria; é por isso que ele está ali.</p>
+<p>O <code>toLowerCase()</code> nos dois lados é o que faz “Caneca” casar com “caneca”. Sem ele, a
+busca da Ana só acharia o produto se o cliente digitasse com a mesma caixa do cadastro — e a
+maiúscula é <em>dado</em>, não <em>identidade</em>, numa busca.</p>
+
+<h2>4. <code>getAll</code>, <code>limite</code> e <code>pagina</code></h2>
+<p>Nem todo detalhe vem uma vez só: <code>?tag=cozinha&amp;tag=presente</code> é uma lista, e
+<code>get('tag')</code> devolveria só o primeiro. Para isso existe <code>getAll</code>. E paginar é
+aritmética simples — com a conversão de texto para número feita à mão:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const p = new URL(req.url, 'http://loja.test').searchParams;
+  const limite = Number(p.get('limite')) || 2;
+  const pagina = Number(p.get('pagina')) || 1;
+  const tags = p.getAll('tag');
+  const inicio = (pagina - 1) * limite;
+  const fatia = produtos.slice(inicio, inicio + limite);
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ pagina, limite, tags, itens: fatia.map((x) =&gt; x.nome) }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of [
+    '/produtos?limite=2&amp;pagina=2&amp;tag=cozinha&amp;tag=presente',
+    '/produtos?pagina=3'
+  ]) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', await r.text());
+  }
+  servidor.close();
+});
+
+$ node paginacao.js
+/produtos?limite=2&amp;pagina=2&amp;tag=cozinha&amp;tag=presente → {"pagina":2,"limite":2,"tags":["cozinha","presente"],"itens":["Chaveiro"]}
+/produtos?pagina=3 → {"pagina":3,"limite":2,"tags":[],"itens":[]}</pre>
+<p>A primeira linha mostra as três peças funcionando juntas: <code>pagina=2</code> com
+<code>limite=2</code> salta os dois primeiros e devolve o terceiro; <code>getAll</code> trouxe as duas
+tags; e o JSON devolve os números como números, porque a conversão foi feita antes. A segunda linha
+mostra a página que passou do fim: <code>itens: []</code>, lista vazia — e é exatamente o que um cliente
+bem feito espera, em vez de um erro.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>p.get('limite')</code></dt>
+  <dd>Texto ou <code>null</code>. <code>Number('2')</code> é <code>2</code>; <code>Number(null)</code> é
+  <code>0</code>, e é por isso que o <code>|| 2</code> funciona como padrão quando o parâmetro não veio —
+  e também é por isso que ele esconde o <code>?limite=0</code>, como você vê em <em>Quando dá errado</em>.</dd>
+  <dt data-n="2"><code>(pagina - 1) * limite</code></dt>
+  <dd>O começo da fatia. Página 1 começa em 0; página 3 com limite 2 começa em 4. Sem o
+  <code>- 1</code>, a primeira página mostraria o segundo item em diante.</dd>
+  <dt data-n="3"><code>p.getAll('tag')</code></dt>
+  <dd>Todos os valores do parâmetro, na ordem em que vieram; lista vazia se não veio nenhum.
+  <code>get</code> devolve só o primeiro — em filtro de vários valores, isso esconde metade do
+  pedido.</dd>
+</dl>
+
+<h2>5. O valor que não é número: <code>400</code> com motivo</h2>
+<p><code>Number('abc')</code> é <code>NaN</code>, e <code>NaN</code> em conta de fatia vira confusão:
+<code>slice(NaN, NaN)</code> devolve lista vazia sem avisar. O servidor precisa conferir antes de usar —
+e dizer ao cliente o que aceita:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const p = new URL(req.url, 'http://loja.test').searchParams;
+  const bruto = p.get('limite');
+  const limite = bruto === null ? 10 : Number(bruto);
+
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (!Number.isInteger(limite) || limite &lt; 1 || limite &gt; 100) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'limite precisa ser inteiro entre 1 e 100', recebi: bruto }));
+    return;
+  }
+  res.end(JSON.stringify({ limite }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?limite=2', '/produtos?limite=abc', '/produtos?limite=0']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node limite.js
+/produtos → 200 | {"limite":10}
+/produtos?limite=2 → 200 | {"limite":2}
+/produtos?limite=abc → 400 | {"erro":"limite precisa ser inteiro entre 1 e 100","recebi":"abc"}
+/produtos?limite=0 → 400 | {"erro":"limite precisa ser inteiro entre 1 e 100","recebi":"0"}</pre>
+<p>Quatro casos, quatro respostas honestas. O <code>recebi</code> no corpo do erro é o detalhe que
+transforma um <code>400</code> genérico em bilhete útil: o cliente do fornecedor vê o que mandou e
+conserta. E o <code>bruto === null ? 10 : Number(bruto)</code> é o que preserva o zero: com
+<code>Number(bruto) || 10</code>, o <code>0</code> viraria <code>10</code> e o limite inválido passaria
+como válido.</p>
+
+<h2>6. A ordem e a lista branca</h2>
+<p>Ordenar é o parâmetro mais perigoso da query string, porque é o que mais gente tenta transformar em
+código. O jeito seguro é uma <strong>lista branca</strong>: o servidor conhece duas ordens, e qualquer
+outra coisa é recusada com <code>400</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 },
+  { nome: 'Caneca', preco: 29.9 }
+];
+
+const ORDENS = {
+  preco: (a, b) =&gt; a.preco - b.preco,
+  nome: (a, b) =&gt; a.nome.localeCompare(b.nome)
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const p = new URL(req.url, 'http://loja.test').searchParams;
+  const ordem = p.get('ordem');
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  if (ordem &amp;&amp; !Object.hasOwn(ORDENS, ordem)) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'ordem inválida', opcoes: Object.keys(ORDENS) }));
+    return;
+  }
+
+  const lista = ordem ? [...produtos].sort(ORDENS[ordem]) : produtos;
+  res.end(JSON.stringify(lista.map((x) =&gt; x.nome)));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?ordem=preco', '/produtos?ordem=nome', '/produtos?ordem=desconto']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node ordem.js
+/produtos → 200 | ["Camiseta","Chaveiro","Caneca"]
+/produtos?ordem=preco → 200 | ["Chaveiro","Caneca","Camiseta"]
+/produtos?ordem=nome → 200 | ["Camiseta","Caneca","Chaveiro"]
+/produtos?ordem=desconto → 400 | {"erro":"ordem inválida","opcoes":["preco","nome"]}</pre>
+<p>Três detalhes que fazem esse código ser seguro. Primeiro, o cliente manda uma <em>palavra</em>, não
+uma função: o servidor escolhe o comparador na lista dele. Segundo, <code>Object.hasOwn</code> em vez de
+<code>ORDENS[ordem]</code> direto — nomes herdados do <code>Object</code>, como
+<code>constructor</code>, também respondem com valor, e comparar função com função é o tipo de bug que
+aparece uma vez por ano e ninguém acha. Terceiro, <code>[...produtos]</code> antes do <code>sort</code>:
+<code>sort</code> muda o array original, e a lista da loja não pode ficar ordenada para sempre só porque
+um cliente pediu.</p>
+
+<h2>7. Acentos, <code>%C3%A9</code> e o <code>+</code></h2>
+<p>O endereço é texto que passa por lugares que não aceitam tudo: espaços, acentos, <code>&amp;</code>.
+Quem monta a URL transforma esses caracteres em códigos com <code>%</code>, e o
+<code>URLSearchParams</code> desfaz isso na leitura. O programa abaixo mostra o cru e o decodificado lado
+a lado:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('bruto: ' + req.url + '\nbusca: ' + JSON.stringify(url.searchParams.get('busca')));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos?busca=caf%C3%A9', '/produtos?busca=caneca+azul']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node acentos.js
+bruto: /produtos?busca=caf%C3%A9
+busca: "café"
+bruto: /produtos?busca=caneca+azul
+busca: "caneca azul"</pre>
+<p><code>%C3%A9</code> é a letra <code>é</code> em UTF-8, com o <code>%</code> na frente de cada byte.
+E o <code>+</code> é o jeito antigo de escrever espaço dentro de uma query string — quem precisa de um
+<code>+</code> de verdade manda <code>%2B</code>. Repare que o <code>req.url</code> continua cru: quem
+decodifica é o <code>searchParams</code>, uma vez só. Guarde essa palavra, “uma vez”, porque a próxima
+seção vive dela.</p>
+
+<h2>Formas diferentes de ler a query</h2>
+<p>Há três jeitos de chegar aos mesmos pares, e a diferença é quanta coisa você precisa fazer à mão.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três leituras da mesma query string</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>URL</code> + <code>searchParams</code></td><td><code>new URL(req.url, base).searchParams</code></td><td>sempre: separa caminho, decodifica e não erra com <code>&amp;</code> ou <code>+</code></td></tr>
+<tr><td>recorte manual</td><td><code>new URLSearchParams(req.url.split('?')[1] || '')</code></td><td>quando você só tem a string da query (veio de um formulário, por exemplo)</td></tr>
+<tr><td><code>url.parse</code></td><td><code>url.parse(req.url, true).query</code></td><td>código antigo; funciona, mas devolve objeto simples e não diferencia repetidos</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença aparece no detalhe: <code>url.parse(req.url, true).query</code> devolve
+<code>{ busca: 'caneca' }</code> e, para <code>?tag=a&amp;tag=b</code>, devolve um <em>array</em> no
+lugar do texto — o tipo muda conforme a entrada, e o seu código precisa estar pronto para os dois. Com
+<code>searchParams</code>, o tipo é sempre o mesmo: <code>get</code> dá texto ou <code>null</code>,
+<code>getAll</code> dá array, sempre.</p>
+<pre class="term">const query = 'busca=caneca&amp;tag=cozinha&amp;tag=presente';
+const p = new URLSearchParams(query);
+
+console.log('get:', p.get('tag'));
+console.log('getAll:', p.getAll('tag'));
+console.log('has ordem?', p.has('ordem'));
+console.log('tamanho:', p.size);
+
+$ node soAQuery.js
+get: cozinha
+getAll: [ 'cozinha', 'presente' ]
+has ordem? false
+tamanho: 3</pre>
+<p>Aqui o <code>URLSearchParams</code> recebeu só a parte de depois do <code>?</code>, sem base nenhuma —
+é o caminho quando a query chega de outro lugar (um formulário, um webhook, um arquivo de log). O
+<code>size</code> conta os <em>pares</em>, não os nomes: três, porque <code>tag=cozinha</code> e
+<code>tag=presente</code> são dois pares com o mesmo nome.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a rota comparada com a URL inteira</strong>
+<p>O caminho existe, mas a comparação usa <code>req.url</code>, que traz a query colada:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url === '/produtos') {
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.end(JSON.stringify(produtos.map((p) =&gt; p.nome)));
+  } else {
+    res.statusCode = 404;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('não achei ' + req.url);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?busca=caneca']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node rotaComQuery.js
+/produtos → 200 | ["Caneca","Camiseta","Chaveiro"]
+/produtos?busca=caneca → 404 | não achei /produtos?busca=caneca</pre>
+<p>O cliente clicou em “buscar” e recebeu <code>404</code>. A mensagem mostra o motivo: o que chegou foi
+<code>/produtos?busca=caneca</code>, e isso não é igual a <code>/produtos</code>. O conserto é comparar
+com <code>new URL(req.url, base).pathname</code> — a query continua disponível no
+<code>searchParams</code>, onde deveria estar desde o começo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a string somada como se fosse número</strong>
+<p>O código pega o valor, “converte” e a conta sai esquisita na tela:</p>
+<pre class="term">const p = new URLSearchParams('limite=2');
+
+console.log('soma errada:', p.get('limite') + 10);
+console.log('soma certa:', Number(p.get('limite')) + 10);
+
+$ node soma.js
+soma errada: 210
+soma certa: 12</pre>
+<p><code>'2' + 10</code> é <code>'210'</code>: o <code>+</code> virou concatenação porque um dos lados
+é texto. A query string <strong>só</strong> tem texto — até o número é texto — e quem quiser número
+precisa converter com <code>Number</code>, <code>parseInt</code> ou <code>Number.isInteger</code> na
+validação.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o zero que vira dez</strong>
+<p>O padrão com <code>||</code> é prático e tem uma armadilha:</p>
+<pre class="term">const p = new URLSearchParams('limite=0');
+
+console.log('com ||:', Number(p.get('limite')) || 10);
+console.log('com ??:', Number(p.get('limite') ?? 10));
+
+$ node zero.js
+com ||: 10
+com ??: 0</pre>
+<p><code>0</code> é um valor falso em JavaScript, então <code>0 || 10</code> devolve <code>10</code>. Se
+o zero for inválido para você (um limite zero não faz sentido), ótimo: trate explicitamente com
+<code>if (limite &lt; 1)</code>. Se o zero for válido, use <code>??</code>, que só troca
+<code>null</code> e <code>undefined</code> — e não confunda os dois casos na leitura do código.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: decodificar duas vezes</strong>
+<p>Acontece quando a query passa por duas camadas de código e cada uma “só dá uma decodificadinha”:</p>
+<pre class="term">const bruto = 'desconto%2520hoje';
+console.log('uma vez: ', decodeURIComponent(bruto));
+console.log('duas vezes:', decodeURIComponent(decodeURIComponent(bruto)));
+
+$ node duasVezes.js
+uma vez:  desconto%20hoje
+duas vezes: desconto hoje</pre>
+<p>O cliente quis buscar o texto literal <code>desconto%20hoje</code>. Na primeira decodificação, o
+<code>%25</code> virou <code>%</code> e o valor ficou certo; na segunda, o <code>%20</code> que era
+<em>conteúdo</em> virou espaço, e a busca mudou de sentido. Decodifique uma vez, na borda, e passe o valor
+já decodificado para dentro — nunca decodifique de novo lá no meio.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>URLSearchParams</code> sabe fazer</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>p.get('busca')</code></td><td>texto ou <code>null</code></td><td>parâmetro único</td></tr>
+<tr><td><code>p.getAll('tag')</code></td><td>array (vazio se não veio)</td><td>parâmetro repetido: filtros, tags</td></tr>
+<tr><td><code>p.has('ordem')</code></td><td><code>true</code>/<code>false</code></td><td>saber se veio, mesmo com valor vazio</td></tr>
+<tr><td><code>p.size</code></td><td>número de pares</td><td>contar quantos detalhes vieram</td></tr>
+<tr><td><code>p.toString()</code></td><td><code>'busca=caneca&amp;tag=cozinha'</code></td><td>remontar a query para um link ou outra chamada</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Parâmetro, tipo e validação da loja</caption>
+<thead>
+<tr><th>Parâmetro</th><th>Exemplo</th><th>Tipo depois de ler</th><th>Validação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>busca</code></td><td><code>?busca=caneca</code></td><td>texto (<code>''</code> se vazio)</td><td><code>trim()</code> e <code>toLowerCase()</code>; vazio traz tudo</td></tr>
+<tr><td><code>limite</code></td><td><code>?limite=2</code></td><td>número</td><td><code>Number.isInteger</code>, entre 1 e 100</td></tr>
+<tr><td><code>pagina</code></td><td><code>?pagina=2</code></td><td>número</td><td>inteiro maior ou igual a 1</td></tr>
+<tr><td><code>ordem</code></td><td><code>?ordem=preco</code></td><td>texto</td><td>lista branca: <code>preco</code>, <code>nome</code></td></tr>
+<tr><td><code>tag</code></td><td><code>?tag=a&amp;tag=b</code></td><td>array</td><td><code>getAll</code>; limite de itens, se preciso</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a busca devolve a lista inteira</td><td>a query não é lida</td><td><code>new URL(req.url, base).searchParams</code></td></tr>
+<tr><td><code>404</code> ao buscar</td><td>rota comparada com <code>req.url</code></td><td>comparar com <code>pathname</code></td></tr>
+<tr><td><code>210</code> no lugar de <code>12</code></td><td>texto somado com <code>+</code></td><td><code>Number(...)</code> antes da conta</td></tr>
+<tr><td><code>limite=0</code> virou 10</td><td><code>||</code> tratando zero como ausente</td><td><code>??</code> ou <code>if</code> explícito</td></tr>
+<tr><td>só a primeira tag aparece</td><td><code>get</code> em parâmetro repetido</td><td><code>getAll</code></td></tr>
+<tr><td>acento virou espaço ou lixo</td><td>decodificação dupla ou faltando</td><td>decodificar uma vez, na borda</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a leitura do valor de <code>busca</code>:
+<code>const busca = url.searchParams.<input data-answer="get">('busca');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a leitura de todas as tags repetidas:
+<code>const tags = url.searchParams.<input data-answer="getAll">('tag');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>searchParams.get('busca')</code> devolve quando o parâmetro não veio?</p>
+<label><input type="radio" name="q1"> <code>''</code> (texto vazio)</label>
+<label><input type="radio" name="q1"> <code>null</code></label>
+<label><input type="radio" name="q1"> <code>undefined</code></label>
+<label><input type="radio" name="q1"> Um erro</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Chegou <code>?tag=a&amp;tag=b</code>. Qual chamada devolve as duas tags?</p>
+<label><input type="radio" name="q2"> <code>p.get('tag')</code></label>
+<label><input type="radio" name="q2"> <code>p.has('tag')</code></label>
+<label><input type="radio" name="q2"> <code>p.getAll('tag')</code></label>
+<label><input type="radio" name="q2"> <code>p.size</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O cliente mandou <code>?ordem=preco%3Brm</code>. Qual é a atitude segura?</p>
+<label><input type="radio" name="q3"> Comparar com uma lista branca e responder <code>400</code> se não estiver nela</label>
+<label><input type="radio" name="q3"> Usar o valor direto no <code>sort</code>, porque é só texto</label>
+<label><input type="radio" name="q3"> Ignorar o parâmetro e ordenar pelo <code>id</code></label>
+<label><input type="radio" name="q3"> Devolver <code>500</code>, porque veio caractere estranho</label>
+</div>
+
+<h2>Missão final: o limite que não é número</h2>
+<p>A cliente digitou <code>?limite=abc</code> na barra de endereço. O servidor da Ana aceitou e devolveu
+<code>{"limite":null}</code> com status <code>200</code> — como se estivesse tudo bem. Sua tarefa:
+validar e responder <code>400</code> com uma mensagem que diga o que se espera.</p>
+<div class="trynode" data-modo="js" data-goal="texto:400;;texto:limite precisa ser inteiro">
+<p class="try-task"><strong>Missão:</strong> leia <code>limite</code>, converta com <code>Number</code> e,
+se não for inteiro entre 1 e 100, responda <code>400</code> com
+<code>{"erro":"limite precisa ser inteiro entre 1 e 100","recebi":"abc"}</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const p = new URL(req.url, 'http://loja.test').searchParams;
+  const limite = Number(p.get('limite'));
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ limite }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos?limite=abc');
+  console.log('/produtos?limite=abc →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/produtos?limite=abc → 200 | {"limite":null}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const p = new URL(req.url, 'http://loja.test').searchParams;
+  const bruto = p.get('limite');
+  const limite = bruto === null ? 10 : Number(bruto);
+
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  if (!Number.isInteger(limite) || limite &lt; 1 || limite &gt; 100) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'limite precisa ser inteiro entre 1 e 100', recebi: bruto }));
+    return;
+  }
+  res.end(JSON.stringify({ limite }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos?limite=abc');
+  console.log('/produtos?limite=abc →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>A query string começa no <code>?</code> e não faz parte do caminho: compare a rota com <code>pathname</code>, nunca com <code>req.url</code>.</li>
+  <li><code>new URL(req.url, 'http://loja.test')</code> separa <code>pathname</code> e <code>searchParams</code> numa linha e já decodifica os valores.</li>
+  <li><code>get</code> devolve texto ou <code>null</code>; <code>getAll</code> devolve array; <code>has</code> responde se o parâmetro veio.</li>
+  <li>Todo valor de query é <strong>texto</strong>: converta com <code>Number</code> e valide com <code>Number.isInteger</code> antes de usar em conta.</li>
+  <li>Parâmetro inválido merece <code>400</code> com o que se esperava e o que chegou — o cliente precisa conseguir corrigir sozinho.</li>
+  <li>Ordenação se faz com lista branca: o cliente manda a palavra, o servidor escolhe o comparador; nunca uma função vinda de fora.</li>
+  <li><code>%C3%A9</code> é acento, <code>+</code> é espaço e <code>%2B</code> é mais: decodifique uma vez só, na borda.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

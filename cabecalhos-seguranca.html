@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cabeçalhos de segurança | Guia Node.js</title>
+<meta name="description" content="Cabeçalhos de segurança no Node.js: nosniff, Content-Security-Policy, referrer-policy, permissions-policy e HSTS aplicados num middleware único, com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Cabeçalhos de segurança</span></h1>
+<p class="intro">O servidor da Ana não tinha nenhum bug óbvio. Ainda assim, um cliente colou na página de
+depoimentos um comentário com um <code>&lt;script&gt;</code> dentro — e o navegador de todo mundo executou. O
+script mandava o cookie de sessão para um domínio alheio. A loja não tinha falha de senha nem de permissão:
+ela tinha uma página que aceitava comando de quem passasse. Boa parte dessas defesas não se resolve no
+código da página, e sim em <strong>cabeçalhos de resposta</strong>: instruções que o servidor manda junto com
+o HTML e que o navegador obedece sem discutir. Nesta aula, a Ana aplica o pacote inteiro num lugar só.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como aplicar todos os cabeçalhos num único ponto, sem repetir código em cada rota.</li>
+  <li><code>x-content-type-options: nosniff</code> e o que é “adivinhar o tipo” de um arquivo.</li>
+  <li><code>content-security-policy</code>: o que carrega, o que executa e o que pode enquadrar a página.</li>
+  <li><code>referrer-policy</code>: o que a sua URL conta para o site vizinho.</li>
+  <li><code>permissions-policy</code>: desligar câmera e localização que a página não usa.</li>
+  <li>HSTS e <code>x-frame-options</code>, e por que um substitui o outro.</li>
+  <li>O que cabeçalho <em>não</em> resolve — e continua sendo trabalho do código.</li>
+</ul>
+</div>
+
+<h2>A ideia: o manual afixado na porta</h2>
+<p>Toda loja tem regras afixadas: “não entre com comida”, “capacete é obrigatório”, “menores acompanhados”.
+Ninguém discute cada regra na entrada; elas estão escritas, e valem para todo mundo que passa. Cabeçalho de
+segurança é isso: uma lista curta de instruções que o servidor afixa em cada resposta, e que o
+<strong>navegador</strong> — não o servidor — faz cumprir.</p>
+<p>Isso muda de quem é a responsabilidade. Se o seu HTML permite um script injetado, quem bloqueia a execução
+é a Content Security Policy, lida pelo navegador. O servidor só precisa mandar a regra certa, em toda
+resposta, inclusive nas de erro — porque é justamente numa página de erro que o invasor costuma testar
+coisas.</p>
+<p>E há um limite importante: cabeçalho nenhum corrige uma consulta SQL montada por concatenação, uma senha
+em texto no banco ou uma rota sem autenticação. Cabeçalho é <strong>cinto de segurança</strong>, não freio.
+Ele reduz o estrago quando algo dá errado.</p>
+
+<h2>1. Um lugar só: o middleware que afixa o manual</h2>
+<p>A pior forma de fazer isso é repetir <code>setHeader</code> em cada rota — um dia alguém esquece uma. A
+boa é um objeto com o pacote inteiro, aplicado por um laço, antes de qualquer resposta:</p>
+<pre class="term">const http = require('node:http');
+
+const CABECALHOS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+  'permissions-policy': 'camera=(), geolocation=()'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  for (const [nome, valor] of Object.entries(CABECALHOS)) {
+    res.setHeader(nome, valor);
+  }
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  for (const nome of Object.keys(CABECALHOS)) {
+    console.log(nome + ':', r.headers.get(nome));
+  }
+  servidor.close();
+});
+
+$ node cabecalhos.js
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+content-security-policy: default-src 'self'; frame-ancestors 'none'
+permissions-policy: camera=(), geolocation=()</pre>
+<p>Quatro cabeçalhos, quatro linhas de efeito. Repare que os nomes aparecem em minúsculas porque o
+<code>fetch</code> normaliza — na resposta crua, o Node escreve <code>X-Content-Type-Options</code>. O que
+importa é que os quatro estão em <strong>toda</strong> resposta daquele servidor.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Object.entries(CABECALHOS)</code></dt>
+  <dd>Transforma o objeto em pares nome/valor. Um laço, quatro chamadas — e adicionar o quinto cabeçalho
+  amanhã é uma linha no objeto, não uma linha em cada rota.</dd>
+  <dt data-n="2">antes do <code>res.end</code></dt>
+  <dd><code>setHeader</code> só vale até a resposta começar a ser enviada. Depois do primeiro
+  <code>write</code>, mudar cabeçalho é erro silencioso ou exceção.</dd>
+  <dt data-n="3"><code>content-type</code> também à mão</dt>
+  <dd>Cabeçalho de segurança não substitui o básico: sem <code>content-type</code> correto, o
+  <code>nosniff</code> da seção seguinte transforma a página em download.</dd>
+</dl>
+
+<h2>2. <code>nosniff</code>: pare de adivinhar o tipo</h2>
+<p>Quando o servidor não diz o tipo do arquivo — ou diz um tipo que o navegador acha improvável —, o
+navegador tenta adivinhar pelo conteúdo. Isso se chama <em>MIME sniffing</em>, e é uma porta: um arquivo
+enviado pelo cliente, salvo com extensão <code>.png</code> e conteúdo HTML, pode ser executado como página.
+O <code>nosniff</code> desliga a adivinhação:</p>
+<pre class="term">x-content-type-options: nosniff</pre>
+<p>A partir daí, o navegador usa exatamente o que o <code>content-type</code> diz. As consequências práticas
+são duas: um <code>&lt;script&gt;</code> servido como <code>text/plain</code> deixa de executar, e uma folha
+de estilo servida como <code>text/html</code> deixa de aplicar. Se o site “quebrou” depois de ligar o
+<code>nosniff</code>, o problema estava no <code>content-type</code> — e agora ele aparece.</p>
+<p>É o cabeçalho mais barato da lista: uma linha, zero risco de quebrar site bem configurado, e ele fecha uma
+classe inteira de ataques em que o invasor controla um arquivo do servidor.</p>
+
+<h2>3. <code>content-security-policy</code>: a lista do que pode carregar</h2>
+<p>A CSP é o cabeçalho mais poderoso e o mais fácil de quebrar o próprio site. Ela declara de onde podem vir
+scripts, estilos, imagens e por aí. A regra mínima — e a mais comum — é esta:</p>
+<pre class="term">content-security-policy: default-src 'self'; frame-ancestors 'none'</pre>
+<p><code>default-src 'self'</code> quer dizer “só carregue recurso da mesma origem que a página”. Um script
+apontando para <code>https://cdn.exemplo.com</code> é bloqueado; um script injetado no HTML é bloqueado;
+uma imagem de outro domínio é bloqueada. <code>frame-ancestors 'none'</code> diz que ninguém pode colocar a
+loja dentro de um <code>iframe</code> — a defesa contra <em>clickjacking</em>, em que o invasor sobrepõe
+botões invisíveis na sua página.</p>
+<p>O problema é que a política vale para tudo, inclusive para o que você mesmo escreveu. Um
+<code>&lt;script&gt;</code> dentro do HTML — <em>inline</em> — não tem origem e cai na regra. O navegador
+recusa e explica no console:</p>
+<pre class="term">Refused to execute inline script because it violates the following Content Security Policy
+directive: "script-src 'self'". Either the 'unsafe-inline' keyword, a hash
+('sha256-…'), or a nonce ('nonce-…') is required to enable inline execution.</pre>
+<p>A mensagem já entrega as três saídas. <code>'unsafe-inline'</code> é a pior: libera todo script inline,
+inclusive o injetado, e anula boa parte do ganho. As outras duas são boas: <strong>hash</strong> (o
+<code>sha256</code> do conteúdo exato do script) ou <strong>nonce</strong> (um valor aleatório por resposta,
+que o servidor coloca no cabeçalho e no atributo do script). Só que as duas exigem mudar o HTML.</p>
+<p>Por isso a CSP se implanta em duas etapas: primeiro
+<code>Content-Security-Policy-Report-Only</code>, que <em>não bloqueia</em>, só avisa; depois de limpar os
+avisos, vira a política de verdade. E antes de publicar, vale testar com
+<code>script-src 'self'; object-src 'none'; base-uri 'self'</code>, que é mais específico que o
+<code>default-src</code> sozinho.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>default-src</code></dt>
+  <dd>O padrão para todos os tipos de recurso. O que não for declarado em outra diretiva cai aqui — por isso
+  ele é o mais importante da lista.</dd>
+  <dt data-n="2"><code>'self'</code></dt>
+  <dd>A mesma origem: mesmo esquema, mesmo domínio, mesma porta. <code>https://loja.test</code> e
+  <code>http://loja.test</code> são origens diferentes.</dd>
+  <dt data-n="3"><code>frame-ancestors</code></dt>
+  <dd>Quem pode enquadrar a sua página. <code>'none'</code> é ninguém; <code>'self'</code> só você mesmo.
+  Substitui o antigo <code>x-frame-options</code>.</dd>
+</dl>
+
+<h2>4. <code>referrer-policy</code>: o que a sua URL conta</h2>
+<p>Quando alguém clica num link da loja, o navegador manda junto o endereço de onde veio, no cabeçalho
+<code>Referer</code> (com o erro de digitação histórico, mesmo). Se esse endereço contém um token de
+recuperação de senha, ele acabou de vazar para o site vizinho:</p>
+<pre class="term">referrer-policy: strict-origin-when-cross-origin</pre>
+<p>Esse valor — que hoje é o padrão dos navegadores — manda a URL completa dentro do próprio site e apenas a
+origem (<code>https://loja.test</code>) para fora. O <code>no-referrer</code> não manda nada nunca, e é o
+mais fechado; o <code>same-origin</code> manda completo só para você mesmo. A escolha depende de você
+precisar saber de onde veio o visitante: analytics costuma viver disso.</p>
+<p>Detalhe que confunde: a política pode ser definida por cabeçalho <strong>ou</strong> por
+<code>&lt;meta name="referrer"&gt;</code>, e a do cabeçalho ganha quando as duas existem.</p>
+
+<h2>5. <code>permissions-policy</code>: desligar o que a página não usa</h2>
+<p>Câmera, microfone, localização e sensores são APIs que qualquer script da página pode pedir. Se a loja não
+usa câmera, não há por que deixar disponível — uma biblioteca de terceiro comprometida não vai conseguir
+abrir a webcam:</p>
+<pre class="term">permissions-policy: camera=(), geolocation=(), microphone=()</pre>
+<p><code>()</code> vazio quer dizer “ninguém, nem a própria página”. <code>(self)</code> libera só para a
+sua origem. O nome antigo era <code>Feature-Policy</code>, e você ainda encontra exemplos assim em
+documentação velha — hoje o cabeçalho certo é <code>Permissions-Policy</code>.</p>
+<p>É o cabeçalho que quase ninguém coloca e quase ninguém sente falta até precisar. O custo é zero e o
+benefício é reduzir o poder de qualquer script que consiga rodar na sua página.</p>
+
+<h2>6. HSTS e <code>x-frame-options</code>: os dois casos especiais</h2>
+<p>Dois cabeçalhos merecem conversa separada. O <strong>HSTS</strong> já apareceu em <a href="https.html">HTTPS</a>:
+<code>strict-transport-security</code> só vale em resposta que veio por TLS, e faz o navegador exigir HTTPS
+naquele domínio pelo tempo do <code>max-age</code>. Mandá-lo em resposta HTTP é ignorado em silêncio — o
+navegador não aceita a instrução de uma conexão que ele não considera segura.</p>
+<p>O <strong><code>x-frame-options</code></strong> é o avô do <code>frame-ancestors</code>: nasceu antes da
+CSP e só conhece <code>DENY</code> e <code>SAMEORIGIN</code>. Continua útil porque navegador antigo não
+entende CSP — e os dois podem conviver, com o mesmo efeito:</p>
+<pre class="term">x-frame-options: DENY
+content-security-policy: frame-ancestors 'none'</pre>
+<p>Quando as duas instruções existem e se contradizem, o navegador moderno usa a CSP (mais restritiva, na
+prática). Para site novo, <code>frame-ancestors</code> basta; para site que precisa de navegador velho,
+mande os dois.</p>
+
+<h2>7. Onde aplicar: código, proxy, ou os dois</h2>
+<p>Os mesmos cabeçalhos podem sair do Node ou do nginx. No Node, você controla por rota e por resposta; no
+proxy, eles valem até para o que o Node não escreveu — a página de erro do próprio nginx, por exemplo. A
+transcrição mostra um caso clássico: cabeçalho configurado sem <code>always</code> some justamente na
+resposta de erro:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/nao-existe | head -3
+HTTP/1.1 404 Not Found
+Server: nginx/1.24.0
+Content-Type: text/html</pre>
+<p>O <code>X-Content-Type-Options</code> não aparece porque <code>add_header</code>, por padrão, só age em
+uma lista de códigos de sucesso. Com <code>always</code>, ele vale para qualquer resposta:</p>
+<pre class="term">add_header X-Content-Type-Options nosniff always;
+add_header Referrer-Policy strict-origin-when-cross-origin always;</pre>
+<p>A caixa desta aula não roda nginx: os dois blocos acima são transcrição de servidor. A regra prática para
+não duplicar: escolha <strong>um</strong> dono. Se o Node manda os cabeçalhos, o nginx não manda os mesmos —
+dois <code>add_header</code> iguais produzem cabeçalho repetido, e alguns navegadores tratam a política
+repetida como a mais restritiva, o que costuma surpreender.</p>
+
+<h2>Formas diferentes de aplicar o pacote</h2>
+<p>O conjunto de cabeçalhos é praticamente o mesmo em todo projeto sério; o que muda é quem escreve.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem manda os cabeçalhos</caption>
+<thead>
+<tr><th>Forma</th><th>Onde mora</th><th>Vantagem</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td>middleware no Node</td><td>uma função antes das rotas</td><td>controle por rota, testável</td><td>precisa lembrar de todas as rotas de erro</td></tr>
+<tr><td><code>helmet</code> (Express)</td><td><code>app.use(helmet())</code></td><td>pacote pronto e atualizado</td><td>traz CSP própria: revise antes de publicar</td></tr>
+<tr><td>nginx <code>add_header</code></td><td>arquivo do site</td><td>vale até para erro do proxy</td><td>precisa do <code>always</code></td></tr>
+<tr><td>CDN / provedor</td><td>painel</td><td>aplica antes de chegar na máquina</td><td>pouco controle por rota</td></tr>
+</tbody>
+</table>
+</div>
+<p>Este guia usa o módulo <code>http</code> puro, então o caminho da Ana é o middleware de quatro linhas da
+seção 1. Se um dia ela migrar para Express, a tradução é <code>app.use(helmet())</code> — e vale conferir o
+que ele manda antes de confiar: pacote pronto também muda de opinião entre versões.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a CSP quebrou o próprio site</strong>
+<p>A política entrou em produção sem teste e o botão de finalizar compra parou. O console explica o
+motivo:</p>
+<pre class="term">Refused to execute inline script because it violates the following Content Security Policy
+directive: "script-src 'self'". Either the 'unsafe-inline' keyword, a hash
+('sha256-…'), or a nonce ('nonce-…') is required to enable inline execution.</pre>
+<p>Não há bug no servidor: o HTML tem um <code>&lt;script&gt;</code> inline, e a política o bloqueia. O
+conserto não é <code>'unsafe-inline'</code> — é mover o script para um arquivo, ou calcular o hash e
+declará-lo. Para não repetir o susto, publique antes com
+<code>Content-Security-Policy-Report-Only</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: cabeçalho só na página inicial</strong>
+<p>A Ana aplicou os cabeçalhos dentro do <code>if (req.url === '/')</code>. A página de erro ficou sem nada
+— e é nela que o ataque costuma testar:</p>
+<pre class="term">/ → 200 | csp: default-src 'self'
+/qualquer → 404 | csp: null</pre>
+<p>Mesmo servidor, mesma sessão de código, respostas diferentes. O conserto é óbvio depois de visto: o laço
+de <code>setHeader</code> vai <strong>antes</strong> de qualquer <code>if</code> de rota. Cabeçalho de
+segurança é regra da casa, não decoração da vitrine.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>nosniff</code> que virou download</strong>
+<p>O servidor mandava HTML como <code>text/plain</code> e ninguém notava, porque o navegador adivinhava. Com
+<code>nosniff</code>, a página passou a aparecer como texto:</p>
+<pre class="term">content-type: text/plain; charset=utf-8
+x-content-type-options: nosniff
+# e o navegador mostra o código-fonte em vez da página</pre>
+<p>O <code>nosniff</code> não está errado: ele só parou de esconder um erro. O conserto é o
+<code>content-type</code> correto (<code>text/html; charset=utf-8</code>), e a lição é que esse cabeçalho
+serve também como teste de configuração.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: HSTS mandado por HTTP</strong>
+<p>A linha foi copiada para o servidor da porta 80, e nada mudou no navegador:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/ | grep -i strict
+strict-transport-security: max-age=31536000</pre>
+<p>O cabeçalho está lá, mas o navegador o ignora porque a conexão não é segura — aceitar essa instrução de
+uma conexão que qualquer um pode alterar seria entregar o domínio a quem estivesse no meio. HSTS só vale
+vindo por HTTPS, e o lugar de emiti-lo é a resposta da 443.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o cookie de sessão que o script leu</strong>
+<p>Nenhum cabeçalho impede o XSS sozinho; o que impede o estrago é o cookie não estar acessível ao
+JavaScript:</p>
+<pre class="term">set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax</pre>
+<p>Com <code>HttpOnly</code>, o script injetado não lê o cookie — o ataque continua existindo, mas não leva
+a sessão embora. É a combinação que funciona: CSP para reduzir o que executa, <code>HttpOnly</code> para o
+que executar não levar embora, e validação de entrada para o script não entrar. O assunto de cookie está em
+<a href="https.html">HTTPS</a> e o de entrada, em <a href="corpo-json.html">Corpo JSON</a>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O pacote mínimo</caption>
+<thead>
+<tr><th>Cabeçalho</th><th>Valor recomendado</th><th>Impede</th></tr>
+</thead>
+<tbody>
+<tr><td><code>x-content-type-options</code></td><td><code>nosniff</code></td><td>navegador adivinhar o tipo e executar arquivo enviado</td></tr>
+<tr><td><code>content-security-policy</code></td><td><code>default-src 'self'; frame-ancestors 'none'</code></td><td>script e recurso de origem desconhecida, clickjacking</td></tr>
+<tr><td><code>referrer-policy</code></td><td><code>strict-origin-when-cross-origin</code></td><td>vazar URL com token para outro site</td></tr>
+<tr><td><code>permissions-policy</code></td><td><code>camera=(), geolocation=()</code></td><td>script abrir câmera e localização sem uso</td></tr>
+<tr><td><code>strict-transport-security</code></td><td><code>max-age=31536000</code></td><td>downgrade para HTTP depois do primeiro acesso</td></tr>
+<tr><td><code>x-frame-options</code></td><td><code>DENY</code></td><td>enquadrar a página (navegador antigo)</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Diretivas de CSP que aparecem no dia a dia</caption>
+<thead>
+<tr><th>Diretiva</th><th>Controla</th><th>Valor comum</th></tr>
+</thead>
+<tbody>
+<tr><td><code>default-src</code></td><td>o padrão de todos os recursos</td><td><code>'self'</code></td></tr>
+<tr><td><code>script-src</code></td><td>de onde vem JavaScript</td><td><code>'self'</code> ou nonce</td></tr>
+<tr><td><code>style-src</code></td><td>de onde vem CSS</td><td><code>'self' 'unsafe-inline'</code> (com dor)</td></tr>
+<tr><td><code>img-src</code></td><td>de onde vêm imagens</td><td><code>'self' data:</code></td></tr>
+<tr><td><code>frame-ancestors</code></td><td>quem pode enquadrar a página</td><td><code>'none'</code></td></tr>
+<tr><td><code>report-uri</code> / <code>report-to</code></td><td>para onde vão os relatos de violação</td><td>um endpoint seu</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>botão parou de funcionar</td><td>CSP bloqueando script inline</td><td>script em arquivo, hash ou nonce</td></tr>
+<tr><td>cabeçalho some em erro</td><td>rota de erro fora do middleware</td><td>aplicar antes do roteamento</td></tr>
+<tr><td>página aparece como texto</td><td><code>nosniff</code> com <code>content-type</code> errado</td><td>corrigir o <code>content-type</code></td></tr>
+<tr><td>HSTS sem efeito</td><td>resposta veio por HTTP</td><td>emitir na 443</td></tr>
+<tr><td>cabeçalho duplicado</td><td>Node e nginx mandando o mesmo</td><td>escolher um dono</td></tr>
+<tr><td>login continua roubável</td><td>cookie sem <code>HttpOnly</code></td><td>flag no <code>set-cookie</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que desliga a adivinhação de tipo:
+<code>'<input data-answer="x-content-type-options">': 'nosniff'</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que impede enquadrar a página:
+<code>'<input data-answer="x-frame-options">': 'DENY'</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que o <code>x-content-type-options: nosniff</code> faz?</p>
+<label><input type="radio" name="q1"> Criptografa o corpo da resposta</label>
+<label><input type="radio" name="q1"> Bloqueia scripts inline</label>
+<label><input type="radio" name="q1"> Impede o navegador de adivinhar o tipo do arquivo pelo conteúdo</label>
+<label><input type="radio" name="q1"> Exige HTTPS em todas as rotas</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. A CSP entrou em produção e o site parou de funcionar. Qual é a primeira providência certa?</p>
+<label><input type="radio" name="q2"> Adicionar <code>'unsafe-inline'</code> e seguir</label>
+<label><input type="radio" name="q2"> Publicar antes com <code>Content-Security-Policy-Report-Only</code> e corrigir os avisos</label>
+<label><input type="radio" name="q2"> Remover a CSP para sempre</label>
+<label><input type="radio" name="q2"> Trocar <code>default-src</code> por <code>frame-ancestors</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>frame-ancestors 'none'</code> e <code>x-frame-options: DENY</code> podem conviver?</p>
+<label><input type="radio" name="q3"> Porque o segundo cobre navegador antigo que não entende CSP</label>
+<label><input type="radio" name="q3"> Porque um vale para GET e o outro para POST</label>
+<label><input type="radio" name="q3"> Porque o nginx exige os dois</label>
+<label><input type="radio" name="q3"> Porque o HSTS depende dos dois</label>
+</div>
+
+<h2>Missão final: o pacote em toda resposta</h2>
+<p>O servidor da caixa responde sem nenhum cabeçalho de segurança. Sua tarefa: aplicar
+<code>x-content-type-options: nosniff</code> e <code>referrer-policy: strict-origin-when-cross-origin</code>
+num laço, para que todas as respostas saiam com eles.</p>
+<div class="trynode" data-modo="js" data-goal="texto:x-content-type-options: nosniff;;texto:referrer-policy: strict-origin-when-cross-origin">
+<p class="try-task"><strong>Missão:</strong> crie o objeto <code>CABECALHOS</code> com os dois valores e
+aplique com <code>setHeader</code> antes do <code>res.end</code>. A saída tem de mostrar as duas linhas com
+os valores certos.</p>
+<pre class="net">
+const http = require('node:http');
+
+const CABECALHOS = {};
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('x-content-type-options:', r.headers.get('x-content-type-options'));
+  console.log('referrer-policy:', r.headers.get('referrer-policy'));
+  servidor.close();
+});
+</pre>
+<pre class="out">
+x-content-type-options: null
+referrer-policy: null
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const CABECALHOS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  for (const [nome, valor] of Object.entries(CABECALHOS)) {
+    res.setHeader(nome, valor);
+  }
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('x-content-type-options:', r.headers.get('x-content-type-options'));
+  console.log('referrer-policy:', r.headers.get('referrer-policy'));
+  servidor.close();
+});
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:/qualquer → 404 | csp: default-src 'self'">
+<p class="try-task"><strong>Missão:</strong> a CSP só sai na página inicial. Faça ela sair também no
+<code>404</code> — a saída tem de mostrar <code>/qualquer → 404 | csp: default-src 'self'</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url === '/') {
+    res.setHeader('content-security-policy', "default-src 'self'");
+    res.end('home');
+    return;
+  }
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('nao encontrado');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/qualquer']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '| csp:', r.headers.get('content-security-policy'));
+    await r.text();
+  }
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/ → 200 | csp: default-src 'self'
+/qualquer → 404 | csp: null
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-security-policy', "default-src 'self'");
+  if (req.url === '/') {
+    res.end('home');
+    return;
+  }
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('nao encontrado');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/qualquer']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '| csp:', r.headers.get('content-security-policy'));
+    await r.text();
+  }
+  servidor.close();
+});
+</pre>
+</div>
+<div class="trynode" data-modo="http" data-goal="texto:Content-Security-Policy: default-src 'self'; frame-ancestors 'none'">
+<p class="try-task"><strong>Missão:</strong> o painel mostra a resposta crua do servidor, sem nenhum
+cabeçalho de segurança. Acrescente o objeto <code>CABECALHOS</code> completo e aplique com
+<code>setHeader</code> — a resposta tem de sair com
+<code>Content-Security-Policy: default-src 'self'; frame-ancestors 'none'</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const CABECALHOS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'strict-origin-when-cross-origin',
+  'content-security-policy': "default-src 'self'; frame-ancestors 'none'",
+  'permissions-policy': 'camera=(), geolocation=()'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  for (const [nome, valor] of Object.entries(CABECALHOS)) {
+    res.setHeader(nome, valor);
+  }
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Cabeçalho de segurança é regra que o navegador cumpre; o servidor só precisa mandá-la em toda resposta.</li>
+  <li>Aplique o pacote num laço, antes de qualquer <code>if</code> de rota — a página de erro também conta.</li>
+  <li><code>nosniff</code> desliga a adivinhação de tipo e denuncia <code>content-type</code> errado.</li>
+  <li><code>content-security-policy</code> com <code>default-src 'self'</code> reduz o que carrega; <code>frame-ancestors</code> impede clickjacking.</li>
+  <li>CSP se implanta com <code>Report-Only</code> primeiro, e script inline se resolve com hash ou nonce.</li>
+  <li><code>referrer-policy</code> evita vazar URL com token; <code>permissions-policy</code> desliga câmera e localização sem uso.</li>
+  <li>HSTS só vale por HTTPS, e <code>x-frame-options</code> é o avô do <code>frame-ancestors</code>.</li>
+  <li>Cabeçalho reduz estrago, mas não substitui validar entrada, autenticar rota e marcar cookie com <code>HttpOnly</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

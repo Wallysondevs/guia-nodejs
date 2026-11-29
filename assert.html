@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>assert | Guia Node.js</title>
+<meta name="description" content="O módulo assert do Node.js: ok, strictEqual, deepStrictEqual e throws explicados com a saída real, o AssertionError por dentro e os erros que ele evita — com a Ana.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">assert</span>: a linha que verifica</h1>
+<p class="intro">A Ana mudou a fórmula do desconto da loja e quis conferir se estava certa. Rodou o
+programa, olhou os três números na tela, achou que faziam sentido e foi almoçar. Na semana seguinte o
+cliente reclamou: a camiseta de R$ 59,90 estava saindo por R$ 5,39. O erro tinha aparecido naquela
+primeira execução — a Ana <em>viu</em> os números, mas não os <strong>conferiu</strong>. Nesta aula você
+vai conhecer o módulo que faz essa conferência pelo programa: uma linha que passa calada quando está
+tudo certo e explode, com o motivo, quando não está. O nome dele é <code>assert</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que “olhei e pareceu certo” não é verificação.</li>
+  <li><code>assert.ok</code>: a linha que derruba o programa quando a condição é falsa.</li>
+  <li><code>assert.strictEqual</code> e a diferença entre <code>==</code> e <code>===</code> dentro do assert.</li>
+  <li><code>assert.deepStrictEqual</code> para comparar listas e objetos inteiros.</li>
+  <li><code>assert.throws</code>: verificar que o erro aconteceu, e que é o erro certo.</li>
+  <li>Como ler o <code>AssertionError</code> e o que cada pedaço da mensagem diz.</li>
+  <li>O assert como guarda dentro de uma função — e por que ele não substitui o <code>try/catch</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o conferente na porta</h2>
+<p>Toda loja grande tem um conferente na porta de saída: ele olha a nota, confere os volumes e só deixa
+passar o que bate. Não é desconfiança do funcionário — é uma segunda cabeça fazendo a conta de novo, com
+uma regra simples: <em>se não bate, para tudo aqui</em>. A conferência acontece no ponto onde o erro
+ainda é barato de consertar, e não três dias depois, no cliente.</p>
+<p>O <code>assert</code> é esse conferente dentro do código. Cada chamada é uma regra escrita em forma
+de pergunta: “o total é maior que zero?”, “o estoque é exatamente 12?”, “essa função lança o erro certo
+quando falta produto?”. Se a resposta for sim, a linha não faz nada e o programa segue; se for não, ela
+lança um erro chamado <code>AssertionError</code> e o programa para ali, com a mensagem que você
+escreveu.</p>
+<p>Isso muda o que “testar” significa. Olhar a tela é comparar com a memória — e a memória aceita
+qualquer coisa que pareça plausível. Escrever <code>assert.strictEqual(total, 358.8)</code> é comparar
+com um número que ficou registrado no arquivo, e que roda de novo em toda execução. A frase que resume a
+aula: <strong>o que você verificou uma vez, o programa verifica para sempre</strong>.</p>
+
+<h2>1. O problema: os números que ninguém conferiu</h2>
+<p>Este é o programa da Ana naquele dia. Três preços, três descontos de 10%, e nenhuma verificação:</p>
+<pre class="term">const comDesconto = (preco, taxa) =&gt; preco * (1 - taxa);
+
+console.log(comDesconto(100, 0.1));
+console.log(comDesconto(59.9, 0.1));
+console.log(comDesconto(29.9, 0.1));
+
+$ node desconto.js
+90
+53.91
+26.91</pre>
+<p>Nada aqui está errado — as três contas estão certas. O problema é o que <em>não</em> está no arquivo:
+a expectativa. Se a fórmula virasse <code>preco * (1 - taxa) / 10</code> por um dedo escorregado, a saída
+viraria <code>9</code>, <code>5.391</code> e <code>2.691</code>, e o programa continuaria terminando sem
+erro nenhum. Quem roda precisa lembrar de conferir cada número, em cada execução, para sempre.</p>
+<p>Com uma verificação escrita, a mudança errada para na hora — e a mensagem diz qual regra caiu. É a
+diferença entre “acho que está certo” e “o programa me garante que está certo”.</p>
+
+<h2>2. <code>assert.ok</code>: a linha que explode</h2>
+<p>O <code>assert</code> já vem com o Node; não se instala nada. A função mais simples é o
+<code>assert.ok</code>: ela recebe uma condição e uma mensagem, e só faz alguma coisa quando a condição é
+falsa.</p>
+<pre class="term">const assert = require('node:assert');
+
+const total = 29.9 * 12;
+assert.ok(total &gt; 0, 'o total precisa ser positivo');
+console.log('seguiu em frente:', total.toFixed(2));
+
+$ node confere.js
+seguiu em frente: 358.80</pre>
+<p>Quando a condição é verdadeira, a linha é invisível: não imprime nada, não devolve nada, não aparece
+em lugar nenhum. O valor dela está no outro caminho:</p>
+<pre class="term">const assert = require('node:assert');
+
+const estoque = -3;
+assert.ok(estoque &gt;= 0, 'estoque nao pode ser negativo');
+console.log('esta linha nao roda');
+
+$ node confere.js
+AssertionError [ERR_ASSERTION]: estoque nao pode ser negativo
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O programa parou na chamada do assert: <code>esta linha nao roda</code> nunca apareceu. A primeira
+linha da saída é o nome do erro — <code>AssertionError</code> — seguido de <code>[ERR_ASSERTION]</code>,
+que é o código que o Node dá a esse tipo de falha, e da mensagem que a Ana escreveu. É a mesma anatomia
+de qualquer erro do Node, e o assunto da seção 3.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>assert</code></dt>
+  <dd>O módulo de verificação, carregado com <code>require('node:assert')</code>. Ele existe para uma
+  coisa só: transformar uma expectativa em erro quando ela não se cumpre.</dd>
+  <dt data-n="2"><code>.ok(condição, mensagem)</code></dt>
+  <dd>Verifica se a condição é <em>verdadeira</em> no sentido do JavaScript — o mesmo teste que o
+  <code>if</code> faz. Cuidado: <code>0</code>, <code>''</code>, <code>null</code> e <code>NaN</code> são
+  falsos mesmo sendo valores legítimos do seu domínio (a seção <em>Quando dá errado</em> volta a
+  isso).</dd>
+  <dt data-n="3"><code>'estoque nao pode ser negativo'</code></dt>
+  <dd>A mensagem que aparece no <code>AssertionError</code>. Ela é opcional, e é a parte que vale ouro
+  no dia do defeito: escreva o que <strong>deveria</strong> ser verdade, não “deu erro”.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:total conferido">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo só imprime o total — e o total sai com
+<code>358.79999999999995</code>, porque <code>29.9 * 12</code> não dá exatamente o que você espera.
+Arredonde para duas casas e use <code>assert.strictEqual</code> para conferir que o resultado é
+<code>358.8</code>; no fim, imprima <code>total conferido</code>.</p>
+<pre class="net">
+const assert = require('node:assert');
+
+const total = 29.9 * 12;
+console.log('total:', total);
+</pre>
+<pre class="out">
+total: 358.79999999999995
+</pre>
+<pre class="solucao">
+const assert = require('node:assert');
+
+const total = Number((29.9 * 12).toFixed(2));
+assert.strictEqual(total, 358.8);
+console.log('total conferido');
+</pre>
+</div>
+
+<h2>3. <code>strictEqual</code>: o valor exato</h2>
+<p>O <code>ok</code> responde sim ou não; o <code>strictEqual</code> responde <em>“este valor é igual
+àquele?”</em> — e mostra os dois na mensagem quando não é. É o assert que você vai escrever mais vezes na
+vida:</p>
+<pre class="term">const assert = require('node:assert');
+
+const total = 29.9 * 12;
+console.log(total);
+assert.strictEqual(total, 358.8);
+
+$ node total.js
+358.79999999999995
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+358.79999999999995 !== 358.8
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Essa falha é a mais útil da aula, porque ela ensina duas coisas ao mesmo tempo. A primeira é o
+<code>!==</code> no meio da mensagem: à esquerda o valor que veio, à direita o que você esperava. A
+segunda é que a conta <em>está certa</em>: <code>29.9 * 12</code> dá
+<code>358.79999999999995</code> em ponto flutuante, e o assert está avisando que o seu valor não é o
+número redondo que você escreveu. O conserto não é no assert, é no dado:</p>
+<pre class="term">const assert = require('node:assert');
+
+const total = Number((29.9 * 12).toFixed(2));
+assert.strictEqual(total, 358.8);
+console.log('total confere:', total);
+
+$ node total.js
+total confere: 358.8</pre>
+<p>O nome “strict” não é enfeite. O <code>assert.strictEqual</code> compara com <code>===</code>: tipo e
+valor. O irmão mais antigo, <code>assert.equal</code>, compara com <code>==</code> e por isso aceita
+<code>'5'</code> igual a <code>5</code> — o que quase nunca é o que você quer verificar. Todo código
+novo usa <code>strictEqual</code>, e o Node tem até um módulo separado, <code>node:assert/strict</code>,
+em que o <code>equal</code> já vem estrito.</p>
+
+<h2>4. <code>deepStrictEqual</code>: a lista inteira</h2>
+<p>Comparar objetos com <code>strictEqual</code> não funciona: dois objetos com o mesmo conteúdo são
+objetos <em>diferentes</em> na memória, e a comparação olha a identidade, não o conteúdo. Para conferir
+estruturas existe o <code>deepStrictEqual</code>, que desce nível por nível:</p>
+<pre class="term">const assert = require('node:assert');
+
+const esperado = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 }
+];
+
+const recebido = JSON.parse(JSON.stringify(esperado));
+assert.deepStrictEqual(recebido, esperado);
+console.log('a lista confere');
+
+$ node lista.js
+a lista confere</pre>
+<p>Repare que <code>recebido</code> é um objeto novo, criado pelo <code>JSON.parse</code> — e ainda assim
+passa, porque o assert compara o conteúdo: mesma quantidade de itens, mesmas chaves, mesmos valores. É o
+assert certo para resposta de API, linha de banco convertida em objeto e configuração lida de arquivo.</p>
+<p>Quando não bate, a mensagem é maior e mostra os dois lados — e é aí que ela vira ferramenta de
+depuração:</p>
+<pre class="term">const assert = require('node:assert');
+
+const esperado = [{ nome: 'Caneca', preco: 29.9 }];
+const recebido = [{ nome: 'Caneca', preco: 29.9000001 }];
+
+assert.deepStrictEqual(recebido, esperado);
+
+$ node lista.js
+AssertionError [ERR_ASSERTION]: Expected values to be deeply equal:
+
+[ { nome: 'Caneca', preco: 29.9000001 } ]
+    « o que veio
+
+!==
+
+[ { nome: 'Caneca', preco: 29.9 } ]
+    « o que você esperava
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:8:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Os dois arrays aparecem inteiros, um de cada lado do <code>!==</code>, e a diferença salta aos olhos
+sem você precisar imprimir nada. É por isso que o <code>deepStrictEqual</code> é o assert preferido de
+quem testa: a mensagem já contém o relatório.</p>
+
+<h2>5. <code>throws</code>: o erro também é resultado</h2>
+<p>Metade do comportamento de uma função é o que ela faz quando dá tudo certo; a outra metade é o que ela
+faz quando dá errado. O <code>assert.throws</code> verifica a segunda metade — ele recebe uma
+<em>função</em> (não o resultado dela) e passa só se aquela função lançar:</p>
+<pre class="term">const assert = require('node:assert');
+
+function vender(estoque, quantidade) {
+  if (quantidade &gt; estoque) throw new Error('estoque insuficiente');
+  return estoque - quantidade;
+}
+
+assert.throws(() =&gt; vender(2, 8), /estoque insuficiente/);
+console.log('o erro certo foi lancado');
+
+$ node vender.js
+o erro certo foi lancado</pre>
+<p>O segundo argumento é uma expressão regular que a mensagem do erro precisa casar. Sem ela, qualquer
+erro serve — inclusive um <code>TypeError</code> de programação que não tem nada a ver com estoque.
+Com ela, o teste passa a verificar <strong>que o erro é o erro certo</strong>, que é a diferença entre um
+teste útil e um teste que só confirma que algo deu errado.</p>
+<p>E quando a função não lança? O assert falha com uma mensagem própria:</p>
+<pre class="term">const assert = require('node:assert');
+
+function vender(estoque, quantidade) {
+  if (quantidade &gt; estoque) throw new Error('estoque insuficiente');
+  return estoque - quantidade;
+}
+
+assert.throws(() =&gt; vender(10, 2), /estoque insuficiente/);
+
+$ node vender.js
+AssertionError [ERR_ASSERTION]: Missing expected exception
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Missing expected exception</code> é “faltou a exceção que eu esperava”. Leia a linha do assert
+antes de mexer no código: ou a regra de negócio sumiu, ou a função está deixando passar algo que devia
+barrar — e as duas coisas são defeito, só que em lugares diferentes.</p>
+
+<h2>6. O assert como guarda, dentro da função</h2>
+<p>Até aqui o assert estava no fim, conferindo o resultado. Ele também funciona no começo, como guarda de
+contrato: se a função recebe algo fora do combinado, ela para antes de fazer estrago.</p>
+<pre class="term">const assert = require('node:assert');
+
+function comDesconto(preco, taxa) {
+  assert.ok(typeof preco === 'number', 'preco precisa ser numero');
+  assert.ok(taxa &gt;= 0 &amp;&amp; taxa &lt;= 1, 'taxa precisa estar entre 0 e 1');
+  return preco * (1 - taxa);
+}
+
+console.log(comDesconto(100, 0.1));
+console.log(comDesconto(100, 1.5));
+
+$ node guarda.js
+90
+AssertionError [ERR_ASSERTION]: taxa precisa estar entre 0 e 1
+    at comDesconto (/home/ana/loja/app.js:7:10)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:12:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A primeira chamada passou; a segunda, com taxa de 150%, parou na guarda. Note que o erro aponta
+<strong>duas</strong> linhas: a de dentro da função, onde o assert disparou, e a de fora, que chamou com
+o valor errado. Essa dupla é o que permite descobrir se o problema é a função ou quem a chamou.</p>
+<p>O assert de guarda é diferente do <code>if</code> que lança um erro de negócio. A guarda diz “isto aqui é
+programação errada, não use assim”; o erro de negócio diz “o cliente pediu oito e temos dois”. Os dois
+têm lugar — a aula de <a href="erros-customizados.html">Erros customizados</a> mostra o segundo, e a
+<a href="try-catch.html">aula de try/catch</a> mostra quem pega cada um.</p>
+
+<h2>Formas diferentes de afirmar</h2>
+<p>O módulo tem uma função para cada tipo de pergunta. As quatro abaixo cobrem quase tudo o que se verifica
+no dia a dia.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As afirmações do <code>assert</code>, e o que cada uma compara</caption>
+<thead>
+<tr><th>Função</th><th>Pergunta que ela faz</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>assert.ok(condição, msg)</code></td><td>a condição é verdadeira?</td><td>regra simples: positivo, dentro da faixa, existe</td></tr>
+<tr><td><code>assert.strictEqual(a, b)</code></td><td><code>a === b</code>?</td><td>números, strings, booleanos, a mesma referência</td></tr>
+<tr><td><code>assert.deepStrictEqual(a, b)</code></td><td>as estruturas têm o mesmo conteúdo?</td><td>objetos, arrays, resposta de API</td></tr>
+<tr><td><code>assert.throws(fn, /msg/)</code></td><td>a função lança o erro certo?</td><td>caminho de erro, validação, regra de negócio</td></tr>
+<tr><td><code>assert.match(texto, /re/)</code></td><td>o texto casa com a expressão?</td><td>mensagens, formatos, saída de relatório</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha errada mais comum é usar <code>ok</code> onde cabia <code>strictEqual</code>: o
+<code>ok</code> só sabe dizer “verdadeiro”, e a mensagem de falha não mostra o valor recebido. Se você
+precisa saber <em>quanto</em> veio, use o assert que compara.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>ok</code> que rejeita o zero</strong>
+<p>O estoque era zero — um valor perfeitamente normal, produto esgotado — e o assert tratou como
+falsidade:</p>
+<pre class="term">const assert = require('node:assert');
+
+const estoque = 0;
+assert.ok(estoque, 'tem estoque');
+console.log('vendeu');
+
+$ node errado.js
+AssertionError [ERR_ASSERTION]: tem estoque
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>assert.ok</code> usa a mesma ideia de verdadeiro e falso do <code>if</code>, e <code>0</code> é
+falso. A mensagem <code>tem estoque</code> ainda por cima mente sobre o que foi testado.
+<strong>Como consertar:</strong> escrever a condição que você realmente quer —
+<code>assert.ok(estoque &gt;= 0, 'estoque nao pode ser negativo')</code> — ou usar
+<code>assert.strictEqual(estoque, 0)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o assert sem o <code>require</code></strong>
+<p>A Ana colou a linha de um exemplo e esqueceu a primeira linha do arquivo:</p>
+<pre class="term">const estoque = 3;
+assert.ok(estoque &gt; 0, 'tem estoque');
+console.log('vendeu');
+
+$ node errado.js
+ReferenceError: assert is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:1)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ReferenceError: assert is not defined</code>: no Node, <code>assert</code> não é global como o
+<code>console</code>. <strong>Como consertar:</strong> acrescentar
+<code>const assert = require('node:assert');</code> no topo — ou, em módulo ES,
+<code>import assert from 'node:assert';</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o assert dentro do <code>try</code> que engole tudo</strong>
+<p>Alguém embrulhou a conferência num <code>try/catch</code> “para o programa não cair”. O assert
+continuou disparando, e ninguém ficou sabendo:</p>
+<pre class="term">const assert = require('node:assert');
+
+try {
+  assert.strictEqual(29.9 * 12, 358.8);
+} catch (erro) {
+  console.log('quase la');
+}
+
+console.log('relatorio enviado');
+
+$ node errado.js
+quase la
+relatorio enviado</pre>
+<p>O programa seguiu como se estivesse tudo certo, com o total errado e a mensagem escondida. Assert
+dentro de <code>try</code> só faz sentido se o <code>catch</code> <em>repropagar</em> ou registrar o
+erro e marcar a falha. <strong>Como consertar:</strong> deixar o assert subir, ou no
+<code>catch</code> fazer <code>process.exitCode = 1</code> e imprimir <code>erro.message</code> — nunca
+um “quase lá”.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>strictEqual</code> em dois objetos iguais</strong>
+<p>As duas listas tinham o mesmo conteúdo e o assert disse que não:</p>
+<pre class="term">const assert = require('node:assert');
+
+const a = { nome: 'Caneca' };
+const b = { nome: 'Caneca' };
+
+assert.strictEqual(a, b);
+console.log('iguais');
+
+$ node errado.js
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+
+{ nome: 'Caneca' } !== { nome: 'Caneca' }
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:8:8)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem parece contradizer a si mesma: dois objetos iguais marcados como diferentes. O
+<code>===</code> compara a <em>referência</em>, e <code>a</code> e <code>b</code> são dois objetos
+distintos na memória, mesmo com o mesmo conteúdo. <strong>Como consertar:</strong>
+<code>assert.deepStrictEqual(a, b)</code>, que compara o conteúdo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada erro do assert significa</caption>
+<thead>
+<tr><th>Mensagem</th><th>Quer dizer</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>AssertionError: &lt;sua mensagem&gt;</code></td><td>a condição do <code>ok</code> era falsa</td><td>conferir o valor; a mensagem é a sua</td></tr>
+<tr><td><code>Expected values to be strictly equal</code></td><td><code>strictEqual</code> recebeu valores diferentes</td><td>ver o <code>!==</code>: esquerda é o que veio</td></tr>
+<tr><td><code>Expected values to be deeply equal</code></td><td><code>deepStrictEqual</code> achou diferença no conteúdo</td><td>comparar os dois lados impressos</td></tr>
+<tr><td><code>Missing expected exception</code></td><td><code>throws</code> não viu erro nenhum</td><td>a validação sumiu, ou o caso não lança</td></tr>
+<tr><td><code>The input did not match the regular expression</code></td><td><code>match</code> recebeu texto fora do padrão</td><td>conferir o texto e a expressão</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual assert usar</caption>
+<thead>
+<tr><th>Você quer garantir que</th><th>Use</th><th>Não use</th></tr>
+</thead>
+<tbody>
+<tr><td>o valor é maior que zero</td><td><code>ok(valor &gt; 0)</code></td><td><code>ok(valor)</code></td></tr>
+<tr><td>o total é exatamente 358.8</td><td><code>strictEqual(total, 358.8)</code></td><td><code>equal</code> (compara com <code>==</code>)</td></tr>
+<tr><td>a lista tem os três produtos certos</td><td><code>deepStrictEqual</code></td><td><code>strictEqual</code> (compara referência)</td></tr>
+<tr><td>a função lança “sem estoque”</td><td><code>throws(fn, /sem estoque/)</code></td><td><code>throws(fn)</code> sem padrão</td></tr>
+<tr><td>o relatório começa com “Loja”</td><td><code>match(texto, /^Loja/)</code></td><td><code>ok(texto.startsWith('Loja'))</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>assert is not defined</code></td><td>faltou o <code>require</code></td><td><code>require('node:assert')</code></td></tr>
+<tr><td>falha com valor <code>0</code> ou <code>''</code></td><td><code>ok</code> tratando valor legítimo como falso</td><td>escrever a comparação: <code>&gt;= 0</code>, <code>=== 0</code></td></tr>
+<tr><td>dois objetos iguais marcados como diferentes</td><td><code>strictEqual</code> em objetos</td><td><code>deepStrictEqual</code></td></tr>
+<tr><td>o programa terminou “ok” com a conta errada</td><td>assert dentro de <code>try/catch</code> que engole</td><td>deixar subir ou marcar <code>exitCode</code></td></tr>
+<tr><td><code>358.79999999999995 !== 358.8</code></td><td>ponto flutuante na conta</td><td>arredondar com <code>toFixed</code> antes de comparar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a linha que confere o total:
+<code>assert.<input data-answer="strictEqual">(total, 358.8);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a linha que exige o erro de estoque:
+<code>assert.<input data-answer="throws">(() =&gt; vender(2, 8), /estoque insuficiente/);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que acontece quando <code>assert.ok(1 &lt; 2)</code> roda?</p>
+<label><input type="radio" name="q1"> Imprime <code>true</code> na tela</label>
+<label><input type="radio" name="q1"> Nada: o programa segue em frente</label>
+<label><input type="radio" name="q1"> Lança <code>AssertionError</code></label>
+<label><input type="radio" name="q1"> Devolve <code>1</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. Você quer conferir uma lista de três produtos, com nome e preço. Qual assert usar?</p>
+<label><input type="radio" name="q2"> <code>assert.ok(lista)</code></label>
+<label><input type="radio" name="q2"> <code>assert.strictEqual(lista, esperado)</code></label>
+<label><input type="radio" name="q2"> <code>assert.deepStrictEqual(lista, esperado)</code></label>
+<label><input type="radio" name="q2"> <code>assert.throws(() =&gt; lista)</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. O que <code>Missing expected exception</code> quer dizer?</p>
+<label><input type="radio" name="q3"> O <code>assert.throws</code> não viu erro nenhum</label>
+<label><input type="radio" name="q3"> O erro veio com a mensagem errada</label>
+<label><input type="radio" name="q3"> Faltou o <code>require('node:assert')</code></label>
+<label><input type="radio" name="q3"> O assert foi chamado dentro de um <code>try</code></label>
+</div>
+
+<h2>Missão final: o erro que precisa acontecer</h2>
+<p>A Ana quer garantir que vender mais do que tem no estoque continue sendo impossível. A caixa abaixo
+só vende; sua tarefa é acrescentar a verificação com <code>assert.throws</code> e imprimir
+<code>erro esperado</code> quando o erro certo acontecer.</p>
+<div class="trynode" data-modo="js" data-goal="texto:erro esperado">
+<p class="try-task"><strong>Missão:</strong> use <code>assert.throws(() =&gt; vender(3, 5), /estoque
+insuficiente/)</code> para conferir que a função lança o erro certo, e imprima
+<code>erro esperado</code> no fim.</p>
+<pre class="net">
+const assert = require('node:assert');
+
+function vender(estoque, quantidade) {
+  if (quantidade &gt; estoque) throw new Error('estoque insuficiente');
+  return estoque - quantidade;
+}
+
+console.log(vender(3, 1));
+</pre>
+<pre class="out">
+2
+</pre>
+<pre class="solucao">
+const assert = require('node:assert');
+
+function vender(estoque, quantidade) {
+  if (quantidade &gt; estoque) throw new Error('estoque insuficiente');
+  return estoque - quantidade;
+}
+
+assert.throws(() =&gt; vender(3, 5), /estoque insuficiente/);
+console.log('erro esperado');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>assert</code> transforma uma expectativa em erro: passa calado, falha lançando <code>AssertionError</code>.</li>
+  <li><code>assert.ok</code> só olha se a condição é verdadeira — e trata <code>0</code> e <code>''</code> como falsos.</li>
+  <li><code>assert.strictEqual</code> compara tipo e valor (<code>===</code>), e a mensagem mostra os dois lados do <code>!==</code>.</li>
+  <li><code>assert.deepStrictEqual</code> compara o conteúdo de objetos e arrays, e é o assert das listas e das respostas de API.</li>
+  <li><code>assert.throws(fn, /msg/)</code> verifica o caminho de erro: que ele aconteceu e que é o erro certo.</li>
+  <li>O assert também serve de guarda no começo da função, e a pilha mostra a linha de dentro e a de quem chamou.</li>
+  <li>Assert engolido por <code>try/catch</code> é pior que assert nenhum: o programa segue com o valor errado e ninguém fica sabendo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listar uma pasta | Guia Node.js</title>
+<meta name="description" content="Listar pasta no Node.js: readdirSync, withFileTypes para separar arquivo de pasta, filtro por extensão, recursão e statSync — com a saída real e os erros ENOENT e ENOTDIR.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Listar uma <span class="hl">pasta</span></h1>
+<p class="intro">O backup da Ana era um programa com uma lista de nomes escrita dentro dele:
+<code>produtos.json</code>, <code>vendas.csv</code> e mais dois. Funcionou até o dia em que ela criou
+<code>caneca.json</code> na pasta <code>dados/</code> e o backup continuou copiando os mesmos três de
+sempre — o arquivo novo ficou de fora, e ninguém percebeu por duas semanas. O problema não era o
+backup: era o programa achar que sabia o que havia na pasta. Quem sabe é a pasta. Nesta aula você vai
+pedir a lista para ela, separar arquivo de subpasta e descer pelas subpastas.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que uma lista de arquivos escrita no código envelhece no primeiro arquivo novo.</li>
+  <li><code>readdirSync</code>: os nomes das entradas de uma pasta, sem abrir nenhuma.</li>
+  <li>Como filtrar por extensão com <code>path.extname</code> em vez de <code>endsWith</code>.</li>
+  <li><code>{ withFileTypes: true }</code> e os métodos <code>isDirectory()</code> e <code>isFile()</code>.</li>
+  <li>Como descer em subpastas com uma função que chama a si mesma.</li>
+  <li><code>statSync</code> para o tamanho e a data de modificação de cada arquivo.</li>
+  <li>Os erros reais: <code>ENOENT</code> na pasta que não existe, <code>ENOTDIR</code> no arquivo e o <code>isDirectory</code> que não é função.</li>
+</ul>
+</div>
+
+<h2>A ideia: passar o dedo na prateleira</h2>
+<p>A Ana não mantém na cabeça a lista do que tem na prateleira da loja: ela olha. Passar o dedo pelas
+caixas e ler os rótulos é mais confiável do que qualquer caderno, porque a prateleira é a fonte — se
+chegou caneca nova, ela está lá, e o caderno já estaria desatualizado.</p>
+<p>Uma pasta é essa prateleira, e o <code>readdirSync</code> é o gesto de passar o dedo: ele devolve os
+nomes das entradas da pasta, sem abrir nenhuma delas. O que ele não diz, de
+imediato, é <em>o que</em> cada nome é — se uma caixa ou um pacote, ou seja, se uma subpasta ou um
+arquivo. Para isso existe a opção <code>{ withFileTypes: true }</code>, que devolve objetos com dois
+métodos: <code>isDirectory()</code> e <code>isFile()</code>.</p>
+<p>E tem a prateleira dentro da caixa: uma pasta pode ter pastas, que têm pastas. Listar só o primeiro
+nível é fácil; listar tudo é uma função que chama a si mesma, descendo um nível por vez. É o mesmo
+raciocínio de quando a Ana abre a caixa grande e encontra caixas menores dentro — ela continua abrindo
+até acabar.</p>
+
+<h2>1. O problema: a lista que envelhece</h2>
+<p>O programa de backup da Ana sabia exatamente quais arquivos copiar, porque alguém digitou os nomes
+num array. Ele conferia se cada um existia antes de copiar:</p>
+<pre class="term">const fs = require('node:fs');
+
+const arquivos = ['produtos.json', 'vendas.csv', 'caneca.json'];
+
+for (const nome of arquivos) {
+  const existe = fs.existsSync('dados/' + nome);
+  console.log(nome, existe ? 'ok' : 'nao existe');
+}
+
+$ node backup.js
+produtos.json ok
+vendas.csv nao existe
+caneca.json nao existe</pre>
+<p>O programa está tecnicamente correto e é inútil: a lista dele tem três nomes, a pasta tem um
+arquivo, e o arquivo novo que a Ana criou no mês passado não está em lugar nenhum. O defeito é de
+projeto, não de digitação: <strong>o programa guarda uma cópia da verdade</strong> em vez de consultar a
+verdade. Toda cópia de verdade desatualiza — a pergunta é só quando.</p>
+<p>A correção é parar de perguntar “quais são os arquivos?” ao código e passar a perguntar à pasta. É o
+que o <code>readdirSync</code> faz, e é a razão de essa função aparecer em todo instalador, todo script
+de limpeza e todo gerador de site que você vai abrir.</p>
+
+<h2>2. <code>readdirSync</code>: quem sabe é a pasta</h2>
+<p>A chamada é das mais simples do <code>fs</code>: o caminho da pasta e nada mais. O que volta é um
+array de strings com os nomes das entradas — arquivos e subpastas misturados, na ordem que o sistema
+de arquivos devolve (na prática, quase sempre alfabética; a seção 3 volta a esse ponto).</p>
+<pre class="term">const fs = require('node:fs');
+
+const nomes = fs.readdirSync('.');
+console.log(nomes);
+console.log(nomes.length, 'itens');
+
+$ node listar.js
+[ 'app.js', 'dados', 'package.json' ]
+3 itens</pre>
+<p>O <code>'.'</code> é a pasta atual, e o resultado mostra o projeto padrão do guia: dois arquivos e
+uma pasta. Note que o <code>dados</code> aparece na lista como qualquer outro nome, sem barra no fim e
+sem indicação de que é uma pasta — a diferença existe no disco, mas o array de strings não a carrega.
+Essa é a limitação que a seção 4 resolve.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>readdirSync</code></dt>
+  <dd>A versão síncrona de “leia o diretório”. Devolve os nomes, não os caminhos completos: para abrir
+  um dos arquivos você precisa juntar a pasta com o nome, com
+  <code>path.join(pasta, nome)</code>.</dd>
+  <dt data-n="2"><code>'.'</code></dt>
+  <dd>O caminho da pasta, relativo ao <code>cwd</code>. Um caminho montado com
+  <code>path.join(__dirname, 'dados')</code> funciona de qualquer pasta — a aula
+  <a href="caminhos.html">Caminhos</a> mostra o porquê.</dd>
+  <dt data-n="3"><code>nomes.length</code></dt>
+  <dd>O tamanho do array <strong>inclui as subpastas</strong>. Quem quer “quantos arquivos” precisa
+  filtrar, e é aí que o <code>withFileTypes</code> entra.</dd>
+</dl>
+
+<h2>3. Ordenar e filtrar por extensão</h2>
+<p>A primeira coisa que se faz com a lista é escolher o que interessa. Filtrar por extensão com
+<code>path.extname</code> é mais seguro do que <code>endsWith</code>: o <code>extname</code> olha só o
+nome do arquivo, então um arquivo chamado <code>relatorio.json.txt</code> não entra no filtro de
+<code>.json</code> por engano.</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+fs.mkdirSync('backup', { recursive: true });
+fs.writeFileSync('backup/produtos.json', '[]');
+fs.writeFileSync('backup/vendas.csv', 'data,total\n');
+fs.writeFileSync('backup/notas.txt', 'ok\n');
+
+const arquivos = fs.readdirSync('backup').filter((n) =&gt; path.extname(n) === '.json');
+console.log(arquivos);
+
+$ node filtrar.js
+[ 'produtos.json' ]</pre>
+<p>Três arquivos na pasta, um no resultado. O <code>filter</code> roda a função para cada nome e mantém
+só os que devolvem <code>true</code> — é o mesmo <code>filter</code> da aula de arrays, aplicado a
+nomes de arquivo. Depois de filtrar, o array está pronto para o <code>map</code> que monta os caminhos
+completos ou para o <code>for…of</code> que faz o trabalho.</p>
+<p>Sobre a ordem: o <code>readdirSync</code> devolve <strong>na ordem do sistema de arquivos</strong>, que
+na prática é alfabética na maioria dos casos, mas não é garantida pela documentação. Se a ordem importa
+para o leitor, ordene você: <code>.sort()</code> no array de nomes. Um relatório que sai em ordem
+diferente a cada execução é daqueles defeitos que ninguém reproduz.</p>
+
+<h2>4. <code>withFileTypes</code>: arquivo ou pasta?</h2>
+<p>Passando <code>{ withFileTypes: true }</code>, o <code>readdirSync</code> devolve objetos
+<code>Dirent</code> em vez de strings. Cada um tem o <code>name</code> e um método que responde o que ele
+é:</p>
+<pre class="term">const fs = require('node:fs');
+
+for (const item of fs.readdirSync('.', { withFileTypes: true })) {
+  console.log(item.name, '|', item.isDirectory() ? 'pasta' : 'arquivo');
+}
+
+$ node tipos.js
+app.js | arquivo
+dados | pasta
+package.json | arquivo</pre>
+<p><code>isDirectory()</code> devolve <code>true</code> para pasta e <code>isFile()</code> devolve
+<code>true</code> para arquivo. Os dois são métodos, e não propriedades — você chama, e o Node
+responde. No Linux o tipo de cada entrada vem junto com a própria leitura da pasta, então essa resposta
+sai barata: é por isso que o <code>Dirent</code> evita um <code>statSync</code> por nome.</p>
+<p>O ganho aparece no código que separa as coisas: com o array de strings, você precisa montar o caminho
+e chamar <code>fs.statSync</code> (mais uma ida ao disco por arquivo); com o <code>Dirent</code>, a
+informação vem junto com a listagem. Em pasta com milhares de arquivos, a diferença é grande.</p>
+
+<h2>5. Percorrer subpastas: a função que chama a si mesma</h2>
+<p>O <code>readdirSync</code> lista um nível. Para listar a árvore inteira, a função se chama de novo
+para cada subpasta encontrada — com um parâmetro de nível só para a saída ficar indentada:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+fs.mkdirSync('backup/2024', { recursive: true });
+fs.writeFileSync('backup/2024/produtos.json', '[]');
+
+function listar(pasta, nivel) {
+  for (const item of fs.readdirSync(pasta, { withFileTypes: true })) {
+    console.log(' '.repeat(nivel) + item.name + (item.isDirectory() ? '/' : ''));
+    if (item.isDirectory()) listar(path.join(pasta, item.name), nivel + 2);
+  }
+}
+
+listar('.', 0);
+
+$ node arvore.js
+app.js
+backup/
+  2024/
+    produtos.json
+dados/
+  produtos.json
+package.json</pre>
+<p>Leia a função devagar, porque é o primeiro algoritmo recursivo do guia e ele é menor do que parece.
+Para cada item: imprima o nome (com <code>/</code> se for pasta) e, <strong>se for pasta</strong>, chame
+<code>listar</code> de novo com o caminho dela e um nível a mais. A recursão para sozinha quando a pasta
+não tem subpastas: o <code>for</code> termina e a função volta para quem a chamou.</p>
+<p>Duas armadilhas de quem escreve isso pela primeira vez. A primeira é o caminho: dentro da chamada
+recursiva é preciso <code>path.join(pasta, item.name)</code>, senão a função relista a pasta inicial para
+sempre. A segunda é o <code>' '.repeat(nivel)</code> — que é enfeite, mas sem ele a árvore sai numa
+coluna só e a recursão vira um mistério.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:2 arquivos;;nao:3 arquivos">
+<p class="try-task"><strong>Missão:</strong> o projeto tem arquivos e uma pasta, e o programa está
+contando os dois. Use <code>{ withFileTypes: true }</code> para contar só os
+<strong>arquivos</strong> e imprima <code>2 arquivos</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const nomes = fs.readdirSync('.');
+console.log(nomes.length, 'arquivos');
+</pre>
+<pre class="out">
+3 arquivos
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const arquivos = fs.readdirSync('.', { withFileTypes: true })
+  .filter((item) =&gt; item.isFile());
+console.log(arquivos.length, 'arquivos');
+</pre>
+</div>
+
+<h2>6. <code>statSync</code>: tamanho e data de cada arquivo</h2>
+<p>A listagem diz os nomes; o <code>statSync</code> diz o resto. Ele recebe um caminho — por isso o
+<code>path.join</code> com a pasta — e devolve um objeto com <code>size</code>, <code>mtime</code> e os
+mesmos <code>isFile()</code> e <code>isDirectory()</code>:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+for (const nome of fs.readdirSync('dados')) {
+  const info = fs.statSync(path.join('dados', nome));
+  console.log(nome, info.size, 'bytes');
+  console.log('modificado em', info.mtime.toISOString());
+}
+
+$ node tamanhos.js
+produtos.json 248 bytes
+modificado em 2024-11-29T03:13:20.000Z</pre>
+<p>O <code>size</code> é em bytes, não em caracteres — a diferença aparece no dia em que o arquivo tem
+acento. O <code>mtime</code> é um objeto <code>Date</code> de verdade, e o <code>toISOString()</code>
+deixa no formato que ordena sozinho. É com esses dois números que se escreve o script clássico de
+limpeza: “apague os backups com mais de sete dias”, comparando
+<code>Date.now() - info.mtimeMs</code> com o número de milissegundos da semana.</p>
+<p>Cuidado com o custo: o <code>statSync</code> vai ao disco uma vez por arquivo. Numa pasta com dez mil
+entradas, isso é dez mil idas — e é por isso que, quando o programa só precisa saber o que é pasta, a
+listagem com tipo da seção 4 resolve sem nenhum <code>stat</code>. O <code>statSync</code> entra quando
+o número que interessa é o tamanho ou a data.</p>
+
+<h2>Formas diferentes de olhar a mesma pasta</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada opção devolve</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.readdirSync(p)</code></td><td>array de strings</td><td>só os nomes, e você não precisa saber o tipo</td></tr>
+<tr><td><code>fs.readdirSync(p, { withFileTypes: true })</code></td><td>array de <code>Dirent</code></td><td>precisa separar pastas de arquivos</td></tr>
+<tr><td><code>fs.readdirSync(p, { recursive: true })</code></td><td>caminhos relativos, todos os níveis</td><td>a árvore inteira, sem escrever recursão</td></tr>
+<tr><td><code>fs.statSync(caminho)</code></td><td>objeto com <code>size</code>, <code>mtime</code>, tipo</td><td>precisa de tamanho ou data de um item</td></tr>
+<tr><td><code>fs.existsSync(caminho)</code></td><td><code>true</code> ou <code>false</code></td><td>conferir um caminho antes de usar</td></tr>
+</tbody>
+</table>
+</div>
+<p>A opção <code>{ recursive: true }</code> existe a partir do Node 18.17 e faz o que a função da seção
+5 faz, só que do lado de dentro: devolve os caminhos já com as subpastas no meio
+(<code>'2024/produtos.json'</code>). A recursão escrita à mão continua valendo quando você precisa
+controlar a ordem ou parar em certos níveis. <strong>A caixa da aula não implementa essa opção</strong>
+— ali ela devolve só o primeiro nível; no seu terminal, funciona como a tabela descreve.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a pasta que não existe</strong>
+<p>A Ana digitou o nome da pasta de backup que ela ainda não tinha criado. O erro vem do
+<code>scandir</code> — a operação de listar:</p>
+<pre class="term">const fs = require('node:fs');
+
+const nomes = fs.readdirSync('backup');
+console.log(nomes);
+
+$ node errado.js
+Error: ENOENT: no such file or directory, scandir '/home/ana/loja/backup'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ENOENT</code> é “arquivo não encontrado”, e aqui o arquivo é a pasta. Repare que desta vez a
+mensagem traz o caminho <strong>completo</strong>, resolvido pelo Node — nos erros de leitura de arquivo
+ele aparecia como você escreveu. <strong>Como consertar:</strong> criar a pasta
+(<code>fs.mkdirSync(pasta, { recursive: true })</code>) ou tratar o caso como normal:
+<code>if (!fs.existsSync(pasta)) return [];</code></p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>ENOTDIR</code>, o caminho é um arquivo</strong>
+<p>Um nome trocado no caminho e o programa tentou listar <code>app.js</code> como se fosse pasta:</p>
+<pre class="term">const fs = require('node:fs');
+
+const nomes = fs.readdirSync('app.js');
+console.log(nomes);
+
+$ node errado.js
+Error: ENOTDIR: not a directory, scandir '/home/ana/loja/app.js'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ENOTDIR</code> quer dizer “não é um diretório”: o caminho existe, mas é um arquivo, e arquivo
+não tem lista. É o erro irmão do <code>EISDIR</code> (quando se lê uma pasta como arquivo), e os dois
+aparecem quando o caminho está no nível errado. <strong>Como consertar:</strong> apontar para a pasta
+que contém o arquivo — <code>'.'</code> ou <code>'dados'</code> — e não para o arquivo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>isDirectory</code> não é função</strong>
+<p>A Ana usou a opção <code>withFileTypes</code> na cabeça, mas esqueceu de passar na chamada. O array
+continuou sendo de strings, e string não tem <code>isDirectory</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+for (const nome of fs.readdirSync('.')) {
+  console.log(nome, nome.isDirectory());
+}
+
+$ node errado.js
+TypeError: nome.isDirectory is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:26)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>TypeError: … is not a function</code> aponta para a linha e para o nome que não é função — e
+nesse caso o conserto é no argumento da chamada, não na linha do erro. <strong>Como consertar:</strong>
+passar <code>{ withFileTypes: true }</code> como segundo argumento do <code>readdirSync</code>. Se você
+não pode mudar a chamada, use <code>fs.statSync(path.join(p, nome))</code> e chame
+<code>isDirectory()</code> no resultado.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções desta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.readdirSync(p)</code></td><td>array de strings</td><td>só os nomes, sem tipo</td></tr>
+<tr><td><code>fs.readdirSync(p, { withFileTypes: true })</code></td><td>array de <code>Dirent</code></td><td><code>name</code>, <code>isFile()</code>, <code>isDirectory()</code></td></tr>
+<tr><td><code>fs.statSync(p)</code></td><td>objeto</td><td><code>size</code>, <code>mtime</code>, <code>mtimeMs</code>, <code>isFile()</code></td></tr>
+<tr><td><code>fs.existsSync(p)</code></td><td>booleano</td><td>não lança erro: devolve <code>false</code></td></tr>
+<tr><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td><code>undefined</code></td><td>cria a pasta e não reclama se existir</td></tr>
+<tr><td><code>await fs.readdir(p, opções)</code></td><td>promessa com o array</td><td>módulo <code>node:fs/promises</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption><code>Dirent</code> ou <code>stat</code>?</caption>
+<thead>
+<tr><th>Você precisa</th><th>Use</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>só os nomes</td><td><code>readdirSync(p)</code></td><td>é o mais barato</td></tr>
+<tr><td>separar pastas de arquivos</td><td><code>withFileTypes</code></td><td>a informação vem na listagem</td></tr>
+<tr><td>tamanho ou data</td><td><code>statSync</code></td><td>o <code>Dirent</code> não traz esses números</td></tr>
+<tr><td>a árvore inteira</td><td><code>{ recursive: true }</code></td><td>uma chamada só, caminhos relativos</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … scandir</code></td><td>a pasta não existe</td><td>criar com <code>mkdirSync</code> ou testar com <code>existsSync</code></td></tr>
+<tr><td><code>ENOTDIR … scandir</code></td><td>o caminho é um arquivo</td><td>apontar para a pasta</td></tr>
+<tr><td><code>TypeError: x.isDirectory is not a function</code></td><td>faltou <code>withFileTypes</code></td><td>passar a opção ou usar <code>statSync</code></td></tr>
+<tr><td>o array vem vazio</td><td>a pasta existe e está vazia</td><td>nada a consertar: <code>[]</code> é o resultado certo</td></tr>
+<tr><td>a ordem muda entre execuções</td><td>o <code>readdir</code> não promete ordem</td><td><code>.sort()</code> no array</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a listagem que já diz o tipo de cada entrada:
+<code>fs.readdirSync('dados', { <input data-answer="withFileTypes">: true })</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete o filtro que mantém só as pastas:
+<code>itens.filter((i) =&gt; i.<input data-answer="isDirectory">())</code></div>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que <code>fs.readdirSync('.')</code> devolve no projeto da Ana?</p>
+<label><input type="radio" name="q1"> <code>[ 'app.js', 'dados', 'package.json' ]</code></label>
+<label><input type="radio" name="q1"> <code>[ 'app.js', 'dados/produtos.json', 'package.json' ]</code></label>
+<label><input type="radio" name="q1"> Os caminhos completos, começando por <code>/home/ana/loja</code></label>
+<label><input type="radio" name="q1"> Só os arquivos, sem as pastas</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. Para que serve <code>{ withFileTypes: true }</code>?</p>
+<label><input type="radio" name="q2"> Para trazer o tamanho de cada arquivo</label>
+<label><input type="radio" name="q2"> Para listar as subpastas também</label>
+<label><input type="radio" name="q2"> Para vir <code>Dirent</code> com <code>isFile()</code> e <code>isDirectory()</code></label>
+<label><input type="radio" name="q2"> Para ordenar a lista</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">5. O programa listou uma pasta que existe e recebeu <code>[]</code>. O que aconteceu?</p>
+<label><input type="radio" name="q3"> Deu erro silencioso: faltou permissão</label>
+<label><input type="radio" name="q3"> A pasta está vazia, e esse é o resultado certo</label>
+<label><input type="radio" name="q3"> O caminho é um arquivo</label>
+<label><input type="radio" name="q3"> O Node não achou o módulo <code>fs</code></label>
+</div>
+
+<h2>Missão final: o tamanho de cada arquivo da pasta</h2>
+<p>A Ana quer saber quanto espaço o <code>dados/</code> ocupa. A caixa abaixo lista a pasta com o tipo
+de cada entrada, mas imprime <code>undefined</code> no lugar do tamanho, porque <code>Dirent</code> não
+tem essa informação. Sua tarefa é completar o programa com o <code>statSync</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:produtos.json 248;;nao:undefined">
+<p class="try-task"><strong>Missão:</strong> para cada entrada de <code>dados</code>, monte o caminho com
+<code>path.join</code> e use <code>fs.statSync</code> para imprimir <code>nome tamanho</code>. A saída
+tem de ser <code>produtos.json 248</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+for (const item of fs.readdirSync('dados', { withFileTypes: true })) {
+  console.log(item.name, item.size);
+}
+</pre>
+<pre class="out">
+produtos.json undefined
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const path = require('node:path');
+
+for (const item of fs.readdirSync('dados', { withFileTypes: true })) {
+  const info = fs.statSync(path.join('dados', item.name));
+  console.log(item.name, info.size);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma lista de arquivos escrita no código é uma cópia da verdade: desatualiza no primeiro arquivo novo.</li>
+  <li><code>fs.readdirSync(pasta)</code> devolve os nomes das entradas, sem tipo e sem caminho completo.</li>
+  <li>Filtre por extensão com <code>path.extname(nome) === '.json'</code>, não com o nome inteiro.</li>
+  <li><code>{ withFileTypes: true }</code> devolve <code>Dirent</code> com <code>isFile()</code> e <code>isDirectory()</code>, sem um <code>stat</code> por item.</li>
+  <li>Listar a árvore inteira é uma função que se chama para cada subpasta, com <code>path.join</code> no caminho.</li>
+  <li><code>fs.statSync(p)</code> traz <code>size</code> em bytes e <code>mtime</code> como <code>Date</code>.</li>
+  <li>Pasta inexistente dá <code>ENOENT</code>; caminho que é arquivo dá <code>ENOTDIR</code> — os dois erros do <code>scandir</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

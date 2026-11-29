@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros | Guia Node.js</title>
+<meta name="description" content="Referência de erros no Node.js: ENOENT, EISDIR, EEXIST, ERR_INVALID_ARG_TYPE, MODULE_NOT_FOUND e AbortError, o formato da mensagem e como ler err.code.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Erros</span>: referência rápida</h1>
+<p class="intro">Consulta, não aula: cada linha das tabelas traz o código, quando ele aparece, um exemplo e o
+<strong>resultado que o motor do guia devolveu</strong>, no projeto da Ana (<code>/home/ana/loja</code>, Node
+20.11.1) — com uma exceção declarada, o <code>AbortError</code>, que a caixa não produz (seção 5). As colunas são <em>Código · Quando aparece · Exemplo · Resultado · Aula</em>, e a última leva ao capítulo
+que explica a ideia com calma. Todo bloco de terminal mostra o programa e a saída inteiros.</p>
+<p>A convenção desta página é a que resolve a maioria dos problemas: <strong>o texto da mensagem muda, o
+<code>code</code> não</strong>. Programa que decide o que fazer olhando <code>e.code</code> continua certo em
+qualquer versão do Node e em qualquer idioma; programa que decide procurando palavra na mensagem quebra na próxima
+atualização. As tabelas mostram as duas coisas lado a lado para você ver a diferença — e a seção 4 mostra por que a
+mensagem do terminal tem mais linhas que a da caixa.</p>
+
+<h2>1. O formato da mensagem</h2>
+<p>Um erro não tratado no Node imprime o nome, a mensagem e a pilha de chamadas. Quem lê a pilha de baixo para cima
+chega ao ponto do seu arquivo; quem lê o <code>code</code> sabe o que fazer sem ler mais nada.</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('produtos.json', 'utf8');
+console.log(texto);
+
+$ node ler.js
+Error: ENOENT: no such file or directory, open 'produtos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>As partes de uma mensagem de erro</caption>
+<thead>
+<tr><th>Parte</th><th>O que carrega</th><th>Exemplo</th><th>Como ler no código</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Error:</code></td><td>a família do erro</td><td><code>Error</code>, <code>TypeError</code>, <code>SyntaxError</code></td><td><code>e.name</code></td><td><a href="try-catch.html">try/catch</a></td></tr>
+<tr><td>o código</td><td>o identificador estável</td><td><code>ENOENT</code></td><td><code>e.code</code></td><td><a href="erros-do-fs.html">Erros do fs</a></td></tr>
+<tr><td>a mensagem</td><td>a operação que falhou e o caminho</td><td><code>no such file or directory, open 'produtos.json'</code></td><td><code>e.message</code></td><td><a href="erros-do-fs.html">Erros do fs</a></td></tr>
+<tr><td><code>at …</code></td><td>a pilha: cada chamada até a linha do erro</td><td><code>at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:18)</code></td><td><code>e.stack</code></td><td><a href="depurar.html">Depurar</a></td></tr>
+<tr><td><code>Node.js v20.11.1</code></td><td>a versão, na última linha do despejo do terminal</td><td><code>Node.js 20.11.1</code></td><td>não se lê no código</td><td><a href="instalar-node.html">Instalar o Node</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Os erros de sistema carregam mais campos além de <code>code</code> e <code>message</code>, e eles são a
+informação mais direta de todas:</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  fs.readFileSync('nao-existe.json', 'utf8');
+} catch (e) {
+  console.log('name:', e.name);
+  console.log('code:', e.code);
+  console.log('errno:', e.errno);
+  console.log('syscall:', e.syscall);
+  console.log('path:', e.path);
+  console.log('message:', e.message);
+}
+
+$ node detalhe.js
+name: Error
+code: ENOENT
+errno: -2
+syscall: open
+path: nao-existe.json
+message: ENOENT: no such file or directory, open 'nao-existe.json'</pre>
+<p><code>syscall</code> é a operação do sistema que falhou (<code>open</code>, <code>read</code>,
+<code>mkdir</code>), <code>path</code> é o caminho <em>como o programa passou</em> — não como o arquivo está no
+disco — e <code>errno</code> é o número do sistema, que serve para biblioteca e não para gente. Quando aparece
+<code>undefined</code> numa conta, imprima <code>e.code</code> e <code>e.message</code> antes de qualquer outra
+coisa.</p>
+
+<h2>2. Os códigos do dia a dia</h2>
+<p>Sete códigos cobrem quase tudo o que acontece numa loja em Node. A tabela traz o código, a situação que o
+produz e a linha que o dispara no projeto da Ana.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os códigos que mais aparecem</caption>
+<thead>
+<tr><th>Código</th><th>Quando aparece</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT</code></td><td>o arquivo ou a pasta não existe, ou o caminho está errado</td><td><code>fs.readFileSync('produtos.json', 'utf8')</code></td><td><code>ENOENT: no such file or directory, open 'produtos.json'</code></td><td><a href="erros-do-fs.html">Erros do fs</a></td></tr>
+<tr><td><code>EISDIR</code></td><td>o caminho é uma pasta, e a operação esperava arquivo</td><td><code>fs.readFileSync('dados', 'utf8')</code></td><td><code>EISDIR: illegal operation on a directory, read</code></td><td><a href="erros-do-fs.html">Erros do fs</a></td></tr>
+<tr><td><code>EEXIST</code></td><td>você mandou criar algo que já existe</td><td><code>fs.mkdirSync('dados')</code></td><td><code>EEXIST: file already exists, mkdir '/home/ana/loja/dados'</code></td><td><a href="gravar-arquivo.html">Gravar um arquivo</a></td></tr>
+<tr><td><code>ERR_INVALID_ARG_TYPE</code></td><td>faltou um argumento obrigatório, ou o tipo está errado</td><td><code>fs.readFile('dados/produtos.json', 'utf8')</code></td><td><code>The "cb" argument must be of type function. Received undefined</code></td><td><a href="callbacks.html">Callbacks</a></td></tr>
+<tr><td><code>MODULE_NOT_FOUND</code></td><td>o <code>require</code> não achou o pacote ou o arquivo</td><td><code>require('chalk')</code></td><td><code>Cannot find module 'chalk'</code></td><td><a href="require.html">require</a></td></tr>
+<tr><td><code>AbortError</code></td><td>uma operação foi cancelada por um <code>AbortSignal</code></td><td><code>fetch(url, { signal })</code> com o sinal abortado</td><td><code>e.name === 'AbortError'</code></td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+<tr><td><code>ERR_ASSERTION</code></td><td>um teste com <code>assert</code> comparou e falhou</td><td><code>assert.strictEqual(2 + 2, 5)</code></td><td><code>AssertionError [ERR_ASSERTION]: … 4 !== 5</code></td><td><a href="assert.html">assert</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Os três primeiros são erros de <em>caminho</em>: a mensagem traz o caminho como o programa o passou, e é aí que
+o defeito costuma estar — um <code>dados/</code> a menos, um <code>./</code> a mais, a pasta do script em vez da
+pasta do comando. Repare que os nomes aparecem na primeira linha, antes de qualquer outra palavra: é por isso que
+procurar <code>ENOENT</code> no log acha o problema em segundos.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.readFileSync('dados', 'utf8');
+
+$ node pasta.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<pre class="term">const fs = require('node:fs');
+
+fs.mkdirSync('dados');
+
+$ node pasta.js
+Error: EEXIST: file already exists, mkdir '/home/ana/loja/dados'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ERR_INVALID_ARG_TYPE</code> é diferente dos outros: começa com <code>TypeError</code> e traz o código
+entre colchetes, no formato que o Node usa para erro de API (erro do seu uso, não do sistema). O caso clássico é
+esquecer o callback de uma função assíncrona do <code>fs</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.readFile('dados/produtos.json', 'utf8');
+
+$ node callback.js
+TypeError [ERR_INVALID_ARG_TYPE]: The "cb" argument must be of type function. Received undefined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>E <code>MODULE_NOT_FOUND</code> aparece quando o <code>require</code> não encontra o nome. O Node mostra a
+<em>Require stack</em> — a lista de arquivos que pediram aquele módulo —, o que economiza a caçada em projeto com
+muitas pastas.</p>
+<pre class="term">const chalk = require('chalk');
+
+console.log(chalk.green('ok'));
+
+$ node cor.js
+Error: Cannot find module 'chalk'   « o pacote não está instalado
+Require stack:   « e o Node diz onde procurou
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<div class="trynode" data-modo="js" data-goal="texto:tratado: ENOENT">
+<p class="try-task"><strong>Missão:</strong> a planilha <code>dados/produtos.csv</code> não existe e o programa
+morre com o erro cru. Cerque a leitura com <code>try/catch</code> e imprima <code>tratado: ENOENT</code> em vez
+de deixar o processo cair.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+console.log(texto);
+</pre>
+<pre class="out">
+Error: ENOENT: no such file or directory, open 'dados/produtos.csv'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+try {
+  const texto = fs.readFileSync('dados/produtos.csv', 'utf8');
+  console.log(texto);
+} catch (e) {
+  console.log('tratado:', e.code);
+}
+</pre>
+</div>
+
+<h2>3. Onde cada API guarda o erro</h2>
+<p>Nem todo erro chega do mesmo jeito: alguns são lançados, outros vão para o callback, outros para o evento
+<code>error</code>, e há os que nem são <code>Error</code> de sistema. A tabela diz onde procurar em cada
+família.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde ler o erro, por API</caption>
+<thead>
+<tr><th>API</th><th>Onde o erro está</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs</code> síncrono</td><td>lançado: <code>try/catch</code></td><td><code>try { fs.readFileSync(p) } catch (e) { e.code }</code></td><td><code>ENOENT</code></td><td><a href="try-catch.html">try/catch</a></td></tr>
+<tr><td><code>fs</code> com callback</td><td>primeiro argumento do callback</td><td><code>fs.readFile(p, 'utf8', (e, t) =&gt; …)</code></td><td><code>e</code> ou <code>null</code></td><td><a href="callbacks.html">Callbacks</a></td></tr>
+<tr><td><code>fs/promises</code></td><td>promessa rejeitada: <code>try/catch</code> com <code>await</code></td><td><code>try { await fs.readFile(p) } catch (e) { e.code }</code></td><td><code>ENOENT</code></td><td><a href="async-await.html">async/await</a></td></tr>
+<tr><td>fluxo (<code>stream</code>)</td><td>evento <code>error</code></td><td><code>fluxo.on('error', (e) =&gt; …)</code></td><td><code>e.code</code></td><td><a href="ref-stream.html">Streams</a></td></tr>
+<tr><td><code>JSON.parse</code></td><td>lançado no <code>parse</code></td><td><code>JSON.parse('{"a":1,}')</code></td><td><code>SyntaxError</code> com a posição</td><td><a href="json.html">JSON</a></td></tr>
+<tr><td><code>require</code></td><td>lançado, com <em>Require stack</em></td><td><code>require('chalk')</code></td><td><code>Cannot find module 'chalk'</code></td><td><a href="require.html">require</a></td></tr>
+<tr><td><code>assert</code></td><td>lançado, <code>AssertionError</code></td><td><code>assert.strictEqual(2 + 2, 5)</code></td><td><code>ERR_ASSERTION</code></td><td><a href="assert.html">assert</a></td></tr>
+<tr><td><code>fetch</code></td><td>promessa rejeitada</td><td><code>await fetch(url)</code></td><td><code>ECONNREFUSED</code>; <code>AbortError</code> no cancelamento</td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Os dois que não são erro de caminho têm mensagem própria e merecem atenção. O <code>JSON.parse</code> diz a
+posição exata do caractere que estragou o arquivo; o <code>assert</code> diz o que esperava e o que veio.</p>
+<pre class="term">try {
+  JSON.parse('{"nome": "Caneca",}');
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node json.js
+SyntaxError: Expected double-quoted property name in JSON at position 18</pre>
+<pre class="term">const assert = require('node:assert');
+
+try {
+  assert.strictEqual(2 + 2, 5);
+} catch (e) {
+  console.log(e.name, '|', e.code);
+  console.log(e.message);
+}
+
+$ node teste.js
+AssertionError | ERR_ASSERTION
+Expected values to be strictly equal:
+
+4 !== 5</pre>
+
+<h2>4. O mesmo erro no terminal</h2>
+<p>Rodando o programa pelo terminal, o Node embrulha o erro do carregador de módulos e fecha o despejo com a versão.
+Vale conhecer as duas formas, porque são elas que o leitor vai encontrar — a da caixa, curta, e a do terminal,
+completa.</p>
+<pre class="term">$ node nao-existe.js
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/nao-existe.js'   « o arquivo do programa não existe: o código é MODULE_NOT_FOUND
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+    at Module._load (node:internal/modules/cjs/loader:990:27)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:12) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}
+
+Node.js 20.11.1   « a versão do Node fecha o despejo</pre>
+<p>Quatro coisas mudam em relação ao bloco da seção 1: o caminho aparece <em>absoluto</em>
+(<code>/home/ana/loja/nao-existe.js</code>), a pilha começa no carregador interno do Node, o objeto do erro é
+impresso com <code>code: 'MODULE_NOT_FOUND'</code> e <code>requireStack: []</code>, e a última linha traz a versão.
+Nada disso muda o diagnóstico: o <code>code</code> continua sendo a chave.</p>
+
+<h2>5. <code>AbortError</code>: o erro do cancelamento</h2>
+<p>Quando alguém cancela uma operação com <code>AbortSignal</code>, o <code>await</code> não devolve valor: ele
+rejeita com um erro de cancelamento. O nome depende de quem cancelou — e é aí que o teste ingênuo falha.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cancelamento: quem aborta e como reconhecer</caption>
+<thead>
+<tr><th>Sinal</th><th>O que acontece</th><th>Como reconhecer</th><th>Onde tratar</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>controller.abort()</code></td><td>a operação em curso é cancelada</td><td><code>e.name === 'AbortError'</code></td><td><code>try/catch</code> em volta do <code>await</code></td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+<tr><td><code>AbortSignal.timeout(ms)</code></td><td>o sinal dispara sozinho no prazo</td><td><code>e.name === 'TimeoutError'</code> no <code>fetch</code></td><td>o mesmo <code>try/catch</code></td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+<tr><td><code>timers/promises</code> com sinal</td><td>o timer rejeita ao ser cancelado</td><td><code>e.code === 'ABORT_ERR'</code></td><td><code>try/catch</code> em volta do <code>await</code></td><td><a href="timers.html">Timers</a></td></tr>
+<tr><td><code>fetch</code> com sinal já abortado</td><td>a requisição nem começa</td><td><code>e.name === 'AbortError'</code></td><td>o mesmo <code>try/catch</code></td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Por isso o teste confiável é <code>e.name === 'AbortError' || e.name === 'TimeoutError'</code>: quem usa só o
+primeiro nome trata o cancelamento manual e deixa o timeout escapar. E há uma ressalva desta página: <strong>a
+caixa do guia não tem rede nem cancelamento</strong> — o <code>AbortSignal</code> não interrompe
+<code>fetch</code> nem timer aqui, e o <code>fetch</code> falha antes, com <code>ECONNREFUSED</code>. É o que o
+bloco abaixo mostra, e é a única seção da página sem causa reproduzida:</p>
+<pre class="term">async function main() {
+  try {
+    const resposta = await fetch('https://example.com/produtos');
+    console.log('status:', resposta.status);
+  } catch (e) {
+    console.log('name:', e.name);
+    console.log('code:', e.code);
+    console.log('message:', e.message);
+  }
+}
+
+main();
+
+$ node rede.js
+name: Error
+code: ECONNREFUSED
+message: connect ECONNREFUSED 127.0.0.1:80</pre>
+<p>O <code>ECONNREFUSED</code> é o erro de rede da caixa: não há servidor em <code>example.com</code>. A lição vale
+para os dois casos — <code>e.name</code> e <code>e.code</code> antes de <code>e.message</code>.</p>
+
+<h2>6. Exemplo executável: um leitor que não derruba o programa</h2>
+<p>O padrão que fecha a página: uma função que trata o código que ela sabe tratar e <strong>deixa os outros
+subirem</strong>. Engolir todo erro é o defeito mais comum de quem aprende <code>try/catch</code>.</p>
+<pre class="term">const fs = require('node:fs');
+
+function lerTexto(caminho) {
+  try {
+    return fs.readFileSync(caminho, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return 'arquivo não encontrado: ' + caminho;
+    throw e;
+  }
+}
+
+console.log(lerTexto('dados/produtos.json').length, 'caracteres');
+console.log(lerTexto('dados/produtos.csv'));
+
+$ node leitor.js
+248 caracteres
+arquivo não encontrado: dados/produtos.csv</pre>
+<p>A primeira chamada lê 248 caracteres; a segunda devolve uma frase em português em vez de derrubar o programa. O
+<code>throw e</code> do fim é a parte que quase todo mundo esquece: erro que não é o esperado continua subindo, e
+continua visível.</p>
+
+<h2>Sintoma → causa provável</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quando o erro aparece</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th><th>Onde ver</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … open 'x'</code></td><td>caminho errado, ou relativo a outra pasta</td><td>montar com <code>path.join(__dirname, …)</code></td><td><code>e.path</code></td><td><a href="caminhos.html">Caminhos</a></td></tr>
+<tr><td><code>EISDIR … read</code></td><td>o caminho é uma pasta</td><td>apontar para o arquivo dentro dela</td><td><code>e.syscall</code></td><td><a href="erros-do-fs.html">Erros do fs</a></td></tr>
+<tr><td><code>EEXIST … mkdir</code></td><td>a pasta já existe</td><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td><code>e.message</code></td><td><a href="gravar-arquivo.html">Gravar um arquivo</a></td></tr>
+<tr><td><code>ERR_INVALID_ARG_TYPE</code></td><td>faltou callback ou argumento</td><td>passar o callback, ou trocar para <code>fs/promises</code></td><td><code>e.message</code></td><td><a href="callbacks.html">Callbacks</a></td></tr>
+<tr><td><code>Cannot find module 'x'</code></td><td>pacote não instalado, caminho errado no <code>require</code></td><td><code>npm install x</code> ou corrigir o caminho</td><td>Require stack</td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>AbortError</code> sem ninguém cancelar</td><td>timeout expirou antes da resposta</td><td>aumentar o prazo, ou tratar o cancelamento</td><td><code>e.name</code></td><td><a href="timeout-e-abort.html">Timeout e abort</a></td></tr>
+<tr><td><code>SyntaxError … in JSON at position N</code></td><td>vírgula sobrando, aspas simples, comentário</td><td>validar o JSON antes de interpretar</td><td>a posição na mensagem</td><td><a href="json.html">JSON</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>code</code> é a parte estável do erro: <code>e.code</code> para decidir, <code>e.message</code> para explicar.</li>
+  <li><code>ENOENT</code> é caminho errado ou arquivo que não existe; <code>EISDIR</code> é caminho que é pasta; <code>EEXIST</code> é criar o que já existe.</li>
+  <li><code>ERR_INVALID_ARG_TYPE</code> é erro de uso da API — o caso clássico é esquecer o callback do <code>fs</code>.</li>
+  <li><code>MODULE_NOT_FOUND</code> vem do <code>require</code>, com a <em>Require stack</em> mostrando quem pediu o módulo.</li>
+  <li>Cada API entrega o erro de um jeito: lançado, no callback, na promessa rejeitada ou no evento <code>error</code>.</li>
+  <li><code>AbortError</code> é cancelamento e <code>TimeoutError</code> é prazo estourado: teste os dois nomes, não só o primeiro.</li>
+  <li>Trate o código que você conhece e deixe os outros subirem com <code>throw e</code> — erro engolido custa horas.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

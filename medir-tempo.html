@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medir tempo | Guia Node.js</title>
+<meta name="description" content="Medir tempo no Node.js: performance.now, process.hrtime.bigint, console.time e a média de várias execuções — com a saída real e o que o relógio da caixa não mede.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Medir <span class="hl">tempo</span></h1>
+<p class="intro">A Ana reclamou que “o relatório está lento”. O programa demorava, ela tinha certeza — mas
+não sabia dizer <em>quanto</em> demorava, nem <em>qual</em> das três etapas era a culpada. Sem número, o
+conserto é chute: ela trocou a leitura do arquivo, que não era o problema, e não tocou na consulta, que
+era. Nesta aula você vai aprender a colocar o cronômetro no código: marcar o começo, marcar o fim, medir
+por etapa, repetir e tirar a média. E vai ver também o que a caixa da aula <strong>não</strong> consegue
+medir, para não tirar conclusão errada dela.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que “está lento” sem número não é diagnóstico.</li>
+  <li><code>performance.now()</code>: o relógio de alta resolução, global no Node.</li>
+  <li>Como cronometrar <em>uma etapa</em> de cada vez, com uma função que embrulha a tarefa.</li>
+  <li>Por que medir uma vez não basta: repetir e tirar a média.</li>
+  <li><code>process.hrtime.bigint()</code>: nanossegundos em <code>BigInt</code>, sem erro de arredondamento.</li>
+  <li><code>console.time</code> e <code>console.timeEnd</code>, o cronômetro de bolso.</li>
+  <li>Por que <code>Date.now()</code> não serve para medir, e o que o relógio desta caixa faz de diferente.</li>
+</ul>
+</div>
+
+<h2>A ideia: o cronômetro do treino</h2>
+<p>Quem treina corrida não diz “hoje fui rápido”: diz “fiz cinco quilômetros em 27 minutos”. O número é o
+que permite comparar com a semana passada, descobrir que o treino de terça é o mais pesado e perceber que
+a mudança de tênis melhorou dois minutos. Sem cronômetro, o esforço existe e a informação não.</p>
+<p>Medir tempo num programa é a mesma coisa, com uma diferença importante: o cronômetro tem de ser
+colocado <em>em volta da etapa certa</em>. Marcar o programa inteiro diz “ficou lento”; marcar cada etapa
+diz “a consulta leva 120 ms e o relatório 30 ms”. Só a segunda medida diz onde pôr o esforço — e é por
+isso que medir por etapa vale mais do que medir o total.</p>
+<p>E tem a conversa de precisão. O relógio do computador não é o da cozinha: ele conta desde um instante
+arbitrário, com precisão de milionésimos de segundo, e pode ser ajustado pelo sistema no meio da medição.
+Para medir intervalo, use um relógio <em>monotônico</em>, que só anda para a frente; para saber que horas
+são, use o calendário. Confundir os dois é a origem de medições negativas e de números que não fecham.</p>
+
+<h2>1. O problema: o programa que não sabe onde perde tempo</h2>
+<p>Este é o relatório da Ana. Ele avisa cada etapa, e não mede nenhuma:</p>
+<pre class="term">const fs = require('node:fs');
+
+console.log('lendo produtos');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+console.log('calculando totais');
+const total = produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+
+console.log('montando relatorio');
+console.log('total: R$ ' + total.toFixed(2));
+
+$ node relatorio.js
+lendo produtos
+calculando totais
+montando relatorio
+total: R$ 1054.30</pre>
+<p>As mensagens dizem a <em>ordem</em>, não o <em>custo</em>. Quando alguém perguntar “por que está
+lento?”, a única resposta possível é “não sei”. E o pior: o programa parece rápido na máquina da Ana, que
+tem o arquivo no cache do disco, e lento no servidor, onde o mesmo arquivo vem de outro lugar. Sem
+número, nem dá para saber se o problema é o programa ou a máquina.</p>
+<p>O conserto é pequeno: dois marcadores e uma subtração em volta de cada etapa que interessa. É o que as
+próximas seções fazem.</p>
+
+<h2>2. <code>performance.now()</code>: marcar o começo e o fim</h2>
+<p>O Node tem um relógio de alta resolução disponível como global, sem <code>require</code>: o
+<code>performance</code>. O método <code>now()</code> devolve um número de milissegundos com parte
+fracionária, que só serve para <em>subtrair</em> — o valor bruto não significa nada.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  const t0 = performance.now();
+  await espera(150);
+  const t1 = performance.now();
+  console.log('a consulta levou', (t1 - t0).toFixed(0), 'ms');
+}
+
+main();
+
+$ node consulta.js
+a consulta levou 150 ms</pre>
+<p>Três detalhes fazem a medida ser confiável. O primeiro é o par de marcas: <code>t0</code> antes da
+tarefa, <code>t1</code> depois, e a tarefa entre as duas — nada de contar o tempo de montar o relatório
+junto com a consulta. O segundo é o <code>toFixed(0)</code>: milissegundos com quinze casas decimais não
+ajudam ninguém, e um número redondo é mais fácil de comparar. O terceiro é que o <code>await</code> está
+ali de propósito: medir só faz sentido em volta de algo que <em>espera</em> ou que <em>calcula
+muito</em>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>performance</code></dt>
+  <dd>O objeto de medição de desempenho, global no Node desde a versão 16. Antes disso era preciso
+  <code>require('node:perf_hooks')</code>; hoje não. É o mesmo <code>performance</code> do navegador,
+  com a mesma função <code>now()</code>.</dd>
+  <dt data-n="2"><code>.now()</code></dt>
+  <dd>Devolve milissegundos desde o começo do processo, com fração. É monotônico: não volta atrás e não
+  se assusta com o relógio do sistema sendo ajustado. Guarde o valor numa variável; o número em si não
+  tem significado.</dd>
+  <dt data-n="3"><code>t1 - t0</code></dt>
+  <dd>A medida, em milissegundos. Positiva, sempre. Se você inverter a ordem, o resultado é negativo — e
+  um número negativo é o sinal mais claro de que os marcadores foram postos no lugar errado.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:levou 50 ms">
+<p class="try-task"><strong>Missão:</strong> o programa consulta e só avisa que terminou. Coloque os
+marcadores em volta da espera de 50 ms e imprima <code>levou 50 ms</code>, com o número arredondado por
+<code>toFixed(0)</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  await espera(50);
+  console.log('consulta terminou');
+}
+
+main();
+</pre>
+<pre class="out">
+consulta terminou
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  const t0 = performance.now();
+  await espera(50);
+  const t1 = performance.now();
+  console.log('levou', (t1 - t0).toFixed(0), 'ms');
+}
+
+main();
+</pre>
+</div>
+
+<h2>3. Medir por etapa, com uma função que embrulha</h2>
+<p>Repetir os dois marcadores em cada etapa cansa e abre espaço para erro. A solução é uma função que
+recebe o nome e a tarefa, mede e imprime — e aí o programa vira uma lista do que medir:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function cronometrar(nome, tarefa) {
+  const t0 = performance.now();
+  await tarefa();
+  const t1 = performance.now();
+  console.log(nome + ':', (t1 - t0).toFixed(0), 'ms');
+}
+
+async function main() {
+  await cronometrar('ler produtos', () =&gt; espera(120));
+  await cronometrar('gerar relatorio', () =&gt; espera(30));
+}
+
+main();
+
+$ node etapas.js
+ler produtos: 120 ms
+gerar relatorio: 30 ms</pre>
+<p>Agora a resposta existe: a leitura leva quatro vezes mais que o relatório. Pode ser cache do disco,
+pode ser o arquivo grande, pode ser o servidor — mas a investigação começa no lugar certo. É essa a
+diferença entre “está lento” e “a leitura é o gargalo”.</p>
+<p>A função tem uma sutileza: ela recebe a <em>tarefa</em>, não o resultado dela. Se você escrevesse
+<code>cronometrar('ler', espera(120))</code>, o <code>espera(120)</code> rodaria antes de a função ser
+chamada, o marcador inicial seria posto depois do trabalho e a medida daria zero. Passar
+<code>() =&gt; espera(120)</code> adia a chamada para dentro da função — o mesmo truque do
+<code>assert.throws</code> da aula de <a href="assert.html">assert</a>.</p>
+
+<h2>4. Uma medida não é uma medida</h2>
+<p>O primeiro número que sai quase nunca é o número. Ele carrega o custo de "aquecer" o motor do
+JavaScript, o cache do disco ainda frio e o resto da máquina fazendo outra coisa. A prática é repetir
+algumas vezes, guardar os tempos e olhar a média:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function medir(ms) {
+  const t0 = performance.now();
+  await espera(ms);
+  return performance.now() - t0;
+}
+
+async function main() {
+  const tempos = [];
+  for (let i = 0; i &lt; 3; i++) tempos.push(await medir(40));
+
+  const media = tempos.reduce((s, t) =&gt; s + t, 0) / tempos.length;
+  console.log('tempos:', tempos);
+  console.log('media:', media.toFixed(1), 'ms');
+}
+
+main();
+
+$ node media.js
+tempos: [ 40, 40, 40 ]
+media: 40.0 ms</pre>
+<p>Aqui a medida saiu estável porque a tarefa é uma espera fixa — no mundo de verdade os três números
+variam, e é essa variação que informa. Se os tempos são 12, 11 e 60 ms, a média de 27,7 não descreve
+nada: o que interessa é que <strong>uma</strong> execução levou cinco vezes mais. Média esconde picos, e
+pico é o que o usuário sente.</p>
+<p>Para relatório rápido, média serve. Para investigar, guarde também o maior e o menor tempo — e, se o
+programa for de servidor, o percentil: “95% das requisições abaixo de 200 ms” é mais útil que “média de
+80 ms”.</p>
+
+<h2>5. <code>process.hrtime.bigint()</code>: nanossegundos em <code>BigInt</code></h2>
+<p>Para medir coisas muito rápidas, o <code>performance.now()</code> pode ser grosso demais: ele devolve
+um número de ponto flutuante, que perde precisão quando o valor é grande. O
+<code>process.hrtime.bigint()</code> devolve o tempo em <strong>nanossegundos</strong>, como
+<code>BigInt</code> — um inteiro grande, sem fração e sem arredondamento:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  const t0 = process.hrtime.bigint();
+  await espera(80);
+  const t1 = process.hrtime.bigint();
+
+  console.log('nanossegundos:', t1 - t0);
+  console.log('milissegundos:', Number(t1 - t0) / 1e6);
+}
+
+main();
+
+$ node nano.js
+nanossegundos: 80000000n
+milissegundos: 80</pre>
+<p>O <code>n</code> no fim do número é a marca do <code>BigInt</code>: <code>80000000n</code> são oitenta
+milhões de nanossegundos, ou oitenta milissegundos. A conversão para milissegundos é uma divisão por um
+milhão — e repare no <code>Number(…)</code> em volta: sem ele, a divisão de <code>BigInt</code> por
+número comum dá erro (a seção <em>Quando dá errado</em> mostra a mensagem).</p>
+<p>Qual usar? <code>performance.now()</code> para o dia a dia: devolve número comum, imprime fácil, é o
+que o navegador também tem. <code>hrtime.bigint()</code> quando a medida precisa ser exata —
+benchmark de função, comparação entre duas implementações, tempo de uma operação que dura microssegundos.</p>
+
+<h2>6. <code>console.time</code> e <code>console.timeEnd</code>: o cronômetro de bolso</h2>
+<p>Quando você quer medir rápido e não quer escrever variável nenhuma, o <code>console</code> tem o par
+pronto: <code>time(rotulo)</code> liga o cronômetro e <code>timeEnd(rotulo)</code> desliga e imprime o
+resultado com o rótulo:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  console.time('consulta');
+  await espera(150);
+  console.timeEnd('consulta');
+}
+
+main();
+
+$ node bolso.js
+consulta: 0.150ms
+    « a caixa divide o tempo por mil; no seu terminal sai 150ms</pre>
+<p>O rótulo é o que casa as duas chamadas: dois cronômetros ao mesmo tempo só funcionam com nomes
+diferentes. Sem rótulo, o par usa <code>default</code>. É a ferramenta certa para uma investigação de
+cinco minutos — e a errada para código que fica, porque ela imprime direto na saída, sem passar por
+registro nenhum.</p>
+<p>O aviso da saída merece atenção: <strong>a caixa desta aula mostra o tempo em segundos com o rótulo de
+milissegundos</strong> — 0,150 s escrito como <code>0.150ms</code>. No seu terminal, o mesmo código
+imprime <code>consulta: 150ms</code>. Para medir de verdade nos dois lugares, use o
+<code>performance.now()</code> da seção 2, que a caixa calcula certo.</p>
+
+<h2>7. <code>Date.now()</code>: o relógio do calendário</h2>
+<p>O <code>Date.now()</code> devolve o número de milissegundos desde 1970 — serve para saber <em>que horas
+são</em>, não para medir intervalo:</p>
+<pre class="term">const t0 = Date.now();
+console.log('t0:', t0);
+console.log('agora:', Date.now());
+console.log('diferenca:', Date.now() - t0);
+
+$ node calendario.js
+t0: 1732850000000
+agora: 1732850000000
+diferenca: 0</pre>
+<p>Três motivos para não usar <code>Date.now()</code> como cronômetro. O primeiro é a resolução: ele conta
+em milissegundos inteiros, então qualquer coisa abaixo de 1 ms aparece como zero — e é exatamente a faixa
+das operações que você quer comparar. O segundo é que ele segue o relógio do sistema: se o servidor
+sincroniza a hora no meio da medição, o intervalo pode ficar negativo. O terceiro é que, na caixa da
+aula, o relógio é fixo — como mostra a saída acima, as três chamadas devolvem o mesmo valor.</p>
+<p>Para o calendário, <code>Date</code> é a resposta certa: a hora de um registro de log, a data de
+validade de um produto, o prazo de um pedido. A aula de <a href="datas.html">Datas</a> cobre esse lado.
+Para duração, <code>performance.now()</code> ou <code>hrtime</code>.</p>
+
+<h2>Formas diferentes de medir o mesmo tempo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os relógios do Node</caption>
+<thead>
+<tr><th>Ferramenta</th><th>Devolve</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>performance.now()</code></td><td>ms com fração</td><td>o dia a dia: etapas, requisições, esperas</td></tr>
+<tr><td><code>process.hrtime.bigint()</code></td><td>ns em <code>BigInt</code></td><td>medida exata de coisa rápida</td></tr>
+<tr><td><code>console.time</code> / <code>timeEnd</code></td><td>imprime na saída</td><td>investigação rápida, sem deixar código</td></tr>
+<tr><td><code>Date.now()</code></td><td>ms desde 1970</td><td>calendário e carimbo de hora, não duração</td></tr>
+<tr><td><code>process.uptime()</code></td><td>segundos de processo</td><td>“há quanto tempo o serviço está no ar”</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha é por faixa de tempo: acima de um segundo, qualquer relógio serve; entre 1 ms e 1 s, use
+<code>performance.now()</code>; abaixo de 1 ms, <code>hrtime.bigint()</code>. E lembre que medir sem
+comparar não leva a nada: o número só vira informação quando você tem outro número para pôr ao lado —
+o de antes da mudança, o de outra etapa ou o de outra máquina.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a medida que dá sempre zero</strong>
+<p>A Ana mediu o laço que calcula o total e recebeu <code>0.000</code>. O programa estava errado? Não: a
+medida estava.</p>
+<pre class="term">const t0 = performance.now();
+let total = 0;
+for (let i = 0; i &lt; 1000000; i++) total += i;
+const t1 = performance.now();
+
+console.log('total:', total);
+console.log('levou', (t1 - t0).toFixed(3), 'ms');
+
+$ node laco.js
+total: 499999500000
+levou 0.000 ms</pre>
+<p>Duas coisas acontecem ao mesmo tempo nessa saída. A primeira é da caixa: <strong>o relógio dela só
+anda quando um timer dispara</strong>, e um laço de CPU não faz o tempo passar — por isso 0,000. A
+segunda vale para qualquer máquina: um único laço curto é ruído, e medir uma vez só não diz nada.
+<strong>Como consertar:</strong> no seu terminal, rode o laço muitas vezes e divida pelo número de
+repetições; na caixa, meça etapas que esperam (as das seções anteriores), que é onde o relógio anda.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o cronômetro que ninguém desligou</strong>
+<p>O <code>console.time</code> foi chamado e o <code>timeEnd</code> ficou para depois. O programa rodou
+até o fim, sem imprimir tempo nenhum:</p>
+<pre class="term">console.time('consulta');
+
+let total = 0;
+for (let i = 0; i &lt; 1000; i++) total += i;
+
+console.log('total:', total);
+
+$ node bolso.js
+total: 499500</pre>
+<p>Sem o par, não há linha de tempo — e não há erro avisando que faltou. O cronômetro fica guardado com
+o rótulo e ninguém lê. <strong>Como consertar:</strong> procure o <code>time</code> e veja se existe o
+<code>timeEnd</code> com o <strong>mesmo rótulo</strong>; rótulo diferente é o mesmo que não ter.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>BigInt</code> misturado com número</strong>
+<p>O tempo do <code>hrtime.bigint()</code> é <code>BigInt</code>, e o JavaScript não mistura
+<code>BigInt</code> com número comum na mesma conta:</p>
+<pre class="term">const inicio = process.hrtime.bigint();
+const fim = inicio + 1500n;
+
+console.log(fim - inicio);
+console.log((fim - inicio) / 1000);
+
+$ node nano.js
+1500n
+TypeError: Cannot mix BigInt and other types, use explicit conversions
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:28)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A primeira linha funcionou porque <code>1500n</code> também é <code>BigInt</code>. A segunda quebrou no
+<code>/ 1000</code>, que é número. <strong>Como consertar:</strong> converter com
+<code>Number(fim - inicio) / 1000</code>, ou dividir por <code>1000n</code> quando você quiser o
+resultado ainda em <code>BigInt</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Receita de medição, passo a passo</caption>
+<thead>
+<tr><th>Passo</th><th>O que fazer</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>escolher <em>uma</em> etapa</td><td>medir tudo junto não diz onde está o custo</td></tr>
+<tr><td>2</td><td><code>const t0 = performance.now()</code> antes</td><td>marca inicial</td></tr>
+<tr><td>3</td><td><code>await</code> a tarefa</td><td>o trabalho tem de acontecer entre as marcas</td></tr>
+<tr><td>4</td><td><code>performance.now() - t0</code> depois</td><td>a medida, em ms</td></tr>
+<tr><td>5</td><td><code>.toFixed(0)</code> ou <code>(1)</code></td><td>número redondo é comparável</td></tr>
+<tr><td>6</td><td>repetir 3 a 10 vezes</td><td>uma medida é ruído; a média e o pior caso informam</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Unidades e conversões</caption>
+<thead>
+<tr><th>De</th><th>Para</th><th>Conta</th></tr>
+</thead>
+<tbody>
+<tr><td>nanossegundos (<code>hrtime</code>)</td><td>milissegundos</td><td><code>Number(ns) / 1e6</code></td></tr>
+<tr><td>milissegundos</td><td>segundos</td><td><code>ms / 1000</code></td></tr>
+<tr><td>milissegundos</td><td>texto com 1 casa</td><td><code>ms.toFixed(1)</code></td></tr>
+<tr><td><code>BigInt</code></td><td>número comum</td><td><code>Number(big)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a medida dá <code>0</code> sempre</td><td>os marcadores estão no mesmo instante, ou a tarefa não está entre eles</td><td>medir em volta da tarefa, com <code>await</code></td></tr>
+<tr><td>a medida dá negativo</td><td>a ordem das marcas está invertida</td><td><code>fim - inicio</code>, nunca o contrário</td></tr>
+<tr><td><code>Cannot mix BigInt and other types</code></td><td><code>hrtime</code> dividido por número comum</td><td><code>Number(...)</code> antes da conta</td></tr>
+<tr><td>o tempo não aparece</td><td><code>console.time</code> sem <code>timeEnd</code> (ou rótulo diferente)</td><td>fechar o par com o mesmo rótulo</td></tr>
+<tr><td>o número muda muito entre execuções</td><td>primeira execução, cache frio, máquina ocupada</td><td>repetir e olhar média e pior caso</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a marca inicial do cronômetro:
+<code>const t0 = performance.<input data-answer="now">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a conversão de nanossegundos para milissegundos:
+<code>const ms = <input data-answer="Number">(fim - inicio) / 1e6;</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. Qual relógio devolve nanossegundos como <code>BigInt</code>?</p>
+<label><input type="radio" name="q1"> <code>Date.now()</code></label>
+<label><input type="radio" name="q1"> <code>performance.now()</code></label>
+<label><input type="radio" name="q1"> <code>process.hrtime.bigint()</code></label>
+<label><input type="radio" name="q1"> <code>console.time()</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Por que medir a mesma tarefa uma vez só não basta?</p>
+<label><input type="radio" name="q2"> Porque o Node proíbe medir uma vez</label>
+<label><input type="radio" name="q2"> Porque a primeira execução carrega cache frio e variação da máquina</label>
+<label><input type="radio" name="q2"> Porque o <code>performance.now()</code> só funciona na segunda chamada</label>
+<label><input type="radio" name="q2"> Porque a média é sempre igual</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Para que serve o <code>Date.now()</code>?</p>
+<label><input type="radio" name="q3"> Para calendário e carimbo de hora</label>
+<label><input type="radio" name="q3"> Para medir operações rápidas com precisão</label>
+<label><input type="radio" name="q3"> Para medir intervalo de nanossegundos</label>
+<label><input type="radio" name="q3"> Para parar o cronômetro do <code>console.time</code></label>
+</div>
+
+<h2>Missão final: a média de três medições</h2>
+<p>A Ana quer o tempo médio da consulta, não o de uma execução só. A caixa abaixo mede uma vez e imprime
+<code>levou 40 ms</code>; sua tarefa é medir três vezes, guardar os tempos e imprimir a média com uma
+casa decimal.</p>
+<div class="trynode" data-modo="js" data-goal="texto:media: 40.0 ms">
+<p class="try-task"><strong>Missão:</strong> meça três vezes uma espera de 40 ms, guarde os tempos num
+array, calcule a média e imprima <code>media: 40.0 ms</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function main() {
+  const t0 = performance.now();
+  await espera(40);
+  const t1 = performance.now();
+  console.log('levou', (t1 - t0).toFixed(0), 'ms');
+}
+
+main();
+</pre>
+<pre class="out">
+levou 40 ms
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((resolve) =&gt; setTimeout(resolve, ms));
+
+async function medir() {
+  const t0 = performance.now();
+  await espera(40);
+  return performance.now() - t0;
+}
+
+async function main() {
+  const tempos = [];
+  for (let i = 0; i &lt; 3; i++) tempos.push(await medir());
+  const media = tempos.reduce((s, t) =&gt; s + t, 0) / tempos.length;
+  console.log('media:', media.toFixed(1), 'ms');
+}
+
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>“Está lento” sem número não é diagnóstico: medir é o que transforma queixa em endereço.</li>
+  <li><code>performance.now()</code> é global no Node e devolve milissegundos com fração para subtrair.</li>
+  <li>Meça <em>uma etapa</em> por vez, com os marcadores em volta da tarefa, e arredonde o resultado.</li>
+  <li>Uma medida é ruído: repita três a dez vezes e olhe a média, o menor e o pior caso.</li>
+  <li><code>process.hrtime.bigint()</code> dá nanossegundos em <code>BigInt</code>, para medidas exatas de coisas rápidas.</li>
+  <li><code>console.time</code> e <code>console.timeEnd</code> são o cronômetro de bolso, e precisam do mesmo rótulo.</li>
+  <li><code>Date.now()</code> é calendário, não cronômetro: resolução de 1 ms e sujeito a ajuste do relógio do sistema.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

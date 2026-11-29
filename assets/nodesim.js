@@ -277,6 +277,12 @@
         continue;
       }
       if (cmd === "pwd") { saida.push(CWD); continue; }
+      if (cmd === "cd") {
+        var destino = palavras[1] ? R.norm(palavras[1], CWD) : "/home/ana";
+        if (projeto.existe(destino) && projeto.fs.statSync(destino).isDirectory()) { CWD = destino; }
+        else { saida.push("cd: " + (palavras[1] || "") + ": No such file or directory"); erros.push("cd"); codigo = 1; }
+        continue;
+      }
       if (cmd === "mkdir") { try { projeto.criarDir(R.norm(palavras[palavras.length - 1], CWD)); } catch (e) { saida.push("mkdir: erro"); codigo = 1; } continue; }
       if (cmd === "touch") { var alvoT = R.norm(palavras[1], CWD); if (!projeto.existe(alvoT)) projeto.gravar(alvoT, ""); continue; }
       if (cmd === "echo") { saida.push(palavras.slice(1).join(" ").replace(/^"(.*)"$/, "$1")); continue; }
@@ -344,6 +350,23 @@
   /* ==================================================================
      3. API e metas
      ================================================================== */
+  var procDaVez = null;
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("unhandledrejection", function (ev) {
+      if (!procDaVez || !procDaVez.registrarRejeicao) return;
+      ev.preventDefault();
+      procDaVez.registrarRejeicao(ev.reason);
+    });
+  }
+
+  /* No Node (CLI e testadores) a rejeição também é capturada aqui, para não derrubar o
+   * processo nem imprimir o caminho da máquina: o recorte é o mesmo da página. */
+  if (typeof process !== "undefined" && process.on) {
+    process.on("unhandledRejection", function (motivo) {
+      if (procDaVez && procDaVez.registrarRejeicao) procDaVez.registrarRejeicao(motivo);
+    });
+  }
+
   async function rodar(texto, extras) {
     var e = extras || {};
     await carregarRuntime();
@@ -354,7 +377,9 @@
       var projeto = R.criarProjeto();
       Object.keys(e.arquivos || {}).forEach(function (rel) { projeto.gravar(R.norm(String(rel).replace(/^\/+/, ""), R.CWD), e.arquivos[rel]); });
       var proc = R.criarProcesso({ projeto: projeto, cwd: R.CWD, argv: ["app.js"], env: {} });
+      procDaVez = proc;
       var res = await proc.executarCodigo(corpo, R.CWD + "/app.js", e.argv || []);
+      procDaVez = null;
       r = { saida: res.saida, erros: res.erros.map(function (t) { return { texto: t }; }), codigo: res.codigo };
       if (r.saida && r.saida.slice(-1) !== "\n") r.saida += "\n";
     } else if (modo === "http") {

@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Módulos ES | Guia Node.js</title>
+<meta name="description" content="Módulos ES no Node.js: import e export, default, namespace, .mjs, type module, top-level await e os erros de caminho — com a saída real de cada programa de dois arquivos.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Módulos <span class="hl">ES</span></h1>
+<p class="intro">A Ana aprendeu a dividir o projeto em arquivos com o <code>require</code>, e a loja
+ganhou um <code>produtos.js</code> só para os dados. Na semana seguinte ela seguiu um tutorial que
+começava com <code>import</code>, copiou a linha, colou no <code>app.js</code> e o terminal respondeu com
+um erro de sintaxe. No outro tutorial, o mesmo projeto aparecia com uma linha
+<code>"type": "module"</code> no <code>package.json</code> que o primeiro não tinha. Nesta aula você vai
+entender que existem <strong>dois</strong> sistemas de módulos no Node, que o segundo é o da linguagem e
+o que você vai encontrar em projeto novo — e como fazer os dois conversarem sem quebrar o que já
+funciona.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é um módulo ES e por que ele é diferente do CommonJS que você já usa.</li>
+  <li><code>export</code> e <code>import</code> nomeados: dois arquivos, um contrato.</li>
+  <li><code>export default</code> e o <code>import * as</code>: o valor sem etiqueta e o pacote inteiro.</li>
+  <li>Por que o caminho precisa de <code>./</code> e da extensão <code>.js</code>.</li>
+  <li><code>.mjs</code> e <code>"type": "module"</code>: a placa que diz ao Node como ler o arquivo.</li>
+  <li>O top-level <code>await</code>: onde ele vale e por que não roda na caixa desta aula.</li>
+  <li>Os erros reais: <code>Cannot find module</code>, <code>reais is not a function</code> e o <code>undefined</code> do nome errado.</li>
+</ul>
+</div>
+
+<h2>A ideia: a vitrine com etiquetas</h2>
+<p>A loja da Ana tem uma vitrine, e cada produto exposto leva uma etiqueta com o nome: <em>caneca</em>,
+<em>camiseta</em>. Quem entra na loja não abre a caixa do estoque: pede pelo nome da etiqueta. O que não
+está na vitrine não existe para o cliente — e é isso que separa o público do depósito.</p>
+<p>Um módulo ES é uma vitrine com etiquetas. Você escreve <code>export</code> em cada coisa que quer
+mostrar, com o nome que ela vai ter lá fora; quem precisa escreve <code>import</code> pedindo pelos
+nomes. Sem etiqueta, o valor não sai. Existe também um lugar especial na vitrine, o
+<strong>padrão</strong>, para o produto principal do módulo — esse não leva etiqueta, e o cliente pede
+“o de sempre” (<code>export default</code> / <code>import x from</code>).</p>
+<p>E existe a placa na porta. O Node precisa saber, antes de ler a primeira linha, se aquele arquivo
+está escrito no idioma ES ou no CommonJS, porque os dois têm regras diferentes. A placa é uma das duas:
+a extensão do arquivo (<code>.mjs</code> é sempre ES, <code>.cjs</code> é sempre CommonJS) ou o campo
+<code>"type": "module"</code> no <code>package.json</code>, que vale para todos os <code>.js</code> da
+pasta. Sem placa, o <code>.js</code> é CommonJS — e é por isso que o tutorial da Ana não rodava no
+projeto dela. Este guia escreve em CommonJS na maioria das aulas porque é o que você vai encontrar em
+projeto existente; esta aula é a ponte para o outro lado.</p>
+
+<h2>1. O problema: o arquivo que sabe demais</h2>
+<p>O <code>app.js</code> da Ana começou pequeno e virou o lugar onde tudo morava: os produtos, a conta
+do estoque, a lista de nomes e a impressão. Este é o começo dele:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+function totalEmEstoque(lista) {
+  return lista.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+}
+
+function nomes(lista) {
+  return lista.map((p) =&gt; p.nome).join(', ');
+}
+
+console.log(nomes(produtos));
+console.log('Na prateleira: R$ ' + totalEmEstoque(produtos).toFixed(2));
+
+$ node app.js
+Caneca, Camiseta, Chaveiro
+Na prateleira: R$ 1054.30</pre>
+<p>Funciona, e é assim que todo projeto começa. O incômodo chega quando o segundo programa —
+o que gera a etiqueta de preço — precisa da mesma função <code>totalEmEstoque</code>. A Ana copia. No
+dia em que a regra muda (o imposto, o desconto, a unidade), ela muda num arquivo e esquece o outro, e a
+loja passa a ter dois totais diferentes para a mesma prateleira.</p>
+<p>A solução é a mesma das aulas anteriores, com outra sintaxe: separar por assunto. Os dados e as
+contas vão para <code>produtos.js</code>; quem precisa deles <code>import</code>. A diferença em relação
+ao <a href="commonjs.html">CommonJS</a> é que agora o arquivo <strong>declara</strong> o que entrega,
+linha por linha, com a palavra <code>export</code> — e quem lê o arquivo entende o contrato sem procurar
+o <code>module.exports</code> no fim.</p>
+
+<h2>2. <code>export</code> e <code>import</code>: dois arquivos, um contrato</h2>
+<p>A divisão é literalmente cortar e colar, com uma palavra nova em cada ponta. No arquivo que entrega,
+<code>export</code> antes do que deve sair; no arquivo que consome,
+<code>import { … } from './arquivo.js'</code>:</p>
+<pre class="term">// produtos.js
+export const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+export function totalEmEstoque(lista) {
+  return lista.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+}
+
+// app.js
+import { produtos, totalEmEstoque } from './produtos.js';
+
+console.log(produtos.map((p) =&gt; p.nome).join(', '));
+console.log('Na prateleira: R$ ' + totalEmEstoque(produtos).toFixed(2));
+
+$ node app.js
+Caneca, Camiseta, Chaveiro
+Na prateleira: R$ 1054.30</pre>
+<p>As duas primeiras palavras da linha de import dizem o essencial. <code>import</code> é “traga de
+fora”; <code>{ produtos, totalEmEstoque }</code> é a lista das etiquetas que você quer, e não precisa
+ser todas — quem importa <em>só</em> a função não paga pelo array. Do lado de lá, cada
+<code>export</code> é uma etiqueta colada: o nome que está lá é o nome que você usa aqui.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>import</code></dt>
+  <dd>A declaração de que este arquivo usa algo de outro. Só vale no topo do arquivo, e é içada: o Node
+  resolve todos os imports antes de rodar a primeira linha, mesmo que você escreva o
+  <code>import</code> no meio. Por convenção, todos ficam no começo.</dd>
+  <dt data-n="2"><code>{ produtos, totalEmEstoque }</code></dt>
+  <dd>Os nomes que você quer, separados por vírgula, entre chaves. Não é desestruturação de objeto,
+  apesar de parecer: se um desses nomes não estiver exportado pelo outro arquivo, o Node reclama — na
+  caixa da aula o valor sai <code>undefined</code>, e a seção <em>Quando dá errado</em> mostra
+  isso.</dd>
+  <dt data-n="3"><code>'./produtos.js'</code></dt>
+  <dd>O caminho do outro arquivo. O <code>./</code> diz “comece pela pasta deste arquivo” e é
+  <strong>obrigatório</strong> para arquivo local: sem ele, o Node procura um pacote instalado em
+  <code>node_modules</code>. A extensão <code>.js</code> também é obrigatória em módulo ES — ao
+  contrário do <code>require</code>, que completa sozinho. O mesmo vale para <code>'./dados/x.json'</code>.</dd>
+</dl>
+<p>Uma consequência prática que economiza horas: o nome do arquivo importado é o nome do arquivo de
+verdade, com maiúscula e extensão. Em Linux (onde o servidor da Ana roda) <code>Produtos.js</code> e
+<code>produtos.js</code> são arquivos diferentes; em macOS e Windows, o mesmo. Um projeto que só foi
+testado no Mac quebra no servidor por causa de uma letra — o cenário 4 mostra a mensagem que
+aparece.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Na prateleira: R$ 1054.30">
+<p class="try-task"><strong>Missão:</strong> o <code>produtos.js</code> já exporta os dados e a função
+que lista os nomes; o <code>app.js</code> imprime só a lista. Acrescente ao módulo uma função
+<code>totalEmEstoque</code> exportada, importe as duas coisas no <code>app.js</code> e faça a saída
+terminar com <code>Na prateleira: R$ 1054.30</code>.</p>
+<pre class="net">
+cat &gt; produtos.js &lt;&lt; 'EOF'
+export const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+export function nomes(lista) {
+  return lista.map((p) =&gt; p.nome).join(', ');
+}
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+import { produtos, nomes } from './produtos.js';
+
+console.log(nomes(produtos));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; produtos.js &lt;&lt; 'EOF'
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+cat &gt; produtos.js &lt;&lt; 'EOF'
+export const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+export function nomes(lista) {
+  return lista.map((p) =&gt; p.nome).join(', ');
+}
+
+export function totalEmEstoque(lista) {
+  return lista.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+}
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+import { produtos, nomes, totalEmEstoque } from './produtos.js';
+
+console.log(nomes(produtos));
+console.log('Na prateleira: R$ ' + totalEmEstoque(produtos).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>3. <code>export default</code>: o produto sem etiqueta</h2>
+<p>Quando o módulo faz <em>uma</em> coisa só, dar etiqueta a ela é cerimônia demais. O
+<code>export default</code> põe o valor no lugar principal da vitrine, e quem importa escolhe o nome
+dele na hora:</p>
+<pre class="term">// moeda.js
+export default function (valor) {
+  return 'R$ ' + valor.toFixed(2);
+}
+
+// app.js
+import reais from './moeda.js';
+
+console.log(reais(29.9));
+console.log(reais(1054.3));
+
+$ node app.js
+R$ 29.90
+R$ 1054.30</pre>
+<p>O nome <code>reais</code> não existe em <code>moeda.js</code> — foi o <code>app.js</code> que
+escolheu. Essa é a marca do default: o módulo não decide o nome, quem importa decide. É útil para
+“uma função”, “uma classe”, “uma configuração”, e é a forma que a maioria dos pacotes do npm usa:
+<code>import fs from 'node:fs'</code>, <code>import pc from 'picocolors'</code>.</p>
+<p>Duas regras que evitam confusão. A primeira: <strong>um default por arquivo</strong>, porque só existe
+um lugar principal na vitrine. A segunda: default e nomeado convivem no mesmo módulo, e você importa os
+dois na mesma linha — <code>import reais, { TAXA } from './moeda.js'</code>. A recomendação do time que
+escreve este guia é preferir <strong>nomeado</strong> no código do projeto: o nome fica igual em todo
+lugar, o editor autocompleta, e renomear é seguro. Default para o que é “o módulo inteiro”.</p>
+
+<h2>4. <code>import * as</code> e os módulos embutidos</h2>
+<p>Existe uma terceira forma de importar: pegar tudo de uma vez e guardar num nome só, com
+<code>* as</code>. O resultado é um objeto com todas as exportações — e é assim que se usa um módulo
+embutido do Node cujo nome você quer manter à vista:</p>
+<pre class="term">import * as os from 'node:os';
+import { join } from 'node:path';
+
+console.log(join('dados', 'produtos.json'));
+console.log(os.hostname());
+console.log(os.platform());
+
+$ node app.js
+dados/produtos.json
+ana-notebook
+linux</pre>
+<p>As duas primeiras linhas mostram os dois estilos lado a lado. <code>* as os</code> traz o módulo
+inteiro e você chama <code>os.hostname()</code>; <code>{ join }</code> traz uma função só e você chama
+<code>join(…)</code> direto. Não há diferença de desempenho: o Node carrega o módulo uma vez de qualquer
+jeito. A diferença é de leitura — e, em módulo ES, o <code>{ join }</code> deixa claro no topo do
+arquivo o que daquele módulo é usado.</p>
+<p>O prefixo <code>node:</code> é o que marca “isto vem embutido no Node, não é pacote instalado”. Os
+dois jeitos funcionam (<code>'fs'</code> e <code>'node:fs'</code>), e a diferença é de leitura: com o
+prefixo, quem abre o arquivo sabe na hora que ali não há dependência para instalar, e a linha fica
+distinguível de um <code>import</code> de pacote. Em módulo ES o prefixo é o estilo de hoje, e é o que o
+resto do guia usa.</p>
+
+<h2>5. <code>.mjs</code> e <code>"type": "module"</code>: a placa na porta</h2>
+<p>Falta a placa. O Node precisa saber se o arquivo é ES ou CommonJS antes de executar, e há duas
+maneiras de dizer isso — a extensão e o <code>package.json</code>:</p>
+<pre class="term">// package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "node app.js"
+  }
+}
+
+// produtos.js
+export const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+// app.js
+import { produtos } from './produtos.js';
+console.log(produtos.join(', '));
+
+// resumo.mjs
+import { readFileSync } from 'node:fs';
+
+const produtos = JSON.parse(readFileSync('dados/produtos.json', 'utf8'));
+console.log(produtos.length, 'produtos');
+
+$ node resumo.mjs
+3 produtos
+$ node app.js
+Caneca, Camiseta, Chaveiro</pre>
+<p>Com <code>"type": "module"</code> no <code>package.json</code>, <strong>todo</strong> arquivo
+<code>.js</code> daquela pasta (e das subpastas) passa a ser módulo ES. É a escolha de projeto:
+uma placa para o time inteiro. A extensão <code>.mjs</code> faz o mesmo para um arquivo sozinho, sem
+depender do <code>package.json</code> — útil para um script avulso dentro de um projeto CommonJS, e é o
+que o exemplo acima mostra: o <code>resumo.mjs</code> roda mesmo se a placa no
+<code>package.json</code> não existir. O contrário é o <code>.cjs</code>, sempre CommonJS.</p>
+<p>Uma diferença entre o laboratório e o Node de verdade precisa ser dita. <strong>Na caixa desta aula,
+<code>import</code> funciona num <code>app.js</code> mesmo sem <code>"type": "module"</code></strong> —
+o motor daqui é mais permissivo que o Node. No seu projeto, um <code>.js</code> com
+<code>import</code> e sem a placa para na hora de carregar, com um erro de sintaxe dizendo que
+<code>import</code> não vale fora de um módulo. Se o exemplo copiado da caixa não rodar no seu
+computador, é essa linha que falta.</p>
+<p>E o <code>require</code>? Num projeto com <code>"type": "module"</code> ele <strong>não
+existe</strong> nos seus arquivos: o Node não define a função, e chamá-la dá <code>ReferenceError:
+require is not defined in ES module scope</code>. Para carregar um pacote CommonJS de dentro de um módulo
+ES, use <code>import</code> — o Node se encarrega da conversão. O contrário (ES de dentro de CommonJS)
+só com <code>await import('./x.mjs')</code>, que devolve promessa.</p>
+
+<h2>6. Top-level <code>await</code>: o que a caixa não faz</h2>
+<p>Uma das vantagens do módulo ES é poder usar <code>await</code> no topo do arquivo, sem função em
+volta. É o <em>top-level await</em>, e ele é assunto de uma aula inteira do guia. Aqui vale saber onde
+ele vale — e ver o erro de quando não vale:</p>
+<pre class="term">import { readFile } from 'node:fs/promises';
+
+const texto = await readFile('dados/produtos.json', 'utf8');
+console.log('li', texto.length, 'bytes');
+
+$ node tla.js
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O erro é honesto e diz exatamente o problema: <code>await</code> só vale dentro de função
+<code>async</code> ou no topo de um <em>módulo</em> — e este arquivo não está sendo lido como módulo.
+<strong>Na caixa da aula ele nunca está</strong>: o motor transforma o seu texto em CommonJS antes de
+rodar, então o topo do arquivo não é corpo de módulo ES, e o <code>await</code> solto não passa. No Node
+de verdade, com <code>"type": "module"</code> ou a extensão <code>.mjs</code>, esse mesmo código roda.</p>
+<p>O conserto que funciona nos dois mundos é o <code>main()</code> que você já viu nas aulas de
+<code>await</code> — e ele não perde nada em módulo ES:</p>
+<pre class="term">import { readFile } from 'node:fs/promises';
+
+async function main() {
+  const texto = await readFile('dados/produtos.json', 'utf8');
+  console.log('li', texto.length, 'bytes');
+}
+
+main();
+
+$ node tla.js
+li 248 bytes</pre>
+<p>Quando você tiver o projeto com a placa na porta, pode trocar o <code>main()</code> por
+<code>await</code> no topo e apagar a função. A aula <a href="top-level-await.html">Top-level await</a>
+mostra os casos em que isso muda a ordem de carregamento dos módulos — e os cuidados que vêm junto.</p>
+
+<h2>7. O projeto inteiro, com <code>npm start</code></h2>
+<p>Com a placa no lugar, nada mais muda na rotina: o <code>npm start</code> continua chamando
+<code>node app.js</code>, e agora o arquivo é módulo ES.</p>
+<pre class="term">// app.js
+import os from 'node:os';
+
+console.log('Loja da Ana em', os.hostname());
+
+$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana em ana-notebook</pre>
+<p>Repare que o <code>import os from 'node:os'</code> usa default, e funciona: módulos embutidos do Node
+oferecem as duas formas. O que <strong>não</strong> funciona é esquecer o <code>./</code> num arquivo do
+projeto, ou a extensão — os dois primeiros cenários de <em>Quando dá errado</em> são exatamente esses.
+A regra prática para migrar um projeto CommonJS: troque um arquivo por vez, rode
+<code>node arquivo.js</code> depois de cada troca, e deixe para ligar o
+<code>"type": "module"</code> quando todos os arquivos já estiverem prontos — porque a placa vale para a
+pasta inteira de uma vez.</p>
+
+<h2>Formas diferentes de importar e exportar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro combinações, e o que cada uma entrega</caption>
+<thead>
+<tr><th>No módulo</th><th>Quem importa escreve</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>export const x = 1;</code><br><code>export function f() {}</code></td><td><code>import { x, f } from './m.js';</code></td><td>o caso do dia a dia: várias coisas com nome</td></tr>
+<tr><td><code>export default function (…) {}</code></td><td><code>import qualquerNome from './m.js';</code></td><td>módulo que faz uma coisa só</td></tr>
+<tr><td><code>export { a as b };</code></td><td><code>import { b } from './m.js';</code></td><td>exportar com outro nome</td></tr>
+<tr><td>várias exportações</td><td><code>import * as m from './m.js';</code></td><td>usar o módulo inteiro como objeto</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>export { a as b }</code> é a forma de renomear na saída sem renomear a variável dentro do
+arquivo — útil quando o nome interno é genérico (<code>total</code>) e o público precisa ser específico
+(<code>totalEmEstoque</code>). A tabela de referência rápida tem a lista completa, incluindo o
+<code>import './efeito.js'</code> que só executa o arquivo sem pegar nada.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>./</code> que faltou</strong>
+<p>O caminho do arquivo local sem o ponto e a barra. O Node entende que é um pacote e procura em
+<code>node_modules</code>:</p>
+<pre class="term">// produtos.js
+export const produtos = ['Caneca', 'Camiseta'];
+
+// app.js
+import { produtos } from 'produtos.js';
+console.log(produtos.length);
+
+$ node app.js
+Error: Cannot find module 'produtos.js'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:22)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia o <code>Require stack</code>: ele mostra quem pediu — o <code>app.js</code> — e é a pista de que
+o problema é de caminho, não de conteúdo. <strong>Como consertar:</strong> escrever
+<code>'./produtos.js'</code>. A regra é curta: arquivo do projeto começa com <code>./</code> (a pasta
+atual) ou <code>../</code> (a pasta de cima); nome sem ponto é pacote instalado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>export default</code> com nome na mesma linha</strong>
+<p>A Ana escreveu a função com nome depois do <code>default</code>. O import não achou o valor principal
+e o que chegou foi <code>undefined</code>:</p>
+<pre class="term">// moeda.js
+export default function reais(valor) {
+  return 'R$ ' + valor.toFixed(2);
+}
+
+// app.js
+import reais from './moeda.js';
+console.log(reais(29.9));
+
+$ node app.js
+TypeError: reais is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>reais is not a function</code> é a tradução de “o que chegou aqui não é função”. Na caixa da
+aula, o <code>export default function</code> com nome não é reconhecido — declare a função e exporte
+depois, ou use função anônima. <strong>Como consertar:</strong>
+<code>function reais(v) { … }</code> seguido de <code>export default reais;</code>, que é a forma aceita
+em qualquer Node. E, no seu projeto, prefira <code>export function reais(…)</code> com
+<code>import { reais }</code>: o nome fica igual dos dois lados e o erro de digitação aparece na
+hora.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome que o módulo não exporta</strong>
+<p>Um erro de digitação no nome importado — <code>precos</code> em vez de <code>produtos</code>. O
+programa não quebra; ele segue com <code>undefined</code>:</p>
+<pre class="term">// produtos.js
+export const produtos = ['Caneca'];
+
+// app.js
+import { precos } from './produtos.js';
+console.log(precos);
+
+$ node app.js
+undefined</pre>
+<p>Esse é o pior tipo de defeito, porque não acusa nada: o <code>undefined</code> viaja pelo programa e
+só aparece três funções depois, como <code>Cannot read properties of undefined</code>. Na caixa da aula
+o valor sai <code>undefined</code>; no Node de verdade, um nome que o módulo não exporta é
+<strong>erro na hora de carregar</strong>, com a lista do que o módulo exporta na mensagem.
+<strong>Como consertar:</strong> conferir o nome no arquivo de origem — ele precisa ser idêntico, com
+maiúscula e acento iguais.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a maiúscula que só quebra no servidor</strong>
+<p>No Mac da Ana o arquivo era <code>Produtos.js</code> e o import funcionava. No servidor Linux, o
+mesmo projeto parou:</p>
+<pre class="term">// produtos.js
+export const produtos = ['Caneca'];
+
+// app.js
+import { produtos } from './Produtos.js';
+console.log(produtos.length);
+
+$ node app.js
+Error: Cannot find module './Produtos.js'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:22)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O arquivo se chama <code>produtos.js</code>; o import pediu <code>Produtos.js</code>. No Linux os
+dois nomes são arquivos diferentes — no macOS, o sistema de arquivos não diferencia maiúscula de
+minúscula e o erro fica escondido. <strong>Como consertar:</strong> usar sempre o nome exato do arquivo,
+minúsculas em arquivos de projeto, e conferir com <code>ls</code> antes de culpar o Node.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Import e export, lado a lado</caption>
+<thead>
+<tr><th>Escrita</th><th>O que faz</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>export const x = 1</code></td><td>exporta com o nome <code>x</code></td><td>vale para <code>let</code>, <code>var</code>, <code>function</code> e <code>class</code></td></tr>
+<tr><td><code>export default valor</code></td><td>exporta como padrão</td><td>um por arquivo; quem importa escolhe o nome</td></tr>
+<tr><td><code>export { a as b }</code></td><td>exporta <code>a</code> com o nome <code>b</code></td><td>pode ficar no fim do arquivo</td></tr>
+<tr><td><code>import { x } from './m.js'</code></td><td>traz o nomeado</td><td><code>./</code> e <code>.js</code> obrigatórios</td></tr>
+<tr><td><code>import x from './m.js'</code></td><td>traz o default</td><td>o nome é escolhido aqui</td></tr>
+<tr><td><code>import * as m from './m.js'</code></td><td>traz tudo num objeto</td><td><code>m.x</code>, <code>m.default</code></td></tr>
+<tr><td><code>import './m.js'</code></td><td>só executa o arquivo</td><td>para efeito colateral (registrar algo)</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual sistema o arquivo usa?</caption>
+<thead>
+<tr><th>Arquivo</th><th>Sistema</th><th>Quem decide</th></tr>
+</thead>
+<tbody>
+<tr><td><code>app.mjs</code></td><td>módulo ES</td><td>a extensão, sempre</td></tr>
+<tr><td><code>app.cjs</code></td><td>CommonJS</td><td>a extensão, sempre</td></tr>
+<tr><td><code>app.js</code> com <code>"type": "module"</code></td><td>módulo ES</td><td>o <code>package.json</code> da pasta</td></tr>
+<tr><td><code>app.js</code> sem <code>type</code></td><td>CommonJS</td><td>o padrão do Node</td></tr>
+<tr><td><code>app.js</code> com <code>"type": "commonjs"</code></td><td>CommonJS</td><td>explícito no <code>package.json</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code></td><td>faltou o <code>./</code></td><td><code>import { x } from './x.js'</code></td></tr>
+<tr><td><code>Cannot find module './X.js'</code></td><td>maiúscula ou nome do arquivo diferente</td><td>conferir com <code>ls</code></td></tr>
+<tr><td><code>TypeError: x is not a function</code></td><td>o default não chegou, ou o nome não existe</td><td>conferir a forma do <code>export</code></td></tr>
+<tr><td><code>undefined</code> onde devia vir um valor</td><td>nome importado que o módulo não exporta</td><td>abrir o módulo e conferir as etiquetas</td></tr>
+<tr><td><code>SyntaxError</code> no <code>import</code></td><td>arquivo <code>.js</code> sem <code>"type": "module"</code></td><td>pôr a placa ou renomear para <code>.mjs</code></td></tr>
+<tr><td><code>ReferenceError: require is not defined</code></td><td><code>require</code> dentro de módulo ES</td><td>trocar por <code>import</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a etiqueta que põe a função na vitrine do módulo:
+<code><input data-answer="export"> function totalEmEstoque(lista) { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete o import do arquivo que está na mesma pasta:
+<code>import { produtos } from '<input data-answer="./produtos.js">';</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que o campo <code>"type": "module"</code> no <code>package.json</code> faz?</p>
+<label><input type="radio" name="q1"> Transforma só o <code>app.js</code> em módulo ES</label>
+<label><input type="radio" name="q1"> Instala o sistema de módulos no projeto</label>
+<label><input type="radio" name="q1"> Faz todo <code>.js</code> daquela pasta ser módulo ES</label>
+<label><input type="radio" name="q1"> Só vale para arquivos <code>.mjs</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Qual import traz a função <code>join</code> do módulo de caminhos?</p>
+<label><input type="radio" name="q2"> <code>import join from 'node:path';</code></label>
+<label><input type="radio" name="q2"> <code>import { join } from 'node:path';</code></label>
+<label><input type="radio" name="q2"> <code>import * as join from 'node:path';</code></label>
+<label><input type="radio" name="q2"> <code>import 'node:path/join';</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Num arquivo <code>.mjs</code>, o que acontece com <code>require('./x')</code>?</p>
+<label><input type="radio" name="q3"> Dá <code>ReferenceError</code>: <code>require</code> não existe em módulo ES</label>
+<label><input type="radio" name="q3"> Funciona igual ao CommonJS</label>
+<label><input type="radio" name="q3"> Funciona, mas devolve promessa</label>
+<label><input type="radio" name="q3"> Só funciona depois de um <code>export</code></label>
+</div>
+
+<h2>Missão final: importar só o que se usa</h2>
+<p>O programa da Ana importa o módulo <code>os</code> inteiro para chamar uma função só. A caixa abaixo
+funciona, mas imprime a plataforma junto — e a linha não interessa ao relatório. Sua tarefa é importar
+apenas <code>hostname</code>, com import nomeado, e imprimir só a máquina.</p>
+<div class="trynode" data-modo="js" data-goal="texto:maquina: ana-notebook;;nao:plataforma">
+<p class="try-task"><strong>Missão:</strong> troque o import do módulo inteiro por
+<code>import { hostname } from 'node:os'</code> e faça a saída ser apenas
+<code>maquina: ana-notebook</code>.</p>
+<pre class="net">
+import os from 'node:os';
+
+console.log('plataforma:', os.platform());
+console.log('maquina:', os.hostname());
+</pre>
+<pre class="out">
+plataforma: linux
+maquina: ana-notebook
+</pre>
+<pre class="solucao">
+import { hostname } from 'node:os';
+
+console.log('maquina:', hostname());
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O Node entende dois sistemas de módulos: CommonJS (<code>require</code>) e módulo ES (<code>import</code>/<code>export</code>).</li>
+  <li><code>export</code> põe a etiqueta na vitrine; <code>import { nome }</code> pede pelo nome, e o nome tem de ser idêntico.</li>
+  <li><code>export default</code> é o lugar principal do módulo: um por arquivo, e quem importa escolhe o nome.</li>
+  <li><code>import * as m</code> traz o módulo inteiro como objeto; <code>node:</code> marca o que vem embutido no Node.</li>
+  <li>Em módulo ES o caminho precisa de <code>./</code> e da extensão <code>.js</code>; sem o ponto, o Node procura um pacote.</li>
+  <li>A placa que define o sistema é a extensão (<code>.mjs</code>, <code>.cjs</code>) ou <code>"type": "module"</code>, que vale para a pasta inteira.</li>
+  <li>Top-level <code>await</code> só vale em módulo ES; na caixa da aula o arquivo roda como CommonJS, então use <code>async function main()</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESM avançado | Guia Node.js</title>
+<meta name="description" content="ESM avançado no Node.js: o prefixo node:, import * as, export { x as y }, import() dinâmico, import.meta.url e os erros de caminho — com saída real do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>ESM <span class="hl">avançado</span>: endereço, etiqueta e carona</h1>
+<p class="intro">A Ana dividiu a loja em módulos e o programa parou de rodar com
+<code>Cannot find module 'preco.mjs'</code> — o arquivo estava na mesma pasta, o nome estava certo, e mesmo
+assim o Node não achava. Faltava o <code>./</code>: em módulo ES, caminho de arquivo local começa com ponto,
+senão o Node procura um pacote instalado. Esse foi o primeiro de uma série de detalhes que não aparecem nos
+exemplos de tutorial: o prefixo <code>node:</code>, o <code>import * as</code>, o <code>export { x as y }</code>,
+o <code>import()</code> que carrega na hora e o <code>import.meta.url</code> que diz de onde o próprio arquivo
+veio. É o que esta aula cobre — com as limitações da caixa ditas na cara.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o prefixo <code>node:</code> resolve e por que ele existe.</li>
+  <li><code>import * as</code>: o módulo inteiro numa variável.</li>
+  <li><code>export { x as y }</code>: renomear na saída sem renomear a função.</li>
+  <li>Como conviver default e nomeados no mesmo <code>import</code>.</li>
+  <li><code>import()</code> dinâmico: carregar um módulo só quando ele é necessário.</li>
+  <li><code>import.meta.url</code>: o caminho do próprio arquivo.</li>
+  <li>Os três erros de caminho que respondem por quase todo <code>Cannot find module</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: endereço, etiqueta e carona</h2>
+<p>Numa loja, cada produto tem duas coisas: o <strong>endereço</strong> (corredor 3, prateleira B) e a
+<strong>etiqueta</strong> (o nome que o cliente usa). O endereço é do estoque; a etiqueta é do balcão. Dá para
+mudar a etiqueta sem mexer no produto — é o <code>as</code>. E dá para pedir "o corredor 3 inteiro" em vez de
+um item — é o <code>import *</code>.</p>
+<p>Em módulo ES, o endereço é o caminho do arquivo e tem regras duras: começa com <code>./</code> quando é
+arquivo local, leva a extensão, e é sensível a maiúscula. Já o que vem do próprio Node tem um endereço
+especial, com prefixo <code>node:</code>, que não se confunde com nada instalado na pasta.</p>
+<p>A "carona" é o <code>import()</code>: em vez de trazer o módulo na abertura da loja, você chama o motoboy na
+hora em que o cliente pede. Custa uma espera, mas evita carregar o que talvez nunca seja usado.</p>
+
+<h2>1. <code>node:</code> — o prefixo que diz de onde vem</h2>
+<p>Todo módulo embutido pode ser importado com o prefixo <code>node:</code>. O programa abaixo usa dois, e
+mostra que o prefixo não muda o conteúdo, só o endereço:</p>
+<pre class="term">// app.mjs
+import fs from 'node:fs/promises';
+import * as path from 'node:path';
+
+console.log('readFile: ' + typeof fs.readFile);
+console.log('join: ' + path.join('dados', 'produtos.json'));
+
+$ node app.mjs
+readFile: function
+join: dados/produtos.json</pre>
+<p>Sem o prefixo, <code>'fs/promises'</code> também funciona — o Node reconhece o nome do embutido. Com o
+prefixo, funciona <em>sempre</em>, e é isso que importa: se um dia alguém instalar um pacote chamado
+<code>fs</code> ou <code>path</code> no <code>node_modules</code>, o <code>require('fs')</code> pode passar a
+apontar para o pacote, enquanto <code>'node:fs'</code> nunca aponta. Em projeto que precisa durar, o prefixo é
+seguro barato.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>import</code></dt>
+  <dd>A declaração de que este arquivo usa algo de fora. Só vale no topo do módulo e é resolvida antes da
+  primeira linha rodar.</dd>
+  <dt data-n="2"><code>fs</code></dt>
+  <dd>O nome <em>local</em>, escolhido por você. É por ele que o resto do arquivo chama o módulo; nada obriga a
+  ser igual ao nome exportado.</dd>
+  <dt data-n="3"><code>from</code></dt>
+  <dd>Separa o que você quer do endereço de onde vem. Sempre nesta ordem: nomes, <code>from</code>,
+  caminho.</dd>
+  <dt data-n="4"><code>'node:fs/promises'</code></dt>
+  <dd>O endereço. O prefixo <code>node:</code> marca "isto é do Node"; o resto é o módulo e o subcaminho. Para
+  arquivo seu, o endereço começa com <code>./</code> e termina com a extensão.</dd>
+</dl>
+
+<h2>2. <code>import * as</code> — o módulo inteiro numa variável</h2>
+<p>Quando você não sabe (ou não quer listar) o que o outro módulo exporta, o <code>* as</code> traz tudo num
+objeto — o <em>namespace</em> do módulo. Cada export vira uma propriedade:</p>
+<pre class="term">// preco.mjs
+export const imposto = 0.1;
+export function comImposto(preco) {
+  return preco * (1 + imposto);
+}
+
+// app.mjs
+import * as preco from './preco.mjs';
+
+console.log('chaves: ' + Object.keys(preco).join(', '));
+console.log('caneca: ' + preco.comImposto(29.9).toFixed(2));
+
+$ node app.mjs
+chaves: imposto, comImposto
+caneca: 32.89</pre>
+<p><code>Object.keys(preco)</code> lista os nomes exportados, e o acesso é por ponto, como em qualquer objeto.
+Duas utilidades práticas: inspecionar um módulo que você não escreveu, e passar um módulo inteiro como
+parâmetro para uma função de teste.</p>
+<p>O namespace é somente leitura: <code>preco.imposto = 0.5</code> não altera o módulo, lança erro em modo
+estrito. Isso é proposital — o valor é do módulo, não do arquivo que importou.</p>
+
+<h2>3. <code>export { x as y }</code> — renomear na saída</h2>
+<p>Renomear do lado de quem exporta é o jeito de publicar um nome bonito sem renomear a função por dentro. A
+função continua <code>comImpostoDe</code> no arquivo; quem importa vê <code>comImposto</code>:</p>
+<pre class="term">// preco.mjs
+function comImpostoDe(preco) {
+  return preco * 1.1;
+}
+
+export { comImpostoDe as comImposto };
+
+// app.mjs
+import { comImposto } from './preco.mjs';
+
+console.log('caneca: ' + comImposto(29.9).toFixed(2));
+
+$ node app.mjs
+caneca: 32.89</pre>
+<p>É o mesmo <code>as</code> que existe no <code>import</code> — e aqui vale um aviso sobre esta caixa: o
+<code>as</code> do lado do <code>export</code> funciona, o do lado do <code>import</code>
+(<code>import { comImpostoDe as comImposto }</code>) não é aceito pelo motor desta aula, embora seja válido no
+Node de verdade. Use o <code>as</code> na exportação enquanto estiver aqui.</p>
+<p>O <code>export default</code> convive com os nomeados no mesmo arquivo, e o <code>import</code> também: o
+valor padrão vem antes das chaves, sem nome:</p>
+<pre class="term">// moeda.mjs
+export const imposto = 0.1;
+export default { moeda: 'BRL', imposto };
+
+// app.mjs
+import padrao, { imposto } from './moeda.mjs';
+
+console.log('moeda: ' + padrao.moeda);
+console.log('imposto: ' + imposto);
+
+$ node app.mjs
+moeda: BRL
+imposto: 0.1</pre>
+<p>Repare: <code>import padrao, { imposto }</code> — vírgula entre o padrão e as chaves, e o nome do padrão é
+inventado na hora. Cada arquivo pode ter <em>um</em> default e quantos nomeados quiser.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:imposto: 0.1">
+<p class="try-task"><strong>Missão:</strong> o <code>app.mjs</code> importa <code>'preco.mjs'</code> sem o
+<code>./</code>, e o Node procura um pacote com esse nome. Corrija o caminho para que a saída seja
+<code>imposto: 0.1</code>.</p>
+<pre class="net">
+cat &gt; preco.mjs &lt;&lt; 'EOF'
+export const imposto = 0.1;
+EOF
+cat &gt; app.mjs &lt;&lt; 'EOF'
+import { imposto } from 'preco.mjs';
+
+console.log('imposto: ' + imposto);
+EOF
+node app.mjs
+</pre>
+<pre class="out">
+$ cat &gt; preco.mjs &lt;&lt; 'EOF'
+$ cat &gt; app.mjs &lt;&lt; 'EOF'
+$ node app.mjs
+Error: Cannot find module 'preco.mjs'
+Require stack:
+- /home/ana/loja/app.mjs
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.mjs:3:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; preco.mjs &lt;&lt; 'EOF'
+export const imposto = 0.1;
+EOF
+cat &gt; app.mjs &lt;&lt; 'EOF'
+import { imposto } from './preco.mjs';
+
+console.log('imposto: ' + imposto);
+EOF
+node app.mjs
+</pre>
+</div>
+
+<h2>4. <code>import()</code> dinâmico — o módulo que chega depois</h2>
+<p>O <code>import</code> do topo é resolvido antes de o arquivo rodar. O <code>import()</code> — com parênteses —
+é uma função que devolve uma promessa e carrega o módulo <em>na hora da chamada</em>. Serve para o que é
+grande, raro ou depende de uma decisão:</p>
+<pre class="term">// app.mjs
+import('./preco.mjs').then((m) =&gt; console.log('imposto: ' + m.imposto));
+
+$ node app.mjs
+« nesta caixa, nada é impresso: o import() dinâmico não carrega o módulo</pre>
+<p>A transcrição acima é a saída real do motor desta aula, e ela é vazia — o <code>import()</code> dinâmico não
+é executado aqui. Num Node de verdade, o mesmo arquivo imprime <code>imposto: 0.1</code> depois de carregar o
+módulo, e a promessa resolve com o namespace (o mesmo objeto do <code>import * as</code>). Vale aprender a
+forma, mesmo sem ver o resultado aqui: <code>const m = await import('./preco.mjs')</code> dentro de uma função
+<code>async</code> é o jeito moderno de carregar sob demanda.</p>
+<p>Três usos que justificam a espera: carregar um módulo pesado só quando o usuário pede o recurso; escolher
+entre duas implementações conforme a configuração; e importar um arquivo <code>.mjs</code> de dentro de um
+projeto CommonJS.</p>
+
+<h2>5. <code>import.meta.url</code> — de onde este arquivo veio</h2>
+<p>Em CommonJS existe <code>__dirname</code>, o caminho da pasta do arquivo. Em módulo ES ele não existe: o
+equivalente é <code>import.meta.url</code>, uma URL <code>file://</code> apontando para o próprio arquivo:</p>
+<pre class="term">// app.mjs
+console.log('estou em: ' + import.meta.url);
+
+$ node app.mjs
+SyntaxError: Cannot use 'import.meta' outside a module
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+« num .mjs de verdade, imprime o caminho do arquivo começando com file://</pre>
+<p>Outra limitação da caixa, e o erro é o mesmo que você veria num <code>.js</code> CommonJS de verdade: o
+motor compila todo arquivo como CommonJS, e aí <code>import.meta</code> não existe. Num módulo ES real, a
+saída é o caminho do arquivo — e é por isso que bibliotecas ESM calculam a pasta assim:</p>
+<pre class="term">// pasta.mjs
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const arquivo = fileURLToPath(import.meta.url);
+const pasta = path.dirname(arquivo);
+
+console.log('pasta: ' + pasta);
+console.log('dados: ' + path.join(pasta, 'dados', 'produtos.json'));
+
+$ node pasta.mjs
+SyntaxError: Cannot use 'import.meta' outside a module
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+« num Node de verdade: pasta: /home/ana/loja e depois dados: /home/ana/loja/dados/produtos.json</pre>
+<p>A dupla <code>fileURLToPath</code> + <code>path.dirname</code> é o padrão para achar arquivos de dados a
+partir do código, sem depender da pasta de onde o programa foi chamado. Guarde a forma: em ESM não há
+<code>__dirname</code>, e sim <code>import.meta.url</code> convertido.</p>
+
+<h2>Formas diferentes de trazer um valor de outro módulo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar</caption>
+<thead>
+<tr><th>Sintaxe</th><th>Traz</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>import x from './m.mjs'</code></td><td>o default</td><td>módulo que faz uma coisa só</td></tr>
+<tr><td><code>import { a, b } from './m.mjs'</code></td><td>os nomeados listados</td><td>o caso geral</td></tr>
+<tr><td><code>import * as m from './m.mjs'</code></td><td>o namespace inteiro</td><td>inspecionar ou repassar o módulo</td></tr>
+<tr><td><code>import padrao, { a } from './m.mjs'</code></td><td>default + nomeados</td><td>módulo com valor principal e auxiliares</td></tr>
+<tr><td><code>await import('./m.mjs')</code></td><td>o namespace, sob demanda</td><td>carregar só quando for usado</td></tr>
+<tr><td><code>import 'node:fs'</code></td><td>nada, só executa o módulo</td><td>módulo que só registra efeito</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: faltou o <code>./</code></strong>
+<p>Sem o ponto, o Node trata o texto como nome de <em>pacote</em> e procura em <code>node_modules</code>. O
+arquivo ao lado do <code>app.mjs</code> não é procurado:</p>
+<pre class="term">// preco.mjs
+export const imposto = 0.1;
+
+// app.mjs
+import { imposto } from 'preco.mjs';
+
+console.log('imposto: ' + imposto);
+
+$ node app.mjs
+Error: Cannot find module 'preco.mjs'
+Require stack:
+- /home/ana/loja/app.mjs
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.mjs:3:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A dica está no <code>Require stack</code>: o Node listou o arquivo que fez o pedido e não achou o alvo.
+Como consertar: <code>'./preco.mjs'</code>. A regra é curta — caminho local começa com <code>./</code> (ou
+<code>../</code>), sempre.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome do arquivo está errado</strong>
+<p>Aqui o <code>./</code> está lá e o arquivo não existe — nome trocado, pasta errada ou extensão faltando.
+O erro é o mesmo, e é isso que confunde:</p>
+<pre class="term">// app.mjs
+import { imposto } from './precos.mjs';
+
+console.log('imposto: ' + imposto);
+
+$ node app.mjs
+Error: Cannot find module './precos.mjs'
+Require stack:
+- /home/ana/loja/app.mjs
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.mjs:3:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Como consertar: conferir o nome letra por letra, inclusive maiúscula e a extensão <code>.mjs</code>. No
+Node de verdade, a mensagem é <code>ERR_MODULE_NOT_FOUND</code>; a informação é a mesma — o caminho pedido,
+por extenso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome importado não é o nome exportado</strong>
+<p>O módulo exporta <code>comImpostoDe</code>; o <code>app.mjs</code> pede <code>comImposto</code>. Nesta caixa
+o valor chega <code>undefined</code> e o erro só aparece na hora de chamar:</p>
+<pre class="term">// preco.mjs
+export function comImpostoDe(preco) {
+  return preco * 1.1;
+}
+
+// app.mjs
+import { comImposto } from './preco.mjs';
+
+console.log('caneca: ' + comImposto(29.9).toFixed(2));
+
+$ node app.mjs
+TypeError: comImposto is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.mjs:5:26)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Como consertar: importar o nome de verdade, ou publicar um apelido com
+<code>export { comImpostoDe as comImposto }</code>. No Node de verdade esse erro é ainda mais cedo e mais
+explícito: ele nem deixa o programa rodar, e diz que o módulo não fornece esse nome.</p>
+</div>
+
+<h2>O que esta caixa não faz (e o Node faz)</h2>
+<p>Esta caixa é um simulador, e o suporte a módulos dela é parcial. A tabela abaixo é o que você vai encontrar
+ao testar aqui, comparado com um Node instalado — nenhuma das linhas é regra de ESM, são limites do
+simulador:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Limites do motor desta aula</caption>
+<thead>
+<tr><th>Recurso</th><th>Nesta caixa</th><th>Num Node de verdade</th></tr>
+</thead>
+<tbody>
+<tr><td><code>import()</code> dinâmico</td><td>não carrega: nada é impresso</td><td>carrega o módulo e devolve o namespace</td></tr>
+<tr><td><code>import.meta.url</code></td><td><code>SyntaxError: Cannot use 'import.meta' outside a module</code></td><td>a URL <code>file://</code> do arquivo</td></tr>
+<tr><td><code>export * from './m.mjs'</code></td><td><code>SyntaxError: Unexpected token 'export'</code></td><td>reexporta todos os nomeados</td></tr>
+<tr><td><code>import { a as b }</code></td><td><code>SyntaxError: Unexpected identifier 'as'</code></td><td>aceito</td></tr>
+<tr><td><code>export default function nomeada()</code></td><td><code>TypeError</code> ao chamar</td><td>aceito</td></tr>
+<tr><td><code>await</code> no topo do <code>.mjs</code></td><td><code>SyntaxError</code></td><td>roda (veja <a href="top-level-await.html">top-level await</a>)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do ESM avançado</caption>
+<thead>
+<tr><th>Peça</th><th>Para que serve</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node:</code></td><td>marcar módulo embutido</td><td><code>'node:fs/promises'</code></td></tr>
+<tr><td><code>* as</code></td><td>trazer o namespace</td><td><code>import * as preco from './preco.mjs'</code></td></tr>
+<tr><td><code>{ x as y }</code></td><td>renomear na exportação</td><td><code>export { comImpostoDe as comImposto }</code></td></tr>
+<tr><td><code>export default</code></td><td>o valor principal do módulo</td><td><code>export default { moeda: 'BRL' }</code></td></tr>
+<tr><td><code>import()</code></td><td>carregar sob demanda</td><td><code>const m = await import('./preco.mjs')</code></td></tr>
+<tr><td><code>import.meta.url</code></td><td>o caminho do próprio arquivo</td><td><code>fileURLToPath(import.meta.url)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'preco.mjs'</code></td><td>faltou <code>./</code></td><td><code>'./preco.mjs'</code></td></tr>
+<tr><td><code>Cannot find module './precos.mjs'</code></td><td>nome, pasta ou extensão errados</td><td>conferir letra por letra</td></tr>
+<tr><td><code>X is not a function</code></td><td>nome importado não é o exportado</td><td>importar o nome certo ou usar <code>as</code></td></tr>
+<tr><td><code>require is not defined</code></td><td><code>require</code> dentro de <code>.mjs</code></td><td><code>import</code> (no Node real)</td></tr>
+<tr><td><code>__dirname is not defined</code></td><td>ESM não tem <code>__dirname</code></td><td><code>import.meta.url</code> + <code>fileURLToPath</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual operador traz o módulo inteiro para uma variável?
+<code>import <input data-answer="* as preco|* as"> from './preco.mjs';</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual palavra publica <code>comImpostoDe</code> com o nome <code>comImposto</code>?
+<code>export { comImpostoDe <input data-answer="as"> comImposto };</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que <code>import { x } from 'preco.mjs'</code> falha e <code>'./preco.mjs'</code>
+funciona?</p>
+<label><input type="radio" name="q1"> Porque a extensão é opcional em CommonJS</label>
+<label><input type="radio" name="q1"> Porque sem <code>./</code> o Node procura um pacote em <code>node_modules</code></label>
+<label><input type="radio" name="q1"> Porque letras maiúsculas não funcionam em ESM</label>
+<label><input type="radio" name="q1"> Porque <code>mjs</code> não é uma extensão válida</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que o <code>import()</code> dinâmico devolve?</p>
+<label><input type="radio" name="q2"> O valor default, direto</label>
+<label><input type="radio" name="q2"> Nada, só executa o módulo</label>
+<label><input type="radio" name="q2"> Uma promessa do namespace do módulo</label>
+<label><input type="radio" name="q2"> Uma string com o caminho do arquivo</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Para que serve <code>'node:'</code> antes do nome do módulo?</p>
+<label><input type="radio" name="q3"> Garantir que é o módulo embutido, e não um pacote de mesmo nome</label>
+<label><input type="radio" name="q3"> Acelerar o carregamento</label>
+<label><input type="radio" name="q3"> Indicar que o módulo é assíncrono</label>
+<label><input type="radio" name="q3"> Permitir <code>require</code> dentro de <code>.mjs</code></label>
+</div>
+
+<h2>Missão final: publicar com outro nome</h2>
+<p>O <code>preco.mjs</code> só exporta <code>comImpostoDe</code>, e o <code>app.mjs</code> chama
+<code>comImposto</code>. Publique a função com o nome que o app espera, sem renomear a função dentro do
+módulo:</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:caneca 32.89">
+<p class="try-task"><strong>Missão:</strong> acrescente a linha de exportação no <code>preco.mjs</code> —
+<code>export { comImpostoDe as comImposto };</code> — para que a saída seja <code>caneca 32.89</code>.</p>
+<pre class="net">
+cat &gt; preco.mjs &lt;&lt; 'EOF'
+export function comImpostoDe(preco) {
+  return preco * 1.1;
+}
+EOF
+cat &gt; app.mjs &lt;&lt; 'EOF'
+import { comImposto } from './preco.mjs';
+
+console.log('caneca ' + comImposto(29.9).toFixed(2));
+EOF
+node app.mjs
+</pre>
+<pre class="out">
+$ cat &gt; preco.mjs &lt;&lt; 'EOF'
+$ cat &gt; app.mjs &lt;&lt; 'EOF'
+$ node app.mjs
+TypeError: comImposto is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.mjs:5:25)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; preco.mjs &lt;&lt; 'EOF'
+function comImpostoDe(preco) {
+  return preco * 1.1;
+}
+
+export { comImpostoDe as comImposto };
+EOF
+cat &gt; app.mjs &lt;&lt; 'EOF'
+import { comImposto } from './preco.mjs';
+
+console.log('caneca ' + comImposto(29.9).toFixed(2));
+EOF
+node app.mjs
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Caminho de arquivo local em ESM começa com <code>./</code> e leva a extensão; sem o ponto, o Node
+  procura um pacote instalado.</li>
+  <li><code>node:</code> marca o módulo embutido e protege contra um pacote de mesmo nome no
+  <code>node_modules</code>.</li>
+  <li><code>import * as m</code> traz o namespace; cada export vira uma propriedade somente leitura.</li>
+  <li><code>export { x as y }</code> publica a função com outro nome sem renomeá-la dentro do arquivo.</li>
+  <li>O <code>import()</code> dinâmico carrega sob demanda e devolve uma promessa do namespace — nesta caixa
+  ele não roda.</li>
+  <li><code>import.meta.url</code> substitui <code>__dirname</code> em ESM, com
+  <code>fileURLToPath</code> + <code>path.dirname</code>.</li>
+  <li>Os limites do motor desta aula (import dinâmico, <code>import.meta</code>, <code>export * from</code>,
+  <code>import { x as y }</code>) são do simulador, não do Node.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

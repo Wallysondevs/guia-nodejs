@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Módulos próprios | Guia Node.js</title>
+<meta name="description" content="Como dividir o programa da Ana em módulos próprios: pasta lib, módulo de dados com require de JSON, estado compartilhado, __dirname e quando vale a pena separar.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Módulos <span class="hl">próprios</span></h1>
+<p class="intro">O <code>app.js</code> da Ana virou um arquivo de trezentas linhas que fazia três coisas ao
+mesmo tempo: lia os produtos, calculava preço com imposto e imprimia o resumo. Mexer no imposto exigia abrir
+o arquivo no meio de tudo, e um erro de vírgula na parte de preço derrubava até a leitura dos dados. Ela já
+sabe o que é <code>module.exports</code> e como o <code>require</code> acha o caminho; o que falta é a
+decisão mais difícil, que não é de sintaxe: <strong>o que vai em cada módulo</strong>. Nesta aula o projeto
+da Ana é dividido em três arquivos com a mesma saída de antes.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como reconhecer as responsabilidades que estão misturadas num arquivo grande.</li>
+  <li>A pasta <code>lib/</code> e o que costuma ficar em cada lugar do projeto.</li>
+  <li>Um módulo de dados que carrega o JSON uma vez e oferece funções prontas.</li>
+  <li>Um módulo com estado guardado, compartilhado por quem o carrega.</li>
+  <li>Por que <code>path.resolve(__dirname, …)</code> faz o módulo achar o próprio arquivo.</li>
+  <li>Quando <strong>não</strong> dividir: o módulo que só existe para chamar outro.</li>
+  <li>O que fazer quando dois módulos se pedem ao mesmo tempo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa de ferramentas com gavetas</h2>
+<p>A oficina do pai da Ana tem uma caixa de ferramentas com gavetas etiquetadas: “parafusos”, “chaves de
+fenda”, “fitas”. Para trocar um parafuso, ele abre <em>uma</em> gaveta, pega o que precisa e fecha. Ninguém
+despeja a caixa inteira na bancada — e quando uma gaveta emperra, o resto da caixa continua servindo. A
+etiqueta é o que permite achar sem abrir: quem conhece a oficina sabe que a fita está na gaveta “fitas”.</p>
+<p>Um projeto em Node é essa caixa. Cada arquivo é uma gaveta etiquetada pelo nome, com uma
+responsabilidade só: preço, estoque, carrinho. Você abre a gaveta que precisa com o <code>require</code>, e
+o que está dentro dela continua lá. Mas há uma diferença importante em relação à caixa de verdade: a gaveta
+<em>lembra</em> o que tem dentro. Se você guardar uma caneca no carrinho e o seu colega abrir a mesma gaveta
+depois, ele vê a caneca — porque existe uma só gaveta, não uma cópia por pessoa.</p>
+<p>O trabalho desta aula é etiquetar: olhar para o arquivo único da Ana e responder “o que é uma
+responsabilidade?”. A regra que guia tudo: <strong>se para testar uma regra você precisa abrir a loja
+inteira, a regra está na gaveta errada</strong>.</p>
+
+<h2>1. O problema: um arquivo que faz três trabalhos</h2>
+<p>Este é o programa da Ana antes da divisão — tudo dentro de <code>app.js</code>, funcionando:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+function comTaxa(valor) {
+  return valor * 1.1;
+}
+
+const total = produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+console.log('Itens: ' + produtos.length);
+console.log('Na prateleira: R$ ' + total.toFixed(2));
+console.log('Com taxa: R$ ' + comTaxa(total).toFixed(2));
+
+$ node app.js
+Itens: 3
+Na prateleira: R$ 1054.30
+Com taxa: R$ 1159.73</pre>
+<p>A saída está certa, e é por isso que o problema demora a aparecer. Três responsabilidades convivem no
+mesmo lugar: a <em>lista de produtos</em> (que já existe em <code>dados/produtos.json</code> e foi copiada
+para cá), a <em>regra do imposto</em> (<code>comTaxa</code>) e o <em>programa que usa as duas</em>. Quem
+mexer na regra precisa ler o arquivo até a sétima linha para achar o começo dela; quem quiser a lista de produtos em
+outro programa copia as três primeiras linhas de novo — e volta o problema da aula de <a
+href="commonjs.html">CommonJS</a>, agora por outro motivo.</p>
+<p>O primeiro passo não é escrever módulo nenhum: é <strong>nomear</strong> as três coisas. Uma lê e formata
+dados (vamos chamar de <code>estoque</code>), outra calcula preço (<code>preco</code>) e a terceira
+coordena e imprime (<code>app</code>). Três nomes, três arquivos.</p>
+
+<h2>2. A primeira divisão: a pasta <code>lib/</code></h2>
+<p>Os dois módulos que não são o programa principal vão para uma pasta chamada <code>lib/</code> — de
+<em>library</em>, biblioteca. É a convenção mais comum: <code>app.js</code> na raiz, o resto em
+<code>lib/</code>. O programa principal passa a ser curto, e cada gaveta fica com uma etiqueta:</p>
+<pre class="term">// lib/preco.js
+function comTaxa(valor) {
+  return valor * 1.1;
+}
+module.exports = { comTaxa };
+
+// lib/estoque.js
+const produtos = require('../dados/produtos.json');
+function total() {
+  return produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+}
+module.exports = { produtos, total };
+
+// app.js
+const { comTaxa } = require('./lib/preco');
+const { produtos, total } = require('./lib/estoque');
+console.log('Itens: ' + produtos.length);
+console.log('Na prateleira: R$ ' + total().toFixed(2));
+console.log('Com taxa: R$ ' + comTaxa(total()).toFixed(2));
+
+$ ls lib
+estoque.js  preco.js
+$ node app.js
+Itens: 3
+Na prateleira: R$ 1054.30
+Com taxa: R$ 1159.73</pre>
+<p>Mesma saída de antes, três arquivos, e a pasta nova aparece na listagem. Vale abrir a anatomia de um
+arquivo de módulo, porque a ordem das partes não é acidental:</p>
+<dl class="anatomy">
+  <dt data-n="1">os <code>require</code> no topo</dt>
+  <dd>Tudo o que o módulo precisa de fora vem primeiro. Assim quem abre o arquivo sabe na primeira linha do
+  que ele depende — e o Node executa essas linhas antes de qualquer outra coisa.</dd>
+  <dt data-n="2">as funções e os dados no meio</dt>
+  <dd>O trabalho em si. Em <code>lib/estoque.js</code>, a constante <code>produtos</code> vem de um
+  <code>require</code> de JSON e a função <code>total</code> usa essa lista. Nada disso é visível de
+  fora.</dd>
+  <dt data-n="3">o <code>module.exports</code> no fim</dt>
+  <dd>A etiqueta do conteúdo: exatamente o que a gaveta entrega. No fim, e não no meio, porque as funções
+  precisam existir antes de serem exportadas; e curto, porque exportar tudo é o mesmo que não ter
+  gaveta.</dd>
+</dl>
+<p>Repare no caminho dentro de <code>lib/estoque.js</code>: <code>require('../dados/produtos.json')</code>.
+O <code>..</code> sobe de <code>lib/</code> para a raiz, e daí desce em <code>dados/</code>. Como todo
+caminho relativo do <code>require</code>, ele é lido a partir da pasta <em>do arquivo</em> — por isso
+escrever <code>'./dados/produtos.json'</code> ali daria <code>Cannot find module</code> (a aula <a
+href="require.html">require</a> explica a regra inteira).</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Frete: R$ 10.00">
+<p class="try-task"><strong>Missão:</strong> o <code>app.js</code> já pede <code>./lib/frete</code>, mas a
+gaveta não existe — falta criar a pasta <code>lib</code> e o módulo com a função. Faça a saída ser
+<code>Frete: R$ 10.00</code> para um peso de 4 quilos.</p>
+<pre class="net">
+cat &gt; app.js &lt;&lt; 'EOF'
+const frete = require('./lib/frete');
+console.log('Frete: R$ ' + frete(4).toFixed(2));
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+Error: Cannot find module './lib/frete'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+mkdir lib
+cat &gt; lib/frete.js &lt;&lt; 'EOF'
+const TAXA = 2.5;
+module.exports = function (peso) {
+  return peso * TAXA;
+};
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const frete = require('./lib/frete');
+console.log('Frete: R$ ' + frete(4).toFixed(2));
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>3. O módulo de dados: o JSON vira gaveta também</h2>
+<p>A lista de produtos estava copiada dentro do código. Tirá-la de lá é a divisão mais lucrativa, porque o
+dado já existe num arquivo — <code>dados/produtos.json</code> — e o <code>require</code> lê JSON direto.
+O módulo fica sendo o único lugar que sabe o nome do arquivo e o formato dele:</p>
+<pre class="term">// lib/produtos.js
+const produtos = require('../dados/produtos.json');
+
+function achar(nome) {
+  return produtos.find((p) =&gt; p.nome === nome);
+}
+module.exports = { produtos, achar };
+
+// app.js
+const { produtos, achar } = require('./lib/produtos');
+console.log(produtos.length + ' produtos carregados');
+console.log(achar('Camiseta'));
+
+$ node app.js
+3 produtos carregados
+{ id: 2, nome: 'Camiseta', preco: 59.9, estoque: 5 }</pre>
+<p>O <code>app.js</code> agora não sabe que existe JSON nem <code>dados/</code>: ele pede “os produtos” e
+“ache a Camiseta”. Essa é a divisão bem-feita — o nome do arquivo, o caminho e o formato ficam
+<strong>dentro</strong> da gaveta. No dia em que os produtos vierem de um banco de dados, só
+<code>lib/produtos.js</code> muda; o resto do programa continua igual.</p>
+<p>Repare também no <code>find</code>: a função <code>achar</code> devolve o objeto inteiro do produto
+encontrado, com as quatro propriedades que vieram do JSON. O <code>require</code> já converteu o texto em
+array de objetos na primeira carga — não há <code>JSON.parse</code> em lugar nenhum.</p>
+
+<h2>4. A gaveta que guarda estado: o carrinho</h2>
+<p>Nem todo módulo é um conjunto de funções puras. O carrinho precisa <em>lembrar</em> o que já foi
+colocado, e essa memória vive dentro do módulo. Como o módulo roda uma vez só, todo mundo que o carrega
+enxerga o mesmo carrinho:</p>
+<pre class="term">// carrinho.js
+const itens = [];
+module.exports = {
+  add(nome) { itens.push(nome); },
+  lista() { return itens; }
+};
+
+// a.js
+require('./carrinho').add('Caneca');
+
+// app.js
+require('./a');
+require('./carrinho').add('Camiseta');
+console.log(require('./carrinho').lista());
+
+$ node app.js
+[ 'Caneca', 'Camiseta' ]</pre>
+<p>O <code>a.js</code> colocou a <em>Caneca</em> e o <code>app.js</code> colocou a <em>Camiseta</em>, mas o
+array saiu com as duas. É o cache da aula de <a href="require.html">require</a> trabalhando a favor: as três
+chamadas de <code>require('./carrinho')</code> devolvem o mesmo objeto, e o array <code>itens</code> é
+criado uma vez, na primeira. Se o <code>carrinho.js</code> fosse carregado de novo a cada
+<code>require</code>, cada arquivo teria um carrinho e a loja venderia duas vezes o mesmo item.</p>
+<p>O preço dessa escolha é a memória compartilhada: qualquer módulo que peça <code>./carrinho</code> pode
+esvaziar o carrinho dos outros. Por isso os módulos com estado costumam expor poucas funções
+(<code>add</code>, <code>lista</code>) e esconder o array — a gaveta abre, mas não deixa virar a caixa do
+avesso.</p>
+
+<h2>5. O módulo que precisa do próprio endereço</h2>
+<p>Quando o módulo lê um arquivo, ele esbarra numa pergunta: relativo a quê? A resposta fácil é
+<code>'dados/produtos.json'</code>, e ela funciona — desde que o comando seja digitado na raiz do projeto.
+Mude de pasta e o mesmo módulo procura no lugar errado:</p>
+<pre class="term">// lib/relatorio.js
+const path = require('node:path');
+const arquivo = path.join('dados', 'produtos.json');
+module.exports = { arquivo };
+
+// app.js
+const { arquivo } = require('./lib/relatorio');
+console.log(arquivo);
+
+$ node app.js
+dados/produtos.json</pre>
+<p>O caminho que saiu é o mesmo texto, não importa onde o módulo esteja: <code>dados/produtos.json</code>.
+Quem abre esse texto é o sistema operacional, a partir da pasta em que o programa foi chamado. Como o terminal da caixa
+sempre começa em <code>/home/ana/loja</code>, aqui ele funciona — e é justamente por isso que esse defeito
+viaja até a produção: no computador da Ana também funciona, até o dia em que o backup roda de outra pasta.</p>
+<p>A versão que não depende de onde o comando foi digitado usa <code>__dirname</code>, a pasta do próprio
+módulo, e <code>path.resolve</code>, que devolve o caminho absoluto já sem os <code>..</code>:</p>
+<pre class="term">// lib/relatorio.js
+const path = require('node:path');
+const arquivo = path.resolve(__dirname, '..', 'dados', 'produtos.json');
+module.exports = { arquivo };
+
+// app.js
+const { arquivo } = require('./lib/relatorio');
+console.log(arquivo);
+
+$ node app.js
+/home/ana/loja/dados/produtos.json</pre>
+<p>Agora o módulo sabe onde ele mesmo está, não importa de onde foi chamado. <code>path.resolve</code>
+resolve os <code>..</code> e entrega o caminho final; <code>path.join</code> serve para o caso sem
+<code>..</code>, como <code>path.join(__dirname, 'dados', 'produtos.json')</code> dentro do
+<code>app.js</code>. A regra prática: <strong>todo <code>readFileSync</code> dentro de
+<code>lib/</code> começa com <code>__dirname</code></strong>. O assunto completo está em <a
+href="caminhos.html">Caminhos</a>.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:/home/ana/loja/dados/produtos.json">
+<p class="try-task"><strong>Missão:</strong> o módulo em <code>lib/</code> monta o caminho relativo e por
+isso imprime <code>dados/produtos.json</code>. Monte o caminho a partir da pasta do próprio módulo e imprima
+o endereço completo: <code>/home/ana/loja/dados/produtos.json</code>.</p>
+<pre class="net">
+mkdir lib
+cat &gt; lib/relatorio.js &lt;&lt; 'EOF'
+const path = require('node:path');
+const arquivo = path.join('dados', 'produtos.json');
+module.exports = { arquivo };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { arquivo } = require('./lib/relatorio');
+console.log(arquivo);
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ mkdir lib
+$ cat &gt; lib/relatorio.js &lt;&lt; 'EOF'
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+dados/produtos.json
+</pre>
+<pre class="solucao">
+mkdir lib
+cat &gt; lib/relatorio.js &lt;&lt; 'EOF'
+const path = require('node:path');
+const arquivo = path.resolve(__dirname, '..', 'dados', 'produtos.json');
+module.exports = { arquivo };
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const { arquivo } = require('./lib/relatorio');
+console.log(arquivo);
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>6. Quando <strong>não</strong> dividir</h2>
+<p>Dividir demais dá um projeto de trinta gavetas com um parafuso em cada. Três sinais de que a divisão
+passou do ponto:</p>
+<ul>
+  <li><strong>O módulo que só repassa.</strong> Se <code>lib/loja.js</code> tem uma função que só chama
+  <code>preco.comTaxa</code>, ela não é uma gaveta: é uma etiqueta a mais. Exporte a função do lugar
+  original.</li>
+  <li><strong>A dupla que só anda junto.</strong> Se <code>a.js</code> nunca é usado sem <code>b.js</code>,
+  provavelmente os dois são um módulo só, com duas funções.</li>
+  <li><strong>O módulo que precisa de cinco <code>require</code> para fazer uma conta.</strong> Sinal de que
+  ele carrega uma responsabilidade que é de outro lugar — ou de que ele é o programa principal disfarçado
+  de biblioteca.</li>
+</ul>
+<p>O contrapeso é a pergunta do começo: <em>consigo testar essa regra sozinha?</em> A regra do imposto
+mudou? Abrir <code>lib/preco.js</code> e rodar dois exemplos basta. É essa independência que você ganha — e
+ela é o que a aula de <a href="testes.html">Testes</a> vai usar mais tarde, chamando módulos direto, sem
+passar pelo programa inteiro.</p>
+
+<h2>Formas diferentes de dividir o mesmo programa</h2>
+<p>Não existe uma divisão certa; existe a divisão que deixa cada parte testável. A tabela mostra o caminho
+que vai do começo de tudo até a estrutura do projeto da Ana hoje.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro tamanhos de divisão, do menor ao maior</caption>
+<thead>
+<tr><th>Formato</th><th>Como fica</th><th>Bom para</th></tr>
+</thead>
+<tbody>
+<tr><td>um arquivo</td><td>tudo em <code>app.js</code></td><td>rascunho, exemplo de aula, script de 20 linhas</td></tr>
+<tr><td>um arquivo por assunto</td><td><code>preco.js</code>, <code>estoque.js</code>, <code>app.js</code> na raiz</td><td>projeto de 3 a 5 arquivos</td></tr>
+<tr><td>pasta <code>lib/</code></td><td><code>lib/preco.js</code>, <code>lib/estoque.js</code>, <code>app.js</code></td><td>o projeto da Ana: separa “o programa” do “que ele usa”</td></tr>
+<tr><td>pastas por assunto</td><td><code>lib/preco/desconto.js</code>, <code>lib/preco/taxa.js</code></td><td>assunto grande, com várias regras independentes</td></tr>
+</tbody>
+</table>
+</div>
+<p>A estrutura final do projeto da Ana, depois desta aula, é esta — e ela vai aparecer em todas as aulas
+seguintes:</p>
+<pre class="term">loja/
+  app.js          « o programa: lê, usa os módulos, imprime
+  package.json    « nome, versão e os scripts
+  dados/
+    produtos.json « o dado, fora do código
+  lib/
+    preco.js      « a regra do imposto
+    estoque.js    « a lista e os totais
+  node_modules/   « só existe depois de um npm install</pre>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: dois módulos que se pedem</strong>
+<p>O <code>a.js</code> pede o <code>b.js</code> e o <code>b.js</code> pede o <code>a.js</code>. O Node não
+trava: ele entrega ao segundo um objeto <em>pela metade</em>, com o que já tinha sido exportado até
+ali:</p>
+<pre class="term">// a.js
+console.log('a começa');
+exports.nome = 'a';
+const b = require('./b');
+console.log('b disse', b.nome);
+exports.fim = true;
+
+// b.js
+const a = require('./a');
+console.log('a ainda não terminou:', a);
+exports.nome = 'b';
+
+// app.js
+require('./a');
+
+$ node app.js
+a começa
+a ainda não terminou: { nome: 'a' }
+b disse b</pre>
+<p>A ordem da saída é a explicação: <code>a começa</code>, depois <code>a ainda não terminou: { nome: 'a'
+}</code> — o <code>b.js</code> recebeu o <code>a</code> quando ele ainda não tinha a propriedade
+<code>fim</code>. Se o <code>b.js</code> usasse <code>a.fim</code> naquela linha, o valor seria
+<code>undefined</code>. <strong>Como consertar:</strong> quebre o ciclo — o mais comum é o código comum aos
+dois ir para um terceiro módulo (o <code>c.js</code>) que os dois carregam.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>console.log</code> que aparece antes do programa</strong>
+<p>Um <code>console.log</code> deixado no topo de um módulo imprime no momento da carga, que é antes de o
+resto do <code>app.js</code> rodar:</p>
+<pre class="term">// lib/preco.js
+console.log('montando o módulo de preço');
+module.exports = { comTaxa: (v) =&gt; v * 1.1 };
+
+// app.js
+console.log('app começou');
+const preco = require('./lib/preco');
+console.log('app seguiu');
+
+$ node app.js
+app começou
+montando o módulo de preço
+app seguiu</pre>
+<p>A ordem <code>app começou</code> → <code>montando o módulo de preço</code> → <code>app seguiu</code>
+mostra que o <code>require</code> é uma chamada comum, executada na linha em que aparece. Todo código do
+topo do módulo roda ali, uma vez. <strong>Como consertar:</strong> tire o <code>console.log</code> de
+depuração antes de terminar; se ele for um aviso de verdade, deixe para quem chamou decidir se quer ver
+(uma função exportada, chamada só quando precisa).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o módulo devolve objeto e o programa chama como função</strong>
+<p>O módulo exporta <code>{ comTaxa }</code> e o <code>app.js</code> faz <code>preco(100)</code>. O erro
+não é de caminho, é de formato:</p>
+<pre class="term">// preco.js
+module.exports = { comTaxa: (v) =&gt; v * 1.1 };
+
+// app.js
+const preco = require('./preco');
+console.log(preco(100));
+
+$ node app.js
+TypeError: preco is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>TypeError: preco is not a function</code> diz exatamente o que aconteceu: o valor recebido não é
+uma função, é um objeto. <strong>Como consertar:</strong> use a propriedade
+(<code>preco.comTaxa(100)</code>) ou desestruture na entrada
+(<code>const { comTaxa } = require('./preco')</code>). O mesmo erro aparece quando o módulo esquece o
+<code>module.exports</code> e devolve <code>{}</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o módulo que só funciona na pasta certa</strong>
+<p>É o caso da seção 5: <code>path.join('dados', 'produtos.json')</code> dentro de <code>lib/</code>
+funciona no computador da Ana e falha em qualquer automação que rode o programa de outra pasta. O conserto é
+uma linha — <code>path.resolve(__dirname, '..', 'dados', 'produtos.json')</code> — e a regra é fácil de
+lembrar: <strong>caminho de arquivo dentro de módulo começa com <code>__dirname</code></strong>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que costuma ficar em cada lugar do projeto</caption>
+<thead>
+<tr><th>Lugar</th><th>O que fica</th><th>O que não fica</th></tr>
+</thead>
+<tbody>
+<tr><td><code>app.js</code></td><td>o programa: coordena e imprime</td><td>regra de preço, lista de produtos</td></tr>
+<tr><td><code>lib/</code></td><td>os módulos reutilizáveis (regra, leitura, formatação)</td><td>o programa principal</td></tr>
+<tr><td><code>dados/</code></td><td>os arquivos de dados (<code>produtos.json</code>)</td><td>código</td></tr>
+<tr><td><code>node_modules/</code></td><td>os pacotes instalados pelo <code>npm</code></td><td>nada escrito por você</td></tr>
+<tr><td><code>package.json</code></td><td>nome, versão, scripts e dependências</td><td>dados da loja</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Funções de caminho usadas nos módulos</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.join(a, b)</code></td><td>as partes com o separador do sistema</td><td>juntar pedaços que já são absolutos</td></tr>
+<tr><td><code>path.resolve(__dirname, '..', 'dados', 'x.json')</code></td><td>o caminho absoluto, sem <code>..</code></td><td>a partir de um módulo em subpasta</td></tr>
+<tr><td><code>__dirname</code></td><td>a pasta do arquivo atual</td><td>todo caminho de arquivo dentro de módulo</td></tr>
+<tr><td><code>__filename</code></td><td>o caminho do arquivo atual</td><td>mensagens de erro e log</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TypeError: x is not a function</code></td><td>o módulo exporta objeto, não função</td><td>usar <code>x.funcao()</code> ou desestruturar</td></tr>
+<tr><td><code>undefined</code> numa propriedade exportada</td><td>o módulo ainda não tinha terminado (ciclo)</td><td>quebrar o ciclo com um terceiro módulo</td></tr>
+<tr><td>mensagem de um módulo impressa antes do programa</td><td><code>console.log</code> no topo do módulo</td><td>tirar, ou exportar uma função de aviso</td></tr>
+<tr><td><code>ENOENT</code> dentro de um módulo em <code>lib/</code></td><td>caminho relativo à pasta do comando</td><td><code>path.resolve(__dirname, …)</code></td></tr>
+<tr><td>estado que “vaza” entre arquivos</td><td>o módulo com estado é um só (cache)</td><td>esperado: esconda o array e exponha funções</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">7. Complete o require do módulo que está em <code>lib/</code>, chamado de dentro do
+<code>app.js</code>: <code>require('<input data-answer="./lib/preco|./lib/preco.js">')</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">8. Complete a chamada que monta o caminho a partir da pasta do próprio módulo:
+<code>path.resolve(<input data-answer="__dirname">, '..', 'dados', 'produtos.json')</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">9. Um módulo em <code>lib/estoque.js</code> faz <code>require('./dados/produtos.json')</code>.
+O que acontece?</p>
+<label><input type="radio" name="q9"> Funciona: o <code>./</code> aponta para a raiz do projeto</label>
+<label><input type="radio" name="q9"> Funciona, mas só depois de um <code>npm install</code></label>
+<label><input type="radio" name="q9"> Dá <code>Cannot find module</code>: o <code>./</code> é a pasta do próprio módulo</label>
+<label><input type="radio" name="q9"> Dá erro de JSON inválido</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">10. Por que o carrinho do <code>carrinho.js</code> é o mesmo nos três arquivos que o
+carregam?</p>
+<label><input type="radio" name="q10"> Porque o Node copia o array para cada arquivo</label>
+<label><input type="radio" name="q10"> Porque o <code>module.exports</code> é global</label>
+<label><input type="radio" name="q10"> Porque o módulo roda uma vez e o objeto devolvido é sempre o mesmo</label>
+<label><input type="radio" name="q10"> Porque o <code>path.resolve</code> normaliza o estado</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">11. Qual é o sinal de que a divisão passou do ponto?</p>
+<label><input type="radio" name="q11"> Um módulo cuja única função chama a de outro módulo</label>
+<label><input type="radio" name="q11"> Um módulo com três funções relacionadas</label>
+<label><input type="radio" name="q11"> Uma pasta <code>lib/</code> com quatro arquivos</label>
+<label><input type="radio" name="q11"> Um módulo que usa <code>__dirname</code></label>
+</div>
+
+<h2>Missão final: o resumo num módulo só</h2>
+<p>A Ana quer o resumo da prateleira vindo de um módulo em <code>lib/</code> — o <code>app.js</code> só
+chama e imprime. O módulo precisa achar o JSON subindo um nível, e devolver uma linha pronta.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:3 produtos, R$ 1054.30">
+<p class="try-task"><strong>Missão:</strong> crie <code>lib/resumo.js</code> exportando uma função que
+carrega <code>../dados/produtos.json</code> e devolve a frase
+<code>3 produtos, R$ 1054.30</code>. O <code>app.js</code> abaixo já está pronto — só falta o módulo.</p>
+<pre class="net">
+cat &gt; app.js &lt;&lt; 'EOF'
+const resumo = require('./lib/resumo');
+console.log(resumo());
+EOF
+node app.js
+</pre>
+<pre class="out">
+$ cat &gt; app.js &lt;&lt; 'EOF'
+$ node app.js
+Error: Cannot find module './lib/resumo'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:16)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+mkdir lib
+cat &gt; lib/resumo.js &lt;&lt; 'EOF'
+const produtos = require('../dados/produtos.json');
+module.exports = function () {
+  const total = produtos.reduce((s, p) =&gt; s + p.preco * p.estoque, 0);
+  return produtos.length + ' produtos, R$ ' + total.toFixed(2);
+};
+EOF
+cat &gt; app.js &lt;&lt; 'EOF'
+const resumo = require('./lib/resumo');
+console.log(resumo());
+EOF
+node app.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Dividir é etiquetar responsabilidades: a regra de preço, o acesso ao dado e o programa que coordena são três coisas.</li>
+  <li>Os módulos reutilizáveis vão para <code>lib/</code>; <code>app.js</code> fica curto e só coordena.</li>
+  <li><code>require('../dados/produtos.json')</code> carrega o dado já convertido, e o caminho é relativo à pasta do módulo.</li>
+  <li>Um módulo que guarda estado (o carrinho) é único: todo mundo que o carrega vê o mesmo objeto.</li>
+  <li><code>path.resolve(__dirname, '..', 'dados', 'produtos.json')</code> faz o módulo achar o próprio arquivo de qualquer pasta.</li>
+  <li>Dividir demais cria gavetas com um parafuso: módulo que só repassa não é módulo.</li>
+  <li>Dois módulos que se pedem recebem um objeto pela metade — o conserto é quebrar o ciclo com um terceiro módulo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

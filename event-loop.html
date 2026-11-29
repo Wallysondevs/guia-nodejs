@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O event loop | Guia Node.js</title>
+<meta name="description" content="O event loop do Node.js explicado com a saída real: por que a ordem dos logs não é a ordem das linhas, nextTick, microtarefas, timers, setImmediate e as fases do loop.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O <span class="hl">event loop</span></h1>
+<p class="intro">A Ana passou a manhã tentando achar um erro que não existia. No programa de fechamento do
+caixa, ela pôs o "fechar o caixa" num <code>setTimeout</code> de zero milissegundo — querendo dizer
+"agora" — e viu a mensagem sair sempre por último, depois de tudo. Ela mexeu nas linhas, reordenou o
+arquivo, salvou de novo — e a ordem continuou a mesma. O culpado não era o código: era o
+<strong>event loop</strong>, o mecanismo que decide o que roda primeiro quando existem várias coisas
+esperando. Nesta aula você vai ver essa fila funcionando, com a saída de verdade de cada programa, e sair
+sabendo prever a ordem da tela sem rodar o programa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o código de baixo roda antes do callback de um <code>setTimeout</code>, mesmo com zero
+  milissegundo.</li>
+  <li>O que é uma <em>pilha</em> única e por que o Node não faz duas coisas ao mesmo tempo.</li>
+  <li>A diferença entre <code>process.nextTick</code>, promessa e <code>setTimeout</code> na ordem
+  da fila.</li>
+  <li>As fases do loop: timers, poll, check e close — e onde o <code>setImmediate</code> entra.</li>
+  <li>Por que <code>await</code> divide a função em duas e o que roda no meio.</li>
+  <li>Como prever a ordem de quatro logs sem contar com a sorte.</li>
+  <li>Os erros que nascem da ordem errada: valor <code>undefined</code>, <code>process.exit</code> e
+  promessa sem <code>catch</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o balcão de uma pessoa só</h2>
+<p>A loja da Ana tem um único atendente e um balcão. Tudo o que o atendente faz — embrulhar, cobrar,
+consultar o preço — é feito <strong>por ele, uma coisa de cada vez</strong>. Ele não embrulha e cobra ao
+mesmo tempo; ele embrulha <em>e depois</em> cobra. Essa é a pilha de execução do JavaScript: uma pilha,
+um dono.</p>
+<p>Só que a loja recebe pedidos que demoram: o cartão passa pela operadora, o fornecedor confirma o preço,
+o cliente vai buscar o troco no carro. Se o atendente ficasse esperando cada um desses, a fila pararia.
+O que ele faz é pegar um <strong>bilhete</strong> com o nome e o que fazer quando a resposta chegar, e
+pregar no mural. Enquanto a resposta não chega, ele atende o próximo. O mural é o <em>event loop</em>: a
+cada volta, ele olha o mural, vê o que já está pronto e executa um bilhete de cada vez.</p>
+<p>E há um detalhe que explica metade dos sustos desta aula: alguns bilhetes não vão para o mural, vão para
+a <strong>mão do atendente</strong>. São os recados do tipo "quando você terminar essa frase, faça isso
+agora" — as <em>microtarefas</em>. Ele nunca volta ao mural com um recado na mão: resolve todos os
+recados primeiro, e só então olha o mural de novo. É por isso que uma promessa sempre fura a fila de um
+<code>setTimeout</code>, mesmo que o <code>setTimeout</code> tenha sido escrito milissegundos antes.</p>
+
+<h2>1. O problema: a ordem da tela não é a ordem do arquivo</h2>
+<p>O programa do fechamento é curto, e a Ana o leu dez vezes. Ele abre o caixa, agenda o fechamento e
+conta o dinheiro. Na tela, o fechamento apareceu por último.</p>
+<pre class="term">console.log('1 abrir o caixa');
+setTimeout(() =&gt; console.log('3 fechar o caixa'), 0);
+console.log('2 contar o dinheiro');
+
+$ node app.js
+1 abrir o caixa
+2 contar o dinheiro
+3 fechar o caixa</pre>
+<p>Nada foi reordenado no arquivo: o Node leu o arquivo de cima para baixo, como sempre. O que aconteceu é
+que a linha do meio <strong>não roda</strong> o que está dentro dela — ela <em>entrega</em> a função ao
+loop e segue em frente. A função fica guardada para depois. É o bilhete no mural: escrever o bilhete não é
+fazer o serviço.</p>
+<p>A segunda parte do susto é o <code>0</code> no fim. Ele não quer dizer "agora": quer dizer "o mais cedo
+possível, mas nunca antes de o programa atual terminar". Um <code>setTimeout</code> de zero milissegundo
+continua sendo um bilhete no mural, e o mural só é consultado quando a pilha está vazia.</p>
+
+<h2>2. Um atendente, um relógio: o loop em ordem</h2>
+<p>Para ver o loop trabalhando, o programa agenda três tarefas com horário e imprime a hora em que cada
+uma realmente rodou. O relógio aqui é o <code>performance.now()</code>, que conta milissegundos desde que o
+processo começou.</p>
+<pre class="term">const agora = () =&gt; Math.round(performance.now());
+
+setTimeout(() =&gt; console.log(agora() + 'ms conferir o caixa'), 100);
+setTimeout(() =&gt; console.log(agora() + 'ms trancar a porta'), 100);
+setTimeout(() =&gt; console.log(agora() + 'ms acender a luz de emergência'), 200);
+console.log(agora() + 'ms começar');
+
+$ node app.js
+0ms começar
+100ms conferir o caixa
+100ms trancar a porta
+200ms acender a luz de emergência</pre>
+<p>Três lições em quatro linhas de saída. O <code>começar</code> saiu em <code>0ms</code>: o script
+principal roda inteiro antes de o loop olhar o mural. Os dois timers de 100 ms saíram no <em>mesmo</em>
+milissegundo, um atrás do outro, na ordem em que foram escritos — a fila respeita a ordem de chegada
+quando o horário empata. E o de 200 ms esperou, de verdade, o relógio chegar lá.</p>
+<p>Repare no que <em>não</em> apareceu: nenhuma linha diz "esperando". O programa não dorme entre um timer e
+outro. Entre 0 ms e 100 ms ele ficou parado, sim — mas parado <em>esperando o próximo evento</em>, e não
+travado. Num servidor, é exatamente nesses vãos que ele atende os outros clientes.</p>
+
+<h2>3. As microtarefas: <code>nextTick</code> e promessa furam a fila</h2>
+<p>Agora entram os recados na mão do atendente. O programa abaixo agenda um timer, uma promessa e um
+<code>process.nextTick</code>, e imprime na ordem em que cada um aparecer.</p>
+<pre class="term">setTimeout(() =&gt; console.log('4 timer'), 0);
+Promise.resolve().then(() =&gt; console.log('3 promessa'));
+process.nextTick(() =&gt; console.log('2 nextTick'));
+console.log('1 script');
+
+$ node app.js
+1 script
+2 nextTick
+3 promessa
+4 timer</pre>
+<p>O <code>timer</code> foi escrito primeiro e saiu por último: ele foi para o mural. O
+<code>nextTick</code> e a promessa foram para a mão do atendente e saíram antes de qualquer coisa do mural —
+nessa ordem, porque o Node drena a fila de <code>nextTick</code> <em>antes</em> da fila de promessas. Duas
+filas de microtarefa, uma antes da outra.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>process</code></dt>
+  <dd>O objeto do processo atual, que você já viu em <a href="process-argv.html">Argumentos</a>. Ele não
+  é um módulo: já existe em qualquer arquivo, sem <code>require</code>.</dd>
+  <dt data-n="2"><code>nextTick(fn)</code></dt>
+  <dd>Coloca <code>fn</code> no começo da fila de microtarefas — a fila que o Node drena primeiro, antes das
+  promessas e antes de voltar ao mural. Não aceita tempo: é sempre "logo depois desta função terminar".</dd>
+  <dt data-n="3"><code>() =&gt; console.log(...)</code></dt>
+  <dd>O recado. Uma função sem argumentos, que o loop chama quando chegar a vez. Se você passar
+  <code>console.log('x')</code> com parênteses, o log roda na hora e o <code>nextTick</code> recebe
+  <code>undefined</code> — e o programa segue sem fazer nada.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:nextTick &gt; promessa &gt; timer">
+<p class="try-task"><strong>Missão:</strong> a ordem aí embaixo está escrita à mão, e por isso está errada.
+Use <code>process.nextTick</code>, <code>Promise.resolve().then</code> e <code>setTimeout</code> para
+registrar cada nome no array <code>ordem</code> no momento em que a tarefa rodar, e imprima o resultado
+quando a última delas terminar. A saída tem de ser <code>nextTick &gt; promessa &gt; timer</code>.</p>
+<pre class="net">
+const ordem = [];
+ordem.push('timer', 'promessa', 'nextTick');
+console.log(ordem.join(' &gt; '));
+</pre>
+<pre class="out">
+timer &gt; promessa &gt; nextTick
+</pre>
+<pre class="solucao">
+const ordem = [];
+
+setTimeout(() =&gt; {
+  ordem.push('timer');
+  console.log(ordem.join(' &gt; '));
+}, 0);
+Promise.resolve().then(() =&gt; ordem.push('promessa'));
+process.nextTick(() =&gt; ordem.push('nextTick'));
+</pre>
+</div>
+
+<h2>4. A fila que se alimenta: <code>nextTick</code> dentro de <code>nextTick</code></h2>
+<p>Um <code>nextTick</code> pode agendar outro. Se a fila de microtarefas é drenada até o fim antes de o
+loop olhar o mural, o que acontece com o recado novo?</p>
+<pre class="term">process.nextTick(() =&gt; {
+  console.log('1 nextTick de fora');
+  process.nextTick(() =&gt; console.log('2 nextTick de dentro'));
+});
+Promise.resolve().then(() =&gt; console.log('3 promessa'));
+
+$ node app.js
+1 nextTick de fora
+2 nextTick de dentro
+3 promessa</pre>
+<p>O de dentro saiu <strong>antes</strong> da promessa, que já estava na fila desde a primeira linha. A fila
+de <code>nextTick</code> não é uma rodada só: o Node a esvazia até não sobrar nada, incluindo o que foi
+colocado lá no meio do caminho. Só depois ele passa para as promessas.</p>
+<p>Isso é útil — dá para adiar a limpeza de um recurso para o fim da operação atual — e é perigoso: um
+<code>nextTick</code> que agenda a si mesmo deixa a fila eterna, e o mural nunca é consultado. O programa
+fica "vivo" e não faz mais nada. Se a sua aplicação trava sem erro e sem log, desconfie de uma
+microtarefa que se reagenda.</p>
+
+<h2>5. As fases: <code>setImmediate</code> e o mural de verdade</h2>
+<p>O mural não é uma lista só: é uma sequência de <em>fases</em>, sempre na mesma ordem. A fase
+<strong>timers</strong> roda os <code>setTimeout</code> vencidos; a <strong>poll</strong> espera e executa
+o I/O (arquivo, rede); a <strong>check</strong> roda os <code>setImmediate</code>. Quando um timer agenda
+outro timer e um immediate ao mesmo tempo, dá para ver a fase de check passando na frente:</p>
+<pre class="term">setTimeout(() =&gt; {
+  console.log('A timer rodando');
+  setImmediate(() =&gt; console.log('B immediate'));
+  setTimeout(() =&gt; console.log('C timer de novo'), 0);
+}, 0);
+
+$ node app.js
+A timer rodando
+B immediate
+C timer de novo</pre>
+<p>O <code>C</code> é um timer de zero milissegundo criado dentro de um timer: ele já está vencido, e
+mesmo assim o <code>B</code> passou na frente. Depois de rodar um callback de timer, o loop não volta para
+a fase de timers — segue para a poll e depois para a check, onde o immediate espera. É essa a diferença
+entre <code>setTimeout(f, 0)</code> e <code>setImmediate(f)</code>: o primeiro só roda quando a fase de
+timers voltar a acontecer, o segundo roda no fim desta mesma volta.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As fases do loop, na ordem em que acontecem</caption>
+<thead>
+<tr><th>Fase</th><th>O que roda</th><th>No código do dia a dia</th></tr>
+</thead>
+<tbody>
+<tr><td>timers</td><td>callbacks de <code>setTimeout</code> e <code>setInterval</code> vencidos</td><td><code>setTimeout(f, 1000)</code></td></tr>
+<tr><td>pending callbacks</td><td>callbacks de sistema adiados (erros de socket, por exemplo)</td><td>quase nunca aparece no seu código</td></tr>
+<tr><td>poll</td><td>espera o I/O e executa o que chegou: arquivo, HTTP, banco</td><td>callback do <code>fs.readFile</code>, requisição HTTP</td></tr>
+<tr><td>check</td><td>callbacks de <code>setImmediate</code></td><td><code>setImmediate(f)</code></td></tr>
+<tr><td>close</td><td>eventos de fechamento (<code>close</code>)</td><td>sockets e streams encerrando</td></tr>
+</tbody>
+</table>
+</div>
+<p>Entre uma fase e outra, e não importa em qual delas você esteja, o Node drena as microtarefas: primeiro
+a fila de <code>nextTick</code>, depois a de promessas. Por isso a promessa sempre aparece antes do timer,
+em qualquer ponto do programa.</p>
+
+<h2>6. O <code>await</code> também é microtarefa</h2>
+<p>Quando você marca uma função com <code>async</code> e usa <code>await</code>, o JavaScript parte a
+função em duas: o pedaço de cima roda na hora, e o de baixo vira uma microtarefa. É a mesma mão do
+atendente — o código de fora continua antes do "depois do await".</p>
+<pre class="term">async function fecharCaixa() {
+  console.log('2 dentro da função');
+  await null;
+  console.log('4 depois do await');
+}
+
+console.log('1 antes');
+fecharCaixa();
+console.log('3 depois da chamada');
+
+$ node app.js
+1 antes
+2 dentro da função
+3 depois da chamada
+4 depois do await</pre>
+<p>A função foi chamada na segunda linha e o <code>3</code> saiu antes do <code>4</code>. O <code>await
+null</code> não espera nada de verdade — não há I/O, não há timer — mas já basta para colocar o resto da
+função no fim da fila de microtarefas. O <code>3</code> estava na pilha principal e terminou primeiro.</p>
+<p>Essa é a fonte de metade dos bugs de ordem em código <code>async</code>: o que está depois do primeiro
+<code>await</code> não roda "em seguida", roda "depois das microtarefas desta volta". Se você precisa que
+algo aconteça antes, chame a função <em>com</em> <code>await</code> e espere; se precisa que algo aconteça
+depois de tudo, o lugar é <code>process.nextTick</code>.</p>
+
+<h2>Formas diferentes de adiar uma função</h2>
+<p>Existem cinco jeitos de dizer "faça isso depois", e cada um entra numa fila diferente. A escolha é
+sobre <em>que fila</em>, não sobre gosto.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual mecanismo usar</caption>
+<thead>
+<tr><th>Forma</th><th>Entra na fila</th><th>Roda</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.nextTick(f)</code></td><td>nextTick</td><td>1º, ao fim da função atual</td><td>adiar um erro ou uma limpeza da API que você está escrevendo</td></tr>
+<tr><td><code>queueMicrotask(f)</code></td><td>promessas</td><td>2º</td><td>adiar sem promessa e sem furar a fila das promessas</td></tr>
+<tr><td><code>Promise.resolve().then(f)</code></td><td>promessas</td><td>2º</td><td>já está no mundo <code>async</code></td></tr>
+<tr><td><code>setTimeout(f, 0)</code></td><td>timers</td><td>3º, na volta seguinte</td><td>esperar "o mais cedo possível", deixar o I/O respirar</td></tr>
+<tr><td><code>setImmediate(f)</code></td><td>check</td><td>varia: no fim da volta atual</td><td>quando o que veio do I/O precisa terminar antes</td></tr>
+</tbody>
+</table>
+</div>
+<p>A regra de bolso: <strong>microtarefa é para o que precisa ser agora-porém-fora-desta-pilha</strong>;
+timer e immediate são para o que pode esperar uma volta inteira. E se a ordem entre
+<code>setTimeout(f, 0)</code> e <code>setImmediate(f)</code> depender do que veio antes, o seu programa está
+frágil: escolha um dos dois e escreva o código para ele.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a função devolve <code>undefined</code> porque o timer não espera</strong>
+<p>Este é o erro que não dá erro nenhum. A Ana queria uma função que calculasse o total e devolvesse o
+número — e "resolveu" a espera com um <code>setTimeout</code>.</p>
+<pre class="term">function totalDaCompra() {
+  let total;
+  setTimeout(() =&gt; { total = 39.8; }, 0);
+  return total;
+}
+console.log('total:', totalDaCompra());
+
+$ node app.js
+total: undefined</pre>
+<p>O <code>return</code> acontece na mesma pilha em que o timer foi agendado; o callback só roda depois. A
+variável <code>total</code> ainda não tinha valor. Como consertar: <strong>quem devolve valor é o callback
+ou a promessa</strong> — a função passa a receber um callback, ou vira <code>async</code> e devolve uma
+promessa que o <code>await</code> espera. Função que espera sem ser <code>async</code> não existe no
+JavaScript.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>process.exit</code> corta a fila</strong>
+<p>A Ana pôs um <code>process.exit(0)</code> no fim do relatório para "garantir" que o programa terminasse.
+A última linha do relatório parou de ser gravada.</p>
+<pre class="term">setTimeout(() =&gt; console.log('gravar o relatório'), 100);
+console.log('encerrando');
+process.exit(0);
+
+$ node app.js
+encerrando</pre>
+<p>O <code>process.exit</code> não espera a fila: ele encerra o processo ali, com o timer ainda no mural.
+O que estava pendente nunca roda. Como consertar: tirar o <code>process.exit</code> e deixar o processo
+terminar sozinho — ele termina quando não sobra nada no loop, o que já é a regra. Se for um erro de
+verdade, use <code>process.exitCode = 1</code>, que marca o código de saída sem cortar a fila.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro dentro do callback derruba o processo</strong>
+<p>Um erro lançado dentro de um callback de timer não tem <code>try/catch</code> em volta, porque quem
+chama a função é o loop, não o seu código.</p>
+<pre class="term">setTimeout(() =&gt; {
+  const pedido = undefined;
+  console.log(pedido.itens.length);
+}, 0);
+console.log('pedido na fila');
+
+$ node app.js
+pedido na fila
+TypeError: Cannot read properties of undefined (reading 'itens')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:22)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>pedido na fila</code> saiu primeiro, como sempre; o erro veio na volta seguinte, quando o loop
+chamou o callback. A mensagem traz arquivo, linha e coluna do ponto exato — aqui, o <code>.itens</code> de
+<code>pedido</code>. Como consertar: <code>try/catch</code> <em>dentro</em> do callback, que é o único lugar
+onde o erro pode ser pego; do lado de fora, o <code>try</code> já terminou quando o problema acontece.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: promessa rejeitada sem <code>catch</code></strong>
+<p>A função <code>async</code> que rejeita sem ninguém esperando não imprime aviso na hora — imprime no
+fim, e com um nome esquisito.</p>
+<pre class="term">async function salvar() {
+  throw new Error('disco cheio');
+}
+salvar();
+console.log('script terminou');
+
+$ node app.js
+script terminou
+UnhandledPromiseRejection: Error: disco cheio</pre>
+<p><code>UnhandledPromiseRejection</code> quer dizer "uma promessa foi rejeitada e ninguém tratou". O
+<code>script terminou</code> saiu antes porque o erro só aparece quando o loop chega na microtarefa. No Node
+de verdade, desde a versão 15, esse caso encerra o processo com código 1. Como consertar: <code>await</code>
+dentro de <code>try/catch</code>, ou <code>.catch()</code> na chamada — nunca deixar a promessa solta.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem roda antes de quem</caption>
+<thead>
+<tr><th>No script principal</th><th>Dentro de um callback (timer ou I/O)</th></tr>
+</thead>
+<tbody>
+<tr><td>script inteiro</td><td>o corpo do callback até o fim</td></tr>
+<tr><td><code>process.nextTick</code> (a fila toda)</td><td><code>process.nextTick</code> (a fila toda)</td></tr>
+<tr><td>promessas e <code>queueMicrotask</code></td><td>promessas e <code>queueMicrotask</code></td></tr>
+<tr><td>timers vencidos</td><td><code>setImmediate</code> (fase de check)</td></tr>
+<tr><td><code>setImmediate</code> (fase de check)</td><td>timers vencidos, na volta seguinte</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>log fora de ordem</td><td>uma das tarefas é callback e a outra é microtarefa</td><td>encadear com <code>await</code> em vez de supor a ordem</td></tr>
+<tr><td><code>undefined</code> onde devia vir o valor</td><td>o valor é preenchido dentro de um callback</td><td>devolver promessa e esperar com <code>await</code></td></tr>
+<tr><td>a última linha do relatório não roda</td><td><code>process.exit</code> no meio da fila</td><td>tirar o <code>exit</code>, usar <code>process.exitCode</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td>promessa rejeitada sem <code>await</code> nem <code>.catch</code></td><td>tratar com <code>try/catch</code></td></tr>
+<tr><td>programa parado, sem erro, sem log</td><td>microtarefa que se reagenda para sempre</td><td>trocar por <code>setImmediate</code> ou revisar a condição de parada</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para que a função rode antes de qualquer promessa:
+<code>process.<input data-answer="nextTick">(() =&gt; limpar());</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função agenda um callback para a fase de check, depois do I/O?
+<code><input data-answer="setImmediate">(() =&gt; conferir());</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Neste programa, qual é a ordem impressa?</p>
+<pre class="term">setTimeout(() =&gt; console.log('a'), 0);
+process.nextTick(() =&gt; console.log('b'));
+Promise.resolve().then(() =&gt; console.log('c'));
+console.log('d');</pre>
+<label><input type="radio" name="q1"> a, b, c, d</label>
+<label><input type="radio" name="q1"> d, c, b, a</label>
+<label><input type="radio" name="q1"> d, b, c, a</label>
+<label><input type="radio" name="q1"> b, d, c, a</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O que <code>setTimeout(f, 0)</code> garante?</p>
+<label><input type="radio" name="q2"> Que <code>f</code> roda imediatamente, no meio do script</label>
+<label><input type="radio" name="q2"> Que <code>f</code> roda na próxima volta do loop, nunca antes de a pilha esvaziar</label>
+<label><input type="radio" name="q2"> Que <code>f</code> roda antes de qualquer promessa</label>
+<label><input type="radio" name="q2"> Que <code>f</code> roda no exato milissegundo zero</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Uma aplicação para de responder, sem erro e sem log. Qual é a causa mais provável?</p>
+<label><input type="radio" name="q3"> O <code>setTimeout</code> de 1000 ms ainda não venceu</label>
+<label><input type="radio" name="q3"> Faltou um <code>console.log</code> no fim</label>
+<label><input type="radio" name="q3"> O Node precisa de reinício para rodar o loop</label>
+<label><input type="radio" name="q3"> Uma microtarefa se reagenda para sempre e o loop nunca chega ao mural</label>
+</div>
+
+<h2>Missão final: o resumo só depois das três tarefas</h2>
+<p>O resumo da Ana tem de sair quando as três tarefas tiverem rodado — nem antes, nem por sorte. A caixa
+abaixo imprime <code>0 tarefas feitas</code>, porque o <code>console.log</code> está no script principal e
+o script principal termina antes de qualquer tarefa. Sua tarefa: fazer o resumo sair só quando a contagem
+chegar a três, imprimindo <code>3 tarefas feitas</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:3 tarefas feitas;;nao:0 tarefas feitas">
+<p class="try-task"><strong>Missão:</strong> mova a impressão para dentro da tarefa que completa a conta —
+quando <code>feitas</code> chegar a 3, imprima <code>3 tarefas feitas</code>. A ordem das três tarefas é a
+da aula: nextTick, promessa e, por último, o timer.</p>
+<pre class="net">
+let feitas = 0;
+const tarefa = () =&gt; { feitas++; };
+
+process.nextTick(tarefa);
+Promise.resolve().then(tarefa);
+setTimeout(tarefa, 10);
+
+console.log(feitas + ' tarefas feitas');
+</pre>
+<pre class="out">
+0 tarefas feitas
+</pre>
+<pre class="solucao">
+let feitas = 0;
+const tarefa = () =&gt; {
+  feitas++;
+  if (feitas === 3) console.log(feitas + ' tarefas feitas');
+};
+
+process.nextTick(tarefa);
+Promise.resolve().then(tarefa);
+setTimeout(tarefa, 10);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O JavaScript roda em uma pilha só: uma coisa de cada vez, e a próxima só quando a atual termina.</li>
+  <li>O <code>event loop</code> é a volta que o Node dá pelo mural: timers, poll, check e close, sempre na mesma ordem.</li>
+  <li>Microtarefas furam a fila dos timers: primeiro toda a fila de <code>process.nextTick</code>, depois as promessas.</li>
+  <li><code>setTimeout(f, 0)</code> não é "agora": é a próxima volta do loop, depois de a pilha esvaziar.</li>
+  <li><code>setImmediate</code> roda na fase de check, depois do I/O da mesma volta; por isso vence o timer de zero dentro de um callback.</li>
+  <li><code>await</code> parte a função em duas: o que vem depois vira microtarefa e roda depois do código que chamou.</li>
+  <li>Ordem errada não dá erro: dá <code>undefined</code>, relatório pela metade e <code>UnhandledPromiseRejection</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

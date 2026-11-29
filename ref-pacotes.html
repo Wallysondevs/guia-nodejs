@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pacotes | Guia Node.js</title>
+<meta name="description" content="Referência de pacotes no Node.js: package.json campo a campo, npm install, npm run, npm ls, semver com ^ e ~ e como ler o pacote do código — com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Pacotes</span>: referência rápida</h1>
+<p class="intro">Consulta, não aula: cada linha traz o arquivo, o campo ou o comando, o que ele faz, um exemplo e a
+<strong>saída que o motor do guia devolveu</strong> no projeto da Ana (<code>/home/ana/loja</code>, Node 20.11.1).
+As colunas são <em>Função · Faz · Exemplo · Resultado · Aula</em>, e a última leva ao capítulo que explica com
+calma. Os transcritos aparecem com o <code>$</code> e o comando como a Ana digitaria.</p>
+<p>Duas convenções. Primeiro: o projeto da Ana tem três arquivos e uma pasta — <code>app.js</code>,
+<code>package.json</code>, <code>dados/produtos.json</code> e <code>dados/</code> —, e é neles que os exemplos
+mexem. Segundo: nesta caixa só <strong>dois pacotes instalam</strong>, <code>picocolors</code> e
+<code>ms</code>; qualquer outro dá 404 de propósito, porque o registro é simulado. O que o npm tem e a caixa não
+simula está na seção 3, com o substituto.</p>
+
+<h2>1. Os arquivos do projeto</h2>
+<p>Um projeto Node é uma pasta com um <code>package.json</code> no meio. Quem manda no resto é ele: o nome, a
+versão, os scripts e a lista de dependências ficam ali, e o <code>node_modules</code> é consequência — pasta
+gerada, que não se edita à mão.</p>
+<pre class="term">$ ls
+app.js  dados/  package.json
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT"
+}</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que existe na pasta</caption>
+<thead>
+<tr><th>Arquivo</th><th>O que é</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>package.json</code></td><td>a identidade e a configuração do projeto</td><td><code>cat package.json</code></td><td><code>"name": "loja-da-ana"</code></td><td><a href="npm-e-package-json.html">npm e package.json</a></td></tr>
+<tr><td><code>app.js</code></td><td>o programa principal, apontado por <code>main</code></td><td><code>node app.js</code></td><td><code>Loja da Ana</code></td><td><a href="primeiro-script.html">O primeiro script</a></td></tr>
+<tr><td><code>node_modules/</code></td><td>os pacotes instalados, um por pasta</td><td><code>ls node_modules</code></td><td><code>picocolors/</code>, depois do install</td><td><a href="dependencias.html">Dependências</a></td></tr>
+<tr><td><code>package-lock.json</code></td><td>trava a versão exata de cada pacote</td><td><code>ls</code></td><td>não aparece — a caixa não cria o lock</td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>dados/</code></td><td>pasta de dados, fora do <code>node_modules</code></td><td><code>cat dados/produtos.json</code></td><td>os três produtos da Ana</td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>package-lock.json</code> é o arquivo que a caixa não gera e o npm de verdade gera sempre: é ele que
+garante que você e o servidor instalem <em>as mesmas</em> versões. Ele não se edita à mão e entra no repositório —
+quem discute isso a sério encontra a resposta em <a href="dependencias.html">Dependências</a>.</p>
+
+<h2>2. O <code>package.json</code> campo a campo</h2>
+<p>Dos campos abaixo, oito estão no arquivo da Ana e quatro são os que aparecem quando o projeto cresce. A coluna
+<em>Resultado</em> mostra o valor real do projeto dela.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos, um por um</caption>
+<thead>
+<tr><th>Campo</th><th>Faz</th><th>Exemplo</th><th>Resultado no projeto da Ana</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>name</code></td><td>o nome do projeto (e do pacote, se publicar)</td><td><code>"name": "loja-da-ana"</code></td><td><code>loja-da-ana</code></td><td><a href="npm-e-package-json.html">npm e package.json</a></td></tr>
+<tr><td><code>version</code></td><td>a versão do projeto, em semver</td><td><code>"version": "1.0.0"</code></td><td><code>1.0.0</code></td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>description</code></td><td>uma frase sobre o que é</td><td><code>"description": "A loja da Ana, em Node.js"</code></td><td><code>A loja da Ana, em Node.js</code></td><td><a href="publicar-pacote.html">Publicar pacote</a></td></tr>
+<tr><td><code>main</code></td><td>o arquivo que o <code>require</code> carrega por padrão</td><td><code>"main": "app.js"</code></td><td><code>app.js</code></td><td><a href="require.html">require</a></td></tr>
+<tr><td><code>scripts</code></td><td>apelidos para comandos, rodados com <code>npm run</code></td><td><code>"start": "node app.js"</code></td><td><code>start</code>, <code>dev</code>, <code>test</code></td><td><a href="scripts.html">Scripts</a></td></tr>
+<tr><td><code>dependencies</code></td><td>o que o programa precisa para rodar</td><td><code>"picocolors": "^1.0.0"</code></td><td>aparece depois do <code>npm install</code></td><td><a href="dependencias.html">Dependências</a></td></tr>
+<tr><td><code>devDependencies</code></td><td>o que só serve para desenvolver e testar</td><td><code>npm install --save-dev x</code></td><td>não aparece no arquivo da Ana</td><td><a href="dependencias.html">Dependências</a></td></tr>
+<tr><td><code>type</code></td><td><code>"module"</code> liga o ESM; sem ele, CommonJS</td><td><code>"type": "module"</code></td><td>não aparece: o projeto é CommonJS</td><td><a href="esm.html">Módulos ES</a></td></tr>
+<tr><td><code>private</code></td><td>impede publicação acidental</td><td><code>"private": true</code></td><td>não aparece</td><td><a href="publicar-pacote.html">Publicar pacote</a></td></tr>
+<tr><td><code>engines</code></td><td>a versão de Node que o projeto espera</td><td><code>"node": "&gt;=20"</code></td><td>não aparece</td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>keywords</code>, <code>author</code>, <code>license</code></td><td>metadados de publicação</td><td><code>"license": "MIT"</code></td><td><code>[]</code>, <code>Ana</code>, <code>MIT</code></td><td><a href="publicar-pacote.html">Publicar pacote</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Três detalhes que evitam confusão. <code>scripts</code> não é código, é texto de terminal: o valor é a linha
+que o npm digita por você. <code>main</code> é o que o <code>require('loja-da-ana')</code> carrega; para
+executar, o que vale é o comando. E <code>dependencies</code> só existe depois da primeira instalação — arquivo
+sem essa chave não está quebrado, está vazio de dependências.</p>
+
+<h2>3. npm no dia a dia</h2>
+<p>Cinco comandos cobrem o uso comum, e todos foram rodados na caixa. A saída do <code>npm install</code> tem
+duas partes: a linha do que foi instalado e a linha da auditoria, que é a checagem de segurança automática.</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos do npm</caption>
+<thead>
+<tr><th>Comando</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm install</code></td><td>instala o que está no <code>package.json</code></td><td><code>npm install</code></td><td><code>up to date, audited 2 packages in 412ms</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>npm install pkg</code></td><td>instala e registra em <code>dependencies</code></td><td><code>npm install picocolors</code></td><td><code>added 1 package, and audited 2 packages in 428ms</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>npm install --save-dev pkg</code></td><td>idem, em <code>devDependencies</code></td><td><code>npm install --save-dev picocolors</code></td><td><code>added 1 package, and audited 2 packages in 428ms</code></td><td><a href="dependencias.html">Dependências</a></td></tr>
+<tr><td><code>npm uninstall pkg</code></td><td>tira o pacote e a linha do <code>package.json</code></td><td><code>npm uninstall picocolors</code></td><td><code>removed 1 package, and audited 1 package in 231ms</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>npm run script</code></td><td>roda o comando do campo <code>scripts</code></td><td><code>npm run start</code></td><td><code>&gt; start</code> e <code>Loja da Ana</code></td><td><a href="scripts.html">Scripts</a></td></tr>
+<tr><td><code>npm test</code></td><td>atalho para <code>npm run test</code></td><td><code>npm test</code></td><td><code>&gt; test</code> e <code>&gt; node --test</code></td><td><a href="testes.html">Testes</a></td></tr>
+<tr><td><code>npm ls</code></td><td>lista o que está instalado</td><td><code>npm ls --depth=0</code></td><td><code>loja-da-ana@1.0.0 /home/ana/loja</code></td><td><a href="dependencias.html">Dependências</a></td></tr>
+</tbody>
+</table>
+</div>
+<pre class="term">$ npm run start
+&gt; start
+&gt; node app.js
+
+Loja da Ana</pre>
+<pre class="term">$ npm ls --depth=0
+loja-da-ana@1.0.0 /home/ana/loja</pre>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ npm uninstall picocolors
+removed 1 package, and audited 1 package in 231ms
+
+found 0 vulnerabilities</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Como ler a saída do <code>npm install</code></caption>
+<thead>
+<tr><th>Linha</th><th>O que significa</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>added 1 package</code></td><td>quantos pacotes entraram no <code>node_modules</code></td><td><code>npm install picocolors</code></td><td><code>added 1 package</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>audited 2 packages</code></td><td>quantos foram checados na auditoria automática</td><td><code>npm install</code></td><td><code>audited 2 packages in 412ms</code></td><td><a href="seguranca-dependencias.html">Segurança</a></td></tr>
+<tr><td><code>found 0 vulnerabilities</code></td><td>nenhum problema conhecido na base pública</td><td><code>npm install picocolors</code></td><td><code>found 0 vulnerabilities</code></td><td><a href="seguranca-dependencias.html">Segurança</a></td></tr>
+<tr><td><code>up to date</code></td><td>nada mudou: o que estava instalado já serve</td><td><code>npm install</code></td><td><code>up to date, audited 2 packages</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>removed 1 package</code></td><td>o <code>uninstall</code> tirou um pacote</td><td><code>npm uninstall picocolors</code></td><td><code>removed 1 package, and audited 1 package in 231ms</code></td><td><a href="npm-install.html">npm install</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O que a caixa não simula: <code>npm ci</code>, <code>npm audit</code> e <code>npm outdated</code> respondem
+<code>Unknown command</code> — eles existem no npm de verdade e são o trio que se usa em servidor e em revisão de
+segurança. E o 404 é de propósito: qualquer pacote fora de <code>picocolors</code> e <code>ms</code> falha
+assim, com o registro simulado explicando o motivo.</p>
+<pre class="term">$ npm install lodash   « o registro não tem esse pacote, de propósito
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/lodash - Not found
+npm error 404
+npm error 404  'lodash@*' is not in this registry.   « o npm explica o 404 e para</pre>
+
+<h2>4. Semver em cinco linhas</h2>
+<p>Versão em Node tem três números separados por ponto: <code>1.0.0</code> é
+<em>maior.menor.correção</em>. O que muda o comportamento da instalação é o enfeite na frente do número, que o npm
+grava sozinho no seu <code>package.json</code>.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As faixas que aparecem no package.json</caption>
+<thead>
+<tr><th>Faixa</th><th>O que aceita</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>^1.0.0</code></td><td>de 1.0.0 até antes de 2.0.0</td><td><code>npm install picocolors</code></td><td>grava <code>"^1.0.0"</code></td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>~1.0.0</code></td><td>de 1.0.0 até antes de 1.1.0</td><td><code>"~1.0.0"</code></td><td>aceita correção, recusa recurso novo</td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>1.0.0</code></td><td>só a versão exata</td><td><code>"1.0.0"</code></td><td>trava tudo</td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>&gt;=1.2.0 &lt;2.0.0</code></td><td>a faixa escrita à mão</td><td><code>"&gt;=1.2.0 &lt;2.0.0"</code></td><td>o npm calcula a maior que caiba</td><td><a href="semver.html">Semver</a></td></tr>
+<tr><td><code>*</code></td><td>qualquer versão</td><td><code>"*"</code></td><td>não use: instala o que vier</td><td><a href="seguranca-dependencias.html">Segurança</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O acento circunflexo é o padrão do npm porque a promessa do semver é que versão <em>menor</em> não quebra
+código. Confiar nisso sem ler as notas de versão é o que produz aquele upgrade que funciona na máquina de quem
+escreveu e falha na do servidor — assunto de <a href="seguranca-dependencias.html">Segurança</a>.</p>
+
+<h2>5. Exemplo executável: ler o <code>package.json</code> do código</h2>
+<p>O arquivo é JSON, então o próprio programa pode lê-lo: é assim que um script descobre a versão do projeto ou
+quais scripts existem, sem ninguém digitar isso de novo.</p>
+<pre class="term">const fs = require('node:fs');
+
+const pacote = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+console.log(pacote.name, pacote.version);
+console.log('scripts:', Object.keys(pacote.scripts).join(', '));
+console.log('dependências instaladas:', Object.keys(pacote.dependencies ?? {}).length);
+
+$ node versao.js
+loja-da-ana 1.0.0
+scripts: start, dev, test
+dependências instaladas: 0</pre>
+<p><code>JSON.parse</code> transforma o texto do arquivo em objeto; <code>Object.keys(pacote.scripts)</code>
+devolve os nomes dos scripts; e o <code>?? {}</code> cobre o caso de não haver <code>dependencies</code> — que é
+exatamente o estado do projeto antes do primeiro <code>npm install</code>.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:added 1 package;;texto:picocolors">
+<p class="try-task"><strong>Missão:</strong> o <code>package.json</code> abaixo não tem dependência nenhuma.
+Instale o <code>picocolors</code> e mostre o arquivo de novo: a saída tem de conter <code>added 1 package</code> e
+<code>picocolors</code>.</p>
+<pre class="net">
+cat package.json
+</pre>
+<pre class="out">
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT"
+}
+</pre>
+<pre class="solucao">
+npm install picocolors
+cat package.json
+</pre>
+</div>
+
+<h2>Sintoma → causa provável</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quando o npm não faz o que você queria</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th><th>Onde ver</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code></td><td>o pacote não está instalado</td><td><code>npm install x</code></td><td><code>npm ls</code></td><td><a href="ref-erros.html">Erros</a></td></tr>
+<tr><td><code>E404 … is not in this registry</code></td><td>nome errado, ou registro simulado sem o pacote</td><td>conferir o nome na doc do pacote</td><td>a própria mensagem</td><td><a href="npm-install.html">npm install</a></td></tr>
+<tr><td><code>Missing script: "x"</code></td><td>o script não está em <code>scripts</code></td><td>criar a linha no <code>package.json</code></td><td><code>cat package.json</code></td><td><a href="scripts.html">Scripts</a></td></tr>
+<tr><td><code>Invalid package.json</code></td><td>vírgula ou chave sobrando no arquivo</td><td>validar o JSON (sem comentário, sem vírgula final)</td><td>o próprio npm aponta a linha</td><td><a href="json.html">JSON</a></td></tr>
+<tr><td>funciona aqui e falta no servidor</td><td>instalou com <code>--save-dev</code> o que é de produção</td><td>mover para <code>dependencies</code></td><td><code>package.json</code></td><td><a href="dependencias.html">Dependências</a></td></tr>
+<tr><td>o código instalado está diferente</td><td>versão flutuando com <code>^</code></td><td>travar com o lock ou com versão exata</td><td><code>npm ls</code></td><td><a href="semver.html">Semver</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>package.json</code> guarda nome, versão, <code>main</code>, <code>scripts</code> e dependências; o <code>node_modules</code> é pasta gerada.</li>
+  <li><code>npm install</code> instala o que está no arquivo; <code>npm install pkg</code> instala e registra em <code>dependencies</code>.</li>
+  <li><code>--save-dev</code> registra em <code>devDependencies</code>: só o que serve para desenvolver e testar.</li>
+  <li><code>npm run script</code> roda o comando do campo <code>scripts</code>, e <code>npm test</code> é o atalho de <code>npm run test</code>.</li>
+  <li>Semver tem três números — maior, menor, correção — e o npm grava <code>^</code> por padrão, que aceita qualquer menor dentro do mesmo maior.</li>
+  <li><code>npm ls</code> mostra o que está instalado, e o código pode ler o <code>package.json</code> com <code>JSON.parse</code> e <code>fs</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

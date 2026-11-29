@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Erros customizados | Guia Node.js</title>
+<meta name="description" content="Erros customizados no Node.js: class extends Error, super, this.name, code e status próprios, hierarquia com instanceof, cause para não perder a origem e como levar o erro ao log.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Erros <span class="hl">customizados</span></h1>
+<p class="intro">O programa de vendas da Ana respondia <code>erro</code> para tudo. Produto sem estoque:
+<code>erro</code>. Preço inválido: <code>erro</code>. Produto que não existe: <code>erro</code>. Na tela do
+cliente isso é constrangedor; no log, é inútil — ela não sabia se o problema era o pedido ou o programa. Nesta
+aula você vai dar nome aos erros da loja com <code>class … extends Error</code>, e o que vem junto: um
+<code>name</code> que aparece na mensagem, um <code>code</code> que o programa testa, um <code>status</code>
+para a resposta e uma <code>cause</code> para não perder o erro de baixo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>new Error('erro')</code> para tudo é um problema de projeto, não de estilo.</li>
+  <li>Como criar uma classe com <code>class MinhaErro extends Error</code> e o que o <code>super</code> faz.</li>
+  <li>O papel de <code>this.name</code>: ele é o que aparece em <code>String(e)</code> e no log.</li>
+  <li>Um <code>code</code> e um <code>status</code> próprios, e a diferença com o <code>code</code> do
+  <code>fs</code>.</li>
+  <li>Uma hierarquia de erros da loja, testada com <code>instanceof</code>.</li>
+  <li><code>cause</code>: embrulhar o erro original sem perder a origem.</li>
+  <li>O que <code>JSON.stringify(e)</code> faz com um erro — e por que ele quase nunca é o que você quer.</li>
+</ul>
+</div>
+
+<h2>A ideia: as etiquetas do armário da Ana</h2>
+<p>No armário da loja, a Ana não escreve "coisa" em todas as caixas. Ela escreve <em>canecas</em>,
+<em>camisetas</em>, <em>recibos de 2024</em>. A etiqueta não muda o conteúdo da caixa: muda o que ela pode fazer
+sem abrir. "Coisa" obriga a abrir todas; "recibos" diz onde guardar e quando jogar fora.</p>
+<p>Um erro é a etiqueta do que deu errado. <code>new Error('erro')</code> é a caixa escrita "coisa": quem
+recebe não pode decidir nada — nem se o cliente deve tentar de novo, nem se a equipe precisa ser chamada, nem
+se é problema de digitação ou de servidor. Um erro com nome e código deixa o programa escolher o caminho sem
+abrir nada.</p>
+<p>A analogia termina numa diferença importante: a etiqueta do armário é para os olhos; a do erro é para o
+programa. É o <code>if</code> que lê, e é por isso que o que importa não é a frase bonita — é o campo estável,
+aquele que o código pode comparar sem medo de mudar de idioma na próxima versão.</p>
+
+<h2>1. O problema: todos os erros são o mesmo erro</h2>
+<p>Três regras diferentes, três mensagens idênticas:</p>
+<pre class="term">function validar(item) {
+  if (!item.nome) throw new Error('erro');
+  if (item.estoque &lt; 0) throw new Error('erro');
+  if (item.preco &lt;= 0) throw new Error('erro');
+  return item;
+}
+
+const tentativas = [
+  { nome: '', estoque: 1, preco: 10 },
+  { nome: 'Caneca', estoque: -1, preco: 10 },
+  { nome: 'Caneca', estoque: 1, preco: 0 }
+];
+
+for (const item of tentativas) {
+  try {
+    validar(item);
+    console.log('ok');
+  } catch (e) {
+    console.log('resposta: ' + e.message + ' · name ' + e.name);
+  }
+}
+
+$ node tudoIgual.js
+resposta: erro · name Error
+resposta: erro · name Error
+resposta: erro · name Error</pre>
+<p>O <code>catch</code> não tem como decidir nada. Não dá para responder 400 para o pedido malformado e 409
+para o estoque — os dois chegam iguais. Não dá para mandar só o caso do estoque para o e-mail da equipe. E, no
+log, três incidentes diferentes viram a mesma linha.</p>
+<p>Uma saída seria comparar a <code>message</code>: <code>if (e.message === 'erro')</code>. Não funciona — as
+mensagens são iguais, e mesmo que fossem diferentes, comparar texto é frágil: quem garante que a frase não vai
+mudar na semana que vem? O que o programa precisa é de um campo que signifique "estoque" e continue
+significando "estoque" depois de qualquer refatoração.</p>
+
+<h2>2. <code>class ErroDeEstoque extends Error</code></h2>
+<p>A solução é uma classe. Em JavaScript, <code>Error</code> é uma classe como outra qualquer, e herdar dela
+custa três linhas:</p>
+<pre class="term">class ErroDeEstoque extends Error {
+  constructor(mensagem) {
+    super(mensagem);
+    this.name = 'ErroDeEstoque';
+  }
+}
+
+const e = new ErroDeEstoque('Caneca sem estoque');
+console.log(e.message);
+console.log(e.name);
+console.log(String(e));
+console.log(e instanceof ErroDeEstoque, e instanceof Error);
+
+$ node classe.js
+Caneca sem estoque
+ErroDeEstoque
+ErroDeEstoque: Caneca sem estoque
+true true</pre>
+<p>Repare nas duas últimas linhas: o objeto é <code>ErroDeEstoque</code> <em>e</em> <code>Error</code> ao mesmo
+tempo — é o que herança significa. E o <code>String(e)</code> mostra <code>ErroDeEstoque: Caneca sem
+estoque</code>: o JavaScript monta essa frase com o <code>name</code> mais a <code>message</code>. É o mesmo
+texto que vai aparecer no alto da pilha, no terminal, quando ninguém tratar o erro.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>extends Error</code></dt>
+  <dd>Herda tudo: <code>message</code>, <code>stack</code> e a possibilidade de ser pego por
+  <code>catch</code>. Uma classe que não estende <code>Error</code> pode ser lançada, mas não é um erro — não
+  tem pilha, e <code>instanceof Error</code> dá <code>false</code>.</dd>
+  <dt data-n="2"><code>super(mensagem)</code></dt>
+  <dd>Chama o construtor de <code>Error</code>, que é quem cria a <code>message</code> e a pilha. É obrigatório
+  e tem de vir antes de qualquer uso de <code>this</code> — esquecer dá <code>ReferenceError</code>, como você
+  vai ver em "Quando dá errado".</dd>
+  <dt data-n="3"><code>this.name = 'ErroDeEstoque'</code></dt>
+  <dd>Sem essa linha, o erro se chamaria <code>'Error'</code> para sempre: <code>String(e)</code> diria
+  <code>Error: Caneca sem estoque</code>. O <code>name</code> é a etiqueta que aparece na mensagem e no
+  log.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:ErroDeEstoque: Caneca sem estoque">
+<p class="try-task"><strong>Missão:</strong> a validação lança um <code>Error</code> comum. Crie a classe
+<code>ErroDeEstoque</code>, lance ela no lugar e faça a saída ser
+<code>ErroDeEstoque: Caneca sem estoque</code>.</p>
+<pre class="net">
+function validar(item) {
+  if (item.estoque &lt; 0) throw new Error('sem estoque');
+  return 'ok';
+}
+
+try {
+  validar({ nome: 'Caneca', estoque: -1 });
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+</pre>
+<pre class="out">
+Error: sem estoque
+</pre>
+<pre class="solucao">
+class ErroDeEstoque extends Error {
+  constructor(nome) {
+    super(nome + ' sem estoque');
+    this.name = 'ErroDeEstoque';
+  }
+}
+
+function validar(item) {
+  if (item.estoque &lt; 0) throw new ErroDeEstoque(item.nome);
+  return 'ok';
+}
+
+try {
+  validar({ nome: 'Caneca', estoque: -1 });
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+</pre>
+</div>
+
+<h2>3. Um <code>code</code> e um <code>status</code> próprios</h2>
+<p>O <code>name</code> já resolve o log. Para o programa decidir, um campo a mais ajuda — e o nome natural é
+<code>code</code>, o mesmo dos erros do <code>fs</code>:</p>
+<pre class="term">class ErroDeEstoque extends Error {
+  constructor(produto, pedido) {
+    super('estoque insuficiente: ' + produto.nome + ' tem ' + produto.estoque +
+      ', pedido pede ' + pedido);
+    this.name = 'ErroDeEstoque';
+    this.code = 'ESTOQUE_INSUFICIENTE';
+    this.status = 409;
+  }
+}
+
+const erro = new ErroDeEstoque({ nome: 'Camiseta', estoque: 5 }, 8);
+console.log(erro.code, erro.status);
+console.log(erro.message);
+
+$ node comCodigo.js
+ESTOQUE_INSUFICIENTE 409
+estoque insuficiente: Camiseta tem 5, pedido pede 8</pre>
+<p>Três decisões nesse construtor, e as três valem a pena. A mensagem é escrita <em>uma vez</em>, com todos os
+números que a pessoa vai precisar — quem lê "Camiseta tem 5, pedido pede 8" sabe exatamente o que fazer. O
+<code>code</code> é curto, estável e em maiúsculas, do mesmo jeito que os do sistema, para o programa testar
+com <code>if (e.code === 'ESTOQUE_INSUFICIENTE')</code>. E o <code>status</code> carrega o número HTTP junto com
+o erro, para a camada do servidor não precisar de uma tabela paralela de "erro → status".</p>
+<p>Sobre o <code>code</code>: cuidado com a colisão. Se você chamar o seu de <code>'ENOENT'</code>, ninguém vai
+saber se veio do <code>fs</code> ou da loja. Use prefixo ou nome próprio — <code>ESTOQUE_INSUFICIENTE</code>,
+<code>PRECO_INVALIDO</code> — e deixe os códigos de cinco letras do sistema quietos.</p>
+
+<h2>4. Uma hierarquia de erros da loja</h2>
+<p>Quando a loja tem quatro ou cinco tipos de erro, todos com <code>status</code>, vale uma classe base. Cada
+subclasse cuida da sua mensagem e passa o <code>status</code> para cima:</p>
+<pre class="term">class ErroDaLoja extends Error {
+  constructor(mensagem, status) {
+    super(mensagem);
+    this.name = this.constructor.name;
+    this.status = status;
+  }
+}
+class ErroDeValidacao extends ErroDaLoja {
+  constructor(campo) {
+    super('campo inválido: ' + campo, 400);
+    this.campo = campo;
+  }
+}
+class ErroDeEstoque extends ErroDaLoja {
+  constructor(nome) {
+    super('sem estoque: ' + nome, 409);
+  }
+}
+class NaoEncontrado extends ErroDaLoja {
+  constructor(id) {
+    super('produto ' + id + ' não existe', 404);
+  }
+}
+
+const erros = [new ErroDeValidacao('preco'), new ErroDeEstoque('Caneca'), new NaoEncontrado(7)];
+
+for (const e of erros) {
+  console.log(e.name + ' · ' + e.status + ' · ' + e.message);
+}
+
+console.log('---');
+console.log(erros[0] instanceof ErroDaLoja, erros[1] instanceof ErroDaLoja);
+console.log(erros[2] instanceof ErroDeEstoque);
+
+$ node hierarquia.js
+ErroDeValidacao · 400 · campo inválido: preco
+ErroDeEstoque · 409 · sem estoque: Caneca
+NaoEncontrado · 404 · produto 7 não existe
+---
+true true
+false</pre>
+<p>O truque está em <code>this.name = this.constructor.name</code>: dentro do construtor da base,
+<code>this.constructor</code> é a classe que está sendo construída de verdade — <code>ErroDeValidacao</code>,
+<code>ErroDeEstoque</code> ou <code>NaoEncontrado</code>. Assim cada subclasse ganha o nome certo sem repetir
+uma linha em cada uma. A base cuida do <code>name</code> e do <code>status</code>; a subclasse cuida da
+mensagem e dos campos próprios (<code>campo</code>, no caso da validação).</p>
+<p>E repare nas duas últimas linhas: os três erros são <code>ErroDaLoja</code>, mas
+<code>NaoEncontrado</code> não é <code>ErroDeEstoque</code>. Isso permite tratar por família —
+"qualquer erro da loja leva o <code>status</code> do próprio erro" — e distinguir um caso específico quando
+precisa. A ordem dos testes importa: sempre do mais específico para o mais geral, senão o
+<code>instanceof ErroDaLoja</code> pega tudo antes.</p>
+
+<h2>5. <code>cause</code>: embrulhar sem perder a origem</h2>
+<p>Na hora de transformar um erro do sistema em erro da loja, existe a tentação de criar um novo e jogar o
+antigo fora. O <code>cause</code> existe para isso não acontecer:</p>
+<pre class="term">const fs = require('node:fs');
+
+class ErroDeLeitura extends Error {
+  constructor(caminho, causa) {
+    super('não consegui ler ' + caminho, { cause: causa });
+    this.name = 'ErroDeLeitura';
+    this.caminho = caminho;
+  }
+}
+
+try {
+  try {
+    fs.readFileSync('dados/produtos.csv', 'utf8');
+  } catch (e) {
+    throw new ErroDeLeitura('dados/produtos.csv', e);
+  }
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+  console.log('causa:', e.cause.code);
+  console.log('mesmo objeto?', e.cause.syscall === 'open');
+}
+
+$ node comCause.js
+ErroDeLeitura: não consegui ler dados/produtos.csv
+causa: ENOENT
+mesmo objeto? true</pre>
+<p>O segundo argumento do construtor de <code>Error</code> é um objeto de opções, e <code>{ cause }</code> é o
+campo que ficou padrão na linguagem. O erro de cima fala a língua da loja ("não consegui ler o arquivo X"), o
+de baixo continua acessível com todos os seus campos (<code>code</code>, <code>syscall</code>,
+<code>path</code>). Nada se perde.</p>
+<p>Isso muda a vida de quem depura: o monitoramento pode agrupar por <code>e.name</code> e mostrar a
+<code>cause.code</code> ao lado. E o hábito vale para qualquer camada — a função do banco lança
+<code>ErroDeConexao</code> com <code>cause</code> do erro de rede, o serviço embrulha com o contexto do pedido, e
+assim por diante. Cada camada acrescenta contexto e ninguém apaga o rastro.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:não li dados/produtos.csv (ENOENT)">
+<p class="try-task"><strong>Missão:</strong> o programa perde o código do erro e imprime
+<code>não li o arquivo</code>. Embrulhe o erro do <code>fs</code> num <code>ErroDeLeitura</code> com
+<code>cause</code> e imprima a mensagem seguida do código da causa:
+<code>não li dados/produtos.csv (ENOENT)</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+try {
+  fs.readFileSync('dados/produtos.csv', 'utf8');
+} catch (e) {
+  console.log('não li o arquivo');
+}
+</pre>
+<pre class="out">
+não li o arquivo
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+class ErroDeLeitura extends Error {
+  constructor(caminho, causa) {
+    super('não li ' + caminho, { cause: causa });
+    this.name = 'ErroDeLeitura';
+  }
+}
+
+try {
+  try {
+    fs.readFileSync('dados/produtos.csv', 'utf8');
+  } catch (e) {
+    throw new ErroDeLeitura('dados/produtos.csv', e);
+  }
+} catch (e) {
+  console.log(e.message + ' (' + e.cause.code + ')');
+}
+</pre>
+</div>
+
+<h2>6. Levar o erro para o log</h2>
+<p>Aqui está a surpresa que pega todo mundo: <code>JSON.stringify</code> de um erro não leva quase nada.</p>
+<pre class="term">class ErroDeEstoque extends Error {
+  constructor(nome, pedido) {
+    super('sem estoque: ' + nome);
+    this.name = 'ErroDeEstoque';
+    this.pedido = pedido;
+  }
+}
+
+const e = new ErroDeEstoque('Caneca', 7);
+console.log(JSON.stringify(e));
+console.log(JSON.stringify({ name: e.name, message: e.message, pedido: e.pedido }));
+
+$ node log.js
+{"name":"ErroDeEstoque","pedido":7}
+{"name":"ErroDeEstoque","message":"sem estoque: Caneca","pedido":7}</pre>
+<p>A primeira linha perdeu a <code>message</code> — e não é bug do seu código. <code>message</code> e
+<code>stack</code> são propriedades <em>não enumeráveis</em> do <code>Error</code>: existem, mas o
+<code>JSON.stringify</code> não as vê. O que ele leva é só o que você atribuiu (<code>name</code>,
+<code>pedido</code>). Num log estruturado, isso é um erro grave: a linha aparece sem dizer o que
+aconteceu.</p>
+<p>Duas saídas limpas. A explícita, na segunda linha do exemplo, monta o objeto do log campo por campo. Ou a
+elegante: dar ao erro um método <code>toJSON</code>, que o <code>stringify</code> chama sozinho:</p>
+<pre class="term">class ErroDeEstoque extends Error {
+  constructor(nome, pedido) {
+    super('sem estoque: ' + nome);
+    this.name = 'ErroDeEstoque';
+    this.pedido = pedido;
+  }
+  toJSON() {
+    return { name: this.name, message: this.message, pedido: this.pedido };
+  }
+}
+
+const e = new ErroDeEstoque('Caneca', 7);
+console.log(JSON.stringify(e));
+
+$ node comToJSON.js
+{"name":"ErroDeEstoque","message":"sem estoque: Caneca","pedido":7}</pre>
+<p><code>toJSON</code> é o gancho que o <code>JSON.stringify</code> procura em qualquer objeto antes de
+serializar. Com ele, todo <code>console.log(JSON.stringify(erro))</code> do projeto passa a funcionar sem
+ninguém precisar lembrar dos campos. Vale a pena incluir <code>status</code>, <code>code</code> e o que mais
+fizer falta para o log contar a história inteira.</p>
+
+<h2>7. Do erro à resposta</h2>
+<p>Com a hierarquia pronta, a resposta ao cliente vira uma função de cinco linhas — e o erro desconhecido
+continua sendo 500, com a mensagem escondida:</p>
+<pre class="term">class ErroDaLoja extends Error {
+  constructor(mensagem, status) {
+    super(mensagem);
+    this.name = this.constructor.name;
+    this.status = status;
+  }
+}
+class ErroDeEstoque extends ErroDaLoja {
+  constructor(nome) { super('sem estoque: ' + nome, 409); }
+}
+
+function responder(e) {
+  if (e instanceof ErroDaLoja) return e.status + ' ' + e.message;
+  return '500 erro interno';
+}
+
+console.log(responder(new ErroDeEstoque('Caneca')));
+console.log(responder(new Error('boom')));
+
+$ node responder.js
+409 sem estoque: Caneca
+500 erro interno</pre>
+<p>A regra é a mesma dos erros do sistema: <strong>o que se sabe vira mensagem, o que não se sabe vira 500</strong>.
+Um erro qualquer (<code>TypeError</code>, falha de rede, bug) não deve chegar ao cliente com a mensagem original
+— ela pode ter caminho de arquivo, nome de tabela ou detalhe interno. O log registra tudo; a resposta fala só o
+necessário.</p>
+<p>Numa versão de verdade, a última linha viraria <code>console.error(e)</code> antes de responder 500. É o
+único lugar do programa em que imprimir o erro cru é a coisa certa a fazer: alguém precisa consertar aquilo, e
+quanto mais informação, melhor.</p>
+
+<h2>Formas diferentes de criar um erro com informação</h2>
+<p>Cinco jeitos, do mais pobre ao mais completo. A escolha depende de quanta informação o código acima vai
+precisar:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As formas</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O que dá para testar</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>erro simples</td><td><code>new Error('erro')</code></td><td>nada além de "falhou"</td><td>nunca, num programa com regras</td></tr>
+<tr><td>erro com campos</td><td><code>Object.assign(new Error(m), { code })</code></td><td><code>e.code</code></td><td>um caso isolado, sem reuso</td></tr>
+<tr><td>classe própria</td><td><code>class X extends Error</code></td><td><code>e instanceof X</code> e campos</td><td>padrão da aplicação</td></tr>
+<tr><td>hierarquia</td><td>base + subclasses</td><td>família e caso específico</td><td>vários erros com resposta HTTP</td></tr>
+<tr><td>com causa</td><td><code>super(m, { cause: e })</code></td><td><code>e.cause.code</code></td><td>embrulhar erro de outra camada</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>Object.assign</code> da segunda linha é o atalho que muita gente usa para não criar classe. Funciona
+para um caso, mas não dá <code>instanceof</code> — e <code>instanceof</code> é justamente o que deixa o código
+de cima tratar a família inteira sem <code>switch</code> de strings.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>super()</code></strong>
+<p>Sem chamar o construtor da base, a subclasse não pode tocar em <code>this</code>:</p>
+<pre class="term">class ErroRuim extends Error {
+  constructor(mensagem) {
+    this.name = 'ErroRuim';
+    this.message = mensagem;
+  }
+}
+
+try {
+  new ErroRuim('oi');
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node semSuper.js
+ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor</pre>
+<p>A mensagem é comprida e clara: chame <code>super</code> antes de qualquer <code>this</code>. O conserto é a
+primeira linha do construtor — <code>super(mensagem)</code> — e as atribuições depois. De quebra, a
+<code>message</code> passa a ser a do <code>Error</code>, com pilha e tudo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>name</code> no prototype e o log vazio</strong>
+<p>Quem tenta economizar coloca o nome no prototype da classe, fora do construtor. Funciona para
+<code>console.log(e)</code> e falha no <code>JSON.stringify</code>:</p>
+<pre class="term">class ErroDeEstoque extends Error {}
+ErroDeEstoque.prototype.name = 'ErroDeEstoque';
+
+const e = new ErroDeEstoque('sem estoque');
+console.log(e.name, e.message, JSON.stringify(e));
+
+$ node noPrototype.js
+ErroDeEstoque sem estoque {}</pre>
+<p><code>JSON.stringify</code> só olha as propriedades <em>próprias</em> e enumeráveis do objeto: o
+<code>name</code> ficou no prototype e a <code>message</code> não é enumerável. O resultado é
+<code>{}</code> — a linha de log mais inútil possível. O conserto é <code>this.name</code> no construtor (ou
+<code>toJSON</code>, do passo 6).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: testar pelo <code>name</code> em vez de <code>instanceof</code></strong>
+<p>Um programa fazia <code>if (e.name === 'ErroDeEstoque')</code>. Funcionava até alguém renomear a classe para
+<code>ErroSemEstoque</code> e esquecer a string — o tratamento parou de rodar sem nenhum erro de compilação. O
+<code>name</code> é texto: ótimo para o log, péssimo para decisão. Quem decide é <code>instanceof</code>, que o
+editor renomeia junto e o JavaScript confere.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o erro novo que apagou o erro velho</strong>
+<p>Uma camada capturava o <code>ENOENT</code> e lançava <code>new Error('falha ao carregar')</code>. O log ficou
+com a frase e sem o caminho, e a equipe passou um dia procurando qual arquivo. O conserto foi
+<code>throw new ErroDeLeitura(caminho, e)</code> com <code>{ cause: e }</code>: a mensagem fala a língua da
+loja e o <code>ENOENT</code> continua lá, em <code>e.cause</code>. <strong>Quem embrulha, guarda a
+causa.</strong></p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a mensagem que não diz o suficiente</strong>
+<p>O erro era <code>new Error('sem estoque')</code> e o operador perguntava "sem estoque de quê?". A mensagem
+certa carrega os números: <code>estoque insuficiente: Camiseta tem 5, pedido pede 8</code>. É a diferença entre
+um aviso e uma instrução — e ela custa uma concatenação no construtor. Quem escreve o erro tem a informação na
+mão; quem lê, não.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Um erro bem feito, campo por campo</caption>
+<thead>
+<tr><th>Campo</th><th>Exemplo</th><th>Para que serve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>message</code></td><td><code>'sem estoque: Caneca'</code></td><td>ler: a frase que explica o caso, com números</td></tr>
+<tr><td><code>name</code></td><td><code>'ErroDeEstoque'</code></td><td>aparece em <code>String(e)</code> e no log</td></tr>
+<tr><td><code>code</code></td><td><code>'ESTOQUE_INSUFICIENTE'</code></td><td>comparar no <code>if</code>, sem depender de texto</td></tr>
+<tr><td><code>status</code></td><td><code>409</code></td><td>vira o status HTTP da resposta</td></tr>
+<tr><td><code>cause</code></td><td>o erro do <code>fs</code></td><td>guardar a origem ao embrulhar</td></tr>
+<tr><td><code>stack</code></td><td>as linhas do programa</td><td>depurar; vem do <code>Error</code> e não se copia</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Erro da loja → status HTTP</caption>
+<thead>
+<tr><th>Erro</th><th>Status</th><th>Quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ErroDeValidacao</code></td><td>400</td><td>campo faltando, preço negativo, tipo errado</td></tr>
+<tr><td><code>NaoEncontrado</code></td><td>404</td><td>produto ou pedido que não existe</td></tr>
+<tr><td><code>ErroDeEstoque</code></td><td>409</td><td>o pedido pede mais do que tem</td></tr>
+<tr><td><code>ErroDeLeitura</code> / <code>ErroDeGravacao</code></td><td>500</td><td>o sistema falhou e não é culpa do cliente</td></tr>
+<tr><td>qualquer outro <code>Error</code></td><td>500</td><td>bug: registrar o erro cru no log</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ReferenceError: Must call super…</code></td><td>faltou <code>super()</code> no construtor</td><td>chamar <code>super(mensagem)</code> primeiro</td></tr>
+<tr><td><code>Error: …</code> em vez do nome da sua classe</td><td>faltou <code>this.name</code></td><td>atribuir no construtor, ou <code>this.constructor.name</code></td></tr>
+<tr><td><code>JSON.stringify(e)</code> devolve <code>{}</code></td><td><code>name</code> no prototype, <code>message</code> não enumerável</td><td><code>toJSON()</code> no erro</td></tr>
+<tr><td>o tratamento parou de funcionar</td><td>o código testa <code>e.name</code> como string</td><td>usar <code>instanceof</code></td></tr>
+<tr><td>o log não diz qual arquivo falhou</td><td>o erro novo não guardou a <code>cause</code></td><td><code>super(m, { cause: e })</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Crie a classe que estende <code>Error</code>:
+<code>class ErroDeEstoque <input data-answer="extends"> Error { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Guarde o erro original dentro do novo:
+<code>super(mensagem, { <input data-answer="cause">: e })</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Para que serve o <code>this.name = 'ErroDeEstoque'</code> no construtor?</p>
+<label><input type="radio" name="q1"> Para o <code>catch</code> conseguir pegar o erro</label>
+<label><input type="radio" name="q1"> Para a mensagem e o log mostrarem o nome da classe</label>
+<label><input type="radio" name="q1"> Para o erro ter pilha (<code>stack</code>)</label>
+<label><input type="radio" name="q1"> Para o erro virar JSON automaticamente</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que <code>JSON.stringify(erro)</code> costuma devolver <code>{}</code>?</p>
+<label><input type="radio" name="q2"> Porque <code>Error</code> não pode ser serializado de jeito nenhum</label>
+<label><input type="radio" name="q2"> Porque o <code>stringify</code> só aceita objetos simples</label>
+<label><input type="radio" name="q2"> Porque <code>message</code> e <code>stack</code> não são enumeráveis</label>
+<label><input type="radio" name="q2"> Porque o erro ainda está sendo lançado</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é o jeito certo de decidir, no <code>catch</code>, que o erro é de estoque?</p>
+<label><input type="radio" name="q3"> <code>if (e instanceof ErroDeEstoque)</code></label>
+<label><input type="radio" name="q3"> <code>if (e.name === 'ErroDeEstoque')</code></label>
+<label><input type="radio" name="q3"> <code>if (e.message.includes('estoque'))</code></label>
+<label><input type="radio" name="q3"> <code>if (e.stack.includes('Estoque'))</code></label>
+</div>
+
+<h2>Missão final: o status que vem do erro</h2>
+<p>As classes já estão prontas e mesmo assim o <code>responder</code> devolve 500 para tudo. Sua tarefa: usar a
+família <code>ErroDaLoja</code> para responder com o <code>status</code> e a mensagem do erro.</p>
+<div class="trynode" data-modo="js" data-goal="texto:409 sem estoque: Caneca;;texto:404 produto 7 não existe">
+<p class="try-task"><strong>Missão:</strong> o erro de estoque deve responder
+<code>409 sem estoque: Caneca</code> e o de produto ausente, <code>404 produto 7 não existe</code>. O
+<code>Error</code> comum continua sendo <code>500</code>.</p>
+<pre class="net">
+class ErroDaLoja extends Error {
+  constructor(mensagem, status) {
+    super(mensagem);
+    this.name = this.constructor.name;
+    this.status = status;
+  }
+}
+class ErroDeEstoque extends ErroDaLoja {
+  constructor(nome) { super('sem estoque: ' + nome, 409); }
+}
+class NaoEncontrado extends ErroDaLoja {
+  constructor(id) { super('produto ' + id + ' não existe', 404); }
+}
+
+function responder(e) {
+  return '500 ' + e.message;
+}
+
+console.log(responder(new ErroDeEstoque('Caneca')));
+console.log(responder(new NaoEncontrado(7)));
+</pre>
+<pre class="out">
+500 sem estoque: Caneca
+500 produto 7 não existe
+</pre>
+<pre class="solucao">
+class ErroDaLoja extends Error {
+  constructor(mensagem, status) {
+    super(mensagem);
+    this.name = this.constructor.name;
+    this.status = status;
+  }
+}
+class ErroDeEstoque extends ErroDaLoja {
+  constructor(nome) { super('sem estoque: ' + nome, 409); }
+}
+class NaoEncontrado extends ErroDaLoja {
+  constructor(id) { super('produto ' + id + ' não existe', 404); }
+}
+
+function responder(e) {
+  if (e instanceof ErroDaLoja) return e.status + ' ' + e.message;
+  return '500 ' + e.message;
+}
+
+console.log(responder(new ErroDeEstoque('Caneca')));
+console.log(responder(new NaoEncontrado(7)));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>new Error('erro')</code> para tudo deixa o <code>catch</code> sem nada para decidir: o programa não sabe se tenta de novo, avisa ou chama alguém.</li>
+  <li><code>class MinhaErro extends Error</code> precisa de <code>super(mensagem)</code> antes de qualquer <code>this</code>, e de <code>this.name</code> para a etiqueta aparecer.</li>
+  <li>O <code>name</code> é para o log e para <code>String(e)</code>; a decisão no <code>catch</code> é com <code>instanceof</code>.</li>
+  <li><code>code</code> e <code>status</code> próprios levam a decisão e o HTTP junto com o erro — com prefixo, para não colidir com os códigos do sistema.</li>
+  <li>Uma classe base (<code>ErroDaLoja</code>) com <code>this.name = this.constructor.name</code> e subclasses por caso é o padrão que escala.</li>
+  <li><code>super(mensagem, { cause: e })</code> embrulha sem perder a origem: o erro de cima fala a língua da loja e o de baixo continua acessível.</li>
+  <li><code>JSON.stringify(e)</code> perde <code>message</code> e <code>stack</code>: use <code>toJSON()</code> no erro para o log sair completo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

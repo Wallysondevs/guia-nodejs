@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O REPL | Guia Node.js</title>
+<meta name="description" content="O REPL do Node: o que o prompt > faz, como testar contas sem criar arquivo, o que a sessão guarda, os comandos de ponto (.help, .exit) e a hora de passar o teste para um arquivo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O <span class="hl">REPL</span></h1>
+<p class="intro">A Ana queria saber quanto ficaria a camiseta com 30% de desconto. Criar um arquivo para
+uma conta de duas linhas parecia exagero, então ela digitou <code>node</code> no terminal, como o sobrinho
+tinha mandado. A tela respondeu três linhas em inglês e parou num <code>&gt;</code> — e nada do que ela
+digitava depois parecia funcionar como no terminal de sempre: <code>ls</code> virou um erro, o
+<code>$</code> não voltava, e ela fechou a janela com medo de ter quebrado alguma coisa. Não tinha
+quebrado: ela havia entrado no <strong>REPL</strong>. Nesta aula você entra com ela, entende o que é cada
+tecla e sai sabendo a hora de parar de brincar e salvar o programa num arquivo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que a sigla REPL quer dizer, letra por letra, e por que ela descreve exatamente o que você vê.</li>
+  <li>Como abrir a sessão com <code>node</code> e como sair dela com <code>.exit</code> ou Ctrl+D.</li>
+  <li>Por que o REPL imprime o valor de uma expressão e o <code>-e</code> não imprime nada.</li>
+  <li>O que a sessão guarda entre uma linha e outra — e o que se perde ao fechar a janela.</li>
+  <li>Por que erro no REPL não derruba a sessão, e por que comando de shell dentro dele dá erro.</li>
+  <li>Os comandos de ponto: <code>.help</code>, <code>.exit</code>, <code>.editor</code>, <code>.save</code>.</li>
+  <li>O caminho do teste rápido para o arquivo salvo, sem perder o que funcionou.</li>
+</ul>
+</div>
+
+<h2>A ideia: o quadro branco e o caderno</h2>
+<p>O REPL é um <strong>quadro branco</strong> pendurado na parede. Você escreve uma conta, vê a resposta
+na hora, apaga com a manga e escreve outra. É rápido, não ocupa lugar e serve para pensar. Mas nada do
+que está no quadro vai para o arquivo da loja: quando a reunião acaba, alguém apaga, e o que prestava
+precisa já ter sido copiado para o <strong>caderno</strong> — que neste guia é o arquivo
+<code>.js</code>.</p>
+<p>O nome é literal, e vale decorar as quatro letras. <strong>R</strong> de <em>read</em>: o Node lê a
+linha que você digitou. <strong>E</strong> de <em>eval</em>: executa como JavaScript.
+<strong>P</strong> de <em>print</em>: mostra o valor que aquela expressão devolveu.
+<strong>L</strong> de <em>loop</em>: volta ao <code>&gt;</code> e espera a próxima. Ler, executar,
+imprimir, repetir — é o ciclo inteiro de um programa, só que uma linha por vez e com você no meio.</p>
+<p>A analogia tem uma consequência prática que economiza muita raiva: o que está no quadro não é
+programa. Programa é o que está no caderno. O REPL serve para <em>descobrir</em> como uma coisa funciona
+antes de escrevê-la; o arquivo serve para <em>guardar</em> o que você descobriu. Quem confunde os dois
+passa a tarde refazendo a mesma conta.</p>
+
+<h2>1. O problema: uma conta que não merece um arquivo</h2>
+<p>O comando é o mesmo <code>node</code>, sem arquivo e sem <code>-e</code>. É essa ausência que abre a
+sessão:</p>
+<pre class="term">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; </pre>
+<p>Três linhas e o cursor parado. Não é erro, não é lentidão e não é o programa rodando: é o Node
+dizendo “estou pronto para ler a sua próxima linha”. O <code>&gt;</code> é o convite — a mesma função que
+o <code>$</code> tem no shell.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Welcome to Node.js 20.11.1.</code></dt>
+  <dd>A versão do Node que está atendendo a sessão. Serve como conferência de instalação, igual ao
+  <code>node --version</code>, e é a primeira coisa a olhar quando um recurso novo não existe.</dd>
+  <dt data-n="2"><code>Type ".help" for more information.</code></dt>
+  <dd>Um lembrete de que ali dentro existem comandos próprios, todos começando por ponto. Eles não são
+  JavaScript: são da sessão.</dd>
+  <dt data-n="3"><code>&gt;</code></dt>
+  <dd>O prompt do REPL, com o cursor parado esperando. Tudo o que você digitar depois dele é
+  <strong>JavaScript</strong>, não comando de terminal — e é essa troca que faz <code>ls</code> dar erro.
+  Se você não digitar nada, ele fica ali para sempre; é o Ctrl+D (ou <code>.exit</code>) que devolve o
+  <code>$</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Welcome to Node.js">
+<p class="try-task"><strong>Missão:</strong> o terminal abaixo só pede a versão do Node, e isso não abre
+sessão nenhuma. Troque o comando para abrir o REPL e ver o convite <code>Welcome to Node.js</code>.</p>
+<pre class="net">
+node --version
+</pre>
+<pre class="out">
+$ node --version
+v20.11.1
+</pre>
+<pre class="solucao">
+node
+</pre>
+</div>
+
+<h2>2. Ler, executar, imprimir, repetir</h2>
+<p>A primeira coisa que muda em relação a um arquivo é que o REPL <em>mostra</em> o valor da expressão.
+Você não precisa de <code>console.log</code> para ver a conta:</p>
+<pre class="term" data-title="REPL — transcrição">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; 2 + 3
+5
+&gt; 'Ana' + ' Loja'
+Ana Loja
+&gt; .exit</pre>
+<p>Este bloco é uma <strong>transcrição</strong> de uma sessão: a caixa do guia não segura um terminal
+interativo, porque não há ninguém digitando dentro dela. O que a caixa faz — e faz de verdade — é avaliar
+a mesma expressão sem sessão, com <code>-e</code>:</p>
+<pre class="term">$ node -e "console.log(2 + 3)"
+5
+$ node -e "console.log('Ana' + ' Loja')"
+Ana Loja</pre>
+<p>Repare no <code>console.log</code> que apareceu no segundo comando e não apareceu na sessão: no REPL,
+o <strong>P</strong> do nome é justamente isso — o valor da linha é impresso sozinho. No <code>-e</code>,
+ninguém imprime nada por você:</p>
+<pre class="term">$ node -e "const sacolas = 3; sacolas * 2"
+« nenhuma linha: a conta foi feita e o resultado foi descartado</pre>
+<p>Essa diferença explica a confusão mais comum de quem começa: o mesmo texto funciona no REPL e não
+imprime nada com <code>-e</code>. Se você quer ver o resultado fora do REPL, escreva
+<code>console.log</code> — sempre.</p>
+
+<h2>3. O que a sessão lembra e o que ela esquece</h2>
+<p>Dentro de uma sessão, as variáveis continuam existindo de uma linha para a outra. É o que permite
+testar uma coisa em cima da outra sem repetir o começo:</p>
+<pre class="term" data-title="REPL — transcrição">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; const sacolas = 3
+undefined
+&gt; sacolas * 2
+6
+&gt; _ + 1
+7</pre>
+<p>Três detalhes nesse bloco de transcrição. O <code>undefined</code> depois da declaração não é erro: uma
+declaração não devolve valor, e o <strong>P</strong> imprime o que houver — no caso, nada, que o Node
+mostra como <code>undefined</code>. O <code>_</code> é o atalho para o último resultado, útil para
+continuar uma conta em cima da anterior. E <code>sacolas</code> sobreviveu entre as linhas porque a
+sessão é <em>uma</em> execução só; o mesmo código em <code>-e</code> precisa estar na mesma linha:</p>
+<pre class="term">$ node -e "const sacolas = 3; console.log(sacolas * 2)"
+6</pre>
+<p>Ao fechar a janela, tudo isso vai embora: variáveis, imports, funções, o <code>_</code>. E o
+<code>_</code> não é uma variável global que fica na máquina — é da sessão. Se você abrir outra e pedir
+<code>_</code>, o Node responde como qualquer nome desconhecido:</p>
+<pre class="term">$ node -e "console.log(_)"
+ReferenceError: _ is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>“Não definido” quer dizer que o nome não existe naquele programa. É a mesma mensagem do
+<code>document</code> da primeira aula, e a leitura é a mesma: não há nada com esse nome onde este código
+está rodando.</p>
+
+<h2>4. Erro no REPL não derruba a sessão</h2>
+<p>Há uma diferença de comportamento que assusta no começo e é a maior vantagem do REPL: quando uma linha
+dá erro, o Node mostra a mensagem e devolve o <code>&gt;</code> em vez de encerrar. Você continua de onde
+estava.</p>
+<pre class="term" data-title="REPL — transcrição">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; const total = 29.9 + ;
+Uncaught SyntaxError: Unexpected token ';'
+&gt; 2 + 2
+4</pre>
+<p>A sessão sobreviveu ao erro de sintaxe porque ele aconteceu naquela linha, não no arquivo. Faça o mesmo
+com uma variável que não existe e o comportamento se repete:</p>
+<pre class="term">$ node -e "console.log(loja)"
+ReferenceError: loja is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Num arquivo, esse <code>ReferenceError</code> encerra o programa na hora, com código de saída 1, e as
+linhas seguintes não rodam. No REPL, você corrige e tenta de novo — e é para isso que ele serve: errar
+barato, muitas vezes, antes de escrever a versão que vai ficar.</p>
+
+<h2>5. Sair, pedir ajuda e a linha que continua</h2>
+<p>O <code>&gt;</code> só volta ao <code>$</code> quando você sai de propósito. Há dois jeitos, e os dois
+funcionam:</p>
+<pre class="term" data-title="REPL — transcrição">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; .help
+« a lista de comandos aparece aqui
+&gt; .exit
+$ </pre>
+<p><code>.exit</code> é um comando <em>da sessão</em>, não JavaScript — e é por isso que começa com ponto.
+Ctrl+D faz o mesmo com uma tecla. Se você apertar Ctrl+C uma vez, o Node cancela a linha que está sendo
+digitada; duas vezes seguidas, ele encerra, igual ao Ctrl+D. Nenhum dos dois apaga arquivo, muda
+configuração ou estraga instalação: sair do REPL é sempre seguro.</p>
+<p>O outro sinal que confunde é o <code>...</code> no lugar do <code>&gt;</code>. Ele aparece quando o que
+você digitou ainda não terminou — uma chave aberta, um parêntese sem par:</p>
+<pre class="term" data-title="REPL — transcrição">&gt; function dobro(n) {
+...   return n * 2;
+... }
+undefined
+&gt; dobro(21)
+42</pre>
+<p>O <code>...</code> não é erro nem espera de rede: é o Node pedindo o resto da linha. Fechar a chave
+devolve o <code>&gt;</code>; se você se perder no meio, Ctrl+C cancela sem executar nada. Vale conhecer
+também o <code>.editor</code>, que abre um bloco de várias linhas para colar um trecho inteiro, e o
+<code>.save</code> e <code>.load</code>, que gravam e leem a sessão em arquivo.</p>
+
+<h2>6. Do quadro branco para o caderno</h2>
+<p>O teste deu certo; agora ele vira programa. O caminho é copiar as linhas que funcionaram para um
+arquivo e rodá-lo — e o mais importante é o <code>console.log</code> que o REPL dispensava:</p>
+<pre class="term">$ cat &gt; teste.js &lt;&lt; 'EOF'
+const preco = 59.9;
+const desconto = 0.3;
+console.log('R$ ' + (preco * (1 - desconto)).toFixed(2));
+EOF
+$ node teste.js
+R$ 41.93</pre>
+<p>Saiu <code>R$ 41.93</code>, e agora esse valor tem endereço: está no arquivo, roda de novo amanhã e
+pode ser chamado por outro programa. É a passagem do quadro para o caderno, e ela tem uma regra: quando o
+teste passa de três ou quatro linhas, ou quando você repete a mesma conta duas vezes, pare de digitar no
+REPL e escreva o arquivo.</p>
+<p>Vale notar o que o REPL ensinou sem você perceber. A expressão <code>preco * (1 - desconto)</code> é a
+forma certa de aplicar desconto; a forma errada — <code>preco - desconto</code> — devolve
+<code>59.6</code>, que parece um número plausível e está errado. A diferença entre as duas aparece em um
+segundo no quadro branco e custa uma tarde num relatório.</p>
+
+<h2>Formas diferentes de trabalhar no REPL</h2>
+<p>Dentro da sessão, os comandos de ponto são as ferramentas da bancada. Todos começam com
+<code>.</code> e todos são interpretados pelo Node, não pelo JavaScript:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos de ponto</caption>
+<thead>
+<tr><th>Comando</th><th>Faz</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.help</code></td><td>lista os comandos de ponto disponíveis</td><td>você esqueceu o nome de um deles</td></tr>
+<tr><td><code>.exit</code></td><td>encerra a sessão e devolve o <code>$</code></td><td>acabou o teste</td></tr>
+<tr><td><code>.editor</code></td><td>abre um bloco de várias linhas</td><td>colar uma função inteira sem o <code>...</code> atrapalhar</td></tr>
+<tr><td><code>.save arquivo.js</code></td><td>grava a sessão num arquivo</td><td>o teste virou programa e você não quer redigitar</td></tr>
+<tr><td><code>.load arquivo.js</code></td><td>executa um arquivo dentro da sessão</td><td>trazer variáveis de um arquivo para o teste</td></tr>
+<tr><td><code>.clear</code></td><td>limpa a tela e a memória da sessão</td><td>a sessão ficou confusa e você quer começar de novo</td></tr>
+</tbody>
+</table>
+</div>
+<p>Muita gente acha que <code>node -e "…"</code> é o REPL. Não é: ele executa, imprime o que o
+<code>console.log</code> mandar e termina — sem variáveis para depois, sem <code>&gt;</code>, sem
+<code>_</code>. É a ferramenta certa para uma linha que você quer dentro de um script de shell, e a
+errada para explorar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>ls</code> dentro do REPL</strong>
+<p>A Ana tentou listar a pasta sem sair da sessão. O terminal respondeu como se ela tivesse escrito uma
+variável:</p>
+<pre class="term">$ node -e "ls"
+ReferenceError: ls is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:1)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Ali dentro, o que se digita é JavaScript, e <code>ls</code> é comando de shell — dois mundos no
+mesmo teclado. <strong>Como consertar:</strong> saia com <code>.exit</code> (ou Ctrl+D) e rode o <code>ls</code>
+no <code>$</code>. Se você precisa listar arquivos de dentro do Node, o caminho é o módulo
+<code>fs</code>, que é o assunto de <a href="listar-pasta.html">Listar uma pasta</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>...</code> que não termina</strong>
+<p>Uma chave aberta e o Node fica pedindo o resto para sempre:</p>
+<pre class="term" data-title="REPL — transcrição">&gt; const loja = {
+...   nome: 'Loja da Ana'
+« sem a chave de fechamento, o Node continua esperando</pre>
+<p>Nada foi executado ainda: o Node está juntando as linhas para só então avaliar. <strong>Como
+consertar:</strong> digite <code>}</code> para fechar, ou Ctrl+C para cancelar a linha inteira. Se o
+Ctrl+C não resolver, Ctrl+D sai da sessão — e nada do que estava incompleto foi executado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: parêntese sem fechar</strong>
+<p>Com <code>-e</code>, o erro de sintaxe aparece na hora, com o motivo, e não há sessão para continuar:</p>
+<pre class="term">$ node -e "console.log(2 + 3"
+SyntaxError: missing ) after argument list
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O motivo é literal: falta um <code>)</code> depois da lista de argumentos. <strong>Como
+consertar:</strong> feche o parêntese e conte os pares da linha. Quando o texto tem aspas dentro de aspas,
+vale trocar as de fora por aspas simples (<code>node -e 'console.log("Ana")'</code>), porque o shell trata
+as duas de jeitos diferentes.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>_</code> na sessão nova</strong>
+<p>O atalho do último resultado é da sessão, não da máquina:</p>
+<pre class="term">$ node -e "console.log(_)"
+ReferenceError: _ is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><strong>Como consertar:</strong> não conte com <code>_</code> fora da sessão em que ele foi criado.
+Para reaproveitar um valor entre execuções, guarde-o numa variável com nome — <code>total</code>,
+<code>preco</code> — e, se precisar amanhã, num arquivo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As teclas da sessão</caption>
+<thead>
+<tr><th>Tecla</th><th>Faz</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td>Ctrl+D</td><td>sai da sessão</td><td>nada é salvo: o que não foi copiado se perde</td></tr>
+<tr><td>Ctrl+C</td><td>cancela a linha atual; duas vezes, sai</td><td>não apaga o que já foi executado</td></tr>
+<tr><td>seta ↑</td><td>traz o comando anterior</td><td>o histórico é da sessão</td></tr>
+<tr><td>Tab</td><td>completa nomes conhecidos</td><td>só o que já existe na sessão</td></tr>
+<tr><td>Ctrl+L</td><td>limpa a tela</td><td>a memória da sessão continua</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>REPL, <code>-e</code> e arquivo</caption>
+<thead>
+<tr><th>Forma</th><th>Imprime o valor sozinho?</th><th>Guarda variáveis?</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node</code> (REPL)</td><td>sim</td><td>até fechar a sessão</td><td>explorar e testar rápido</td></tr>
+<tr><td><code>node -e "…"</code></td><td>não, só com <code>console.log</code></td><td>não</td><td>uma linha dentro de um script</td></tr>
+<tr><td><code>node arquivo.js</code></td><td>não, só com <code>console.log</code></td><td>sim, no arquivo</td><td>o programa de verdade</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ReferenceError: ls is not defined</code></td><td>comando de shell digitado no REPL</td><td><code>.exit</code> e rodar no <code>$</code></td></tr>
+<tr><td><code>...</code> em vez de <code>&gt;</code></td><td>linha incompleta: chave ou parêntese aberto</td><td>fechar ou Ctrl+C</td></tr>
+<tr><td>o <code>$</code> não volta</td><td>você está dentro da sessão</td><td><code>.exit</code> ou Ctrl+D</td></tr>
+<tr><td><code>undefined</code> depois de uma declaração</td><td>declaração não devolve valor</td><td>é normal; siga</td></tr>
+<tr><td><code>SyntaxError: missing ) after argument list</code></td><td>parêntese sem fechar</td><td>contar os pares da linha</td></tr>
+<tr><td>nada impresso com <code>-e</code></td><td>falta <code>console.log</code></td><td>imprimir explicitamente</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Para sair da sessão do REPL:
+<code>&gt; <input data-answer=".exit"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Para ver se a sessão está no Node 20:
+<code>&gt; process.<input data-answer="version"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que a letra <strong>P</strong> de REPL faz?</p>
+<label><input type="radio" name="q1"> Para a execução depois de cada linha</label>
+<label><input type="radio" name="q1"> Imprime o valor que a linha devolveu</label>
+<label><input type="radio" name="q1"> Pede permissão antes de executar</label>
+<label><input type="radio" name="q1"> Processa o arquivo da pasta</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que acontece com as variáveis quando você fecha o REPL?</p>
+<label><input type="radio" name="q2"> Ficam guardadas no arquivo <code>app.js</code></label>
+<label><input type="radio" name="q2"> Ficam guardadas no <code>package.json</code></label>
+<label><input type="radio" name="q2"> Somem: a sessão inteira é descartada</label>
+<label><input type="radio" name="q2"> Viram variáveis de ambiente</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>node -e "const x = 3; x * 2"</code> não imprime nada?</p>
+<label><input type="radio" name="q3"> Porque o <code>-e</code> só imprime o que o <code>console.log</code> mandar</label>
+<label><input type="radio" name="q3"> Porque <code>x</code> não pode ser multiplicado</label>
+<label><input type="radio" name="q3"> Porque o <code>-e</code> é exclusivo do REPL</label>
+<label><input type="radio" name="q3"> Porque falta um ponto e vírgula no fim</label>
+</div>
+
+<h2>Missão final: o desconto que o quadro branco mostrou errado</h2>
+<p>A conta da camiseta passou pelo REPL e parecia certa até a Ana conferir no papel: o desconto de 30%
+tinha sido subtraído como se fosse trinta centavos. O programa abaixo é o que ela digitou. Corrija a conta
+e imprima o valor com o cifrão e duas casas.</p>
+<div class="trynode" data-modo="js" data-goal="texto:R$ 41.93">
+<p class="try-task"><strong>Missão:</strong> <code>desconto</code> é uma fração (0,3 = 30%). Aplique a
+fração sobre o preço, e não sobre o valor, e imprima <code>R$ 41.93</code> com duas casas decimais.</p>
+<pre class="net">
+const preco = 59.9;
+const desconto = 0.3;
+console.log(preco - desconto);
+</pre>
+<pre class="out">
+59.6
+</pre>
+<pre class="solucao">
+const preco = 59.9;
+const desconto = 0.3;
+console.log('R$ ' + (preco * (1 - desconto)).toFixed(2));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>REPL é <em>read, eval, print, loop</em>: lê a linha, executa, imprime o valor e volta ao <code>&gt;</code>.</li>
+  <li><code>node</code> sem argumento abre a sessão; <code>.exit</code> ou Ctrl+D devolvem o <code>$</code>.</li>
+  <li>No REPL o valor aparece sozinho; com <code>-e</code> e em arquivo, só o <code>console.log</code> imprime.</li>
+  <li>A sessão guarda variáveis e o <code>_</code> até ser fechada; ao fechar, tudo é descartado.</li>
+  <li>Erro no REPL não encerra a sessão, e é por isso que ele é bom lugar para errar.</li>
+  <li>Comando de shell dentro do REPL é <code>ReferenceError</code>: ali só entra JavaScript.</li>
+  <li>O teste que vale a pena se copia para um arquivo <code>.js</code>; o que ficou no quadro branco se apaga.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

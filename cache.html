@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cache | Guia Node.js</title>
+<meta name="description" content="Cache no Node.js: Cache-Control, ETag e o 304, Last-Modified, cache em memória com Map e TTL, invalidação e o cache do nginx com X-Cache, com saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Cache</span></h1>
+<p class="intro">A loja da Ana recebia 40 visitas por minuto e o servidor aguentava. No dia da promoção
+foram 4.000, e cada visita pedia a mesma lista de produtos ao banco — a mesma lista, montada de novo,
+milhares de vezes, para responder exatamente a mesma coisa. O servidor não caiu por falta de máquina: caiu
+por falta de memória do que já tinha sido respondido. Cache é isso: <strong>guardar a resposta cara e
+reaproveitar</strong>. Só que cache feito errado é pior que cache nenhum — ele continua entregando a resposta
+velha quando a loja já mudou, e ninguém entende por quê.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Quem guarda o quê: navegador, proxy e processo — e por quanto tempo cada um.</li>
+  <li><code>Cache-Control</code> com <code>max-age</code>, <code>private</code>, <code>no-cache</code> e <code>no-store</code>.</li>
+  <li>Por que <code>no-cache</code> não é “não guarde”.</li>
+  <li><code>ETag</code> com <code>If-None-Match</code> e a resposta <code>304</code>.</li>
+  <li><code>Last-Modified</code> e <code>If-Modified-Since</code>.</li>
+  <li>Cache em memória com <code>Map</code> e TTL, sempre com um jeito de expirar.</li>
+  <li>O problema difícil: invalidar quando o dado muda.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caderneta do cliente</h2>
+<p>A Ana atende no balcão. Um cliente pergunta o preço da farinha; ela consulta a lista, responde, e ele
+anota no bloquinho. Na semana seguinte ele volta, olha o bloquinho e nem pergunta — responde sozinho. Isso é
+cache: uma cópia da resposta, guardada do lado de quem perguntou, com uma data de validade anotada do lado.
+Enquanto a validade não vence, ele não incomoda o balcão.</p>
+<p>O cache de HTTP tem três lugares possíveis, e é fundamental saber em qual você está mexendo:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem guarda a resposta</caption>
+<thead>
+<tr><th>Lugar</th><th>Quem decide</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td>navegador do cliente</td><td><code>Cache-Control</code> da resposta</td><td>não repetir a requisição nem baixar o corpo de novo</td></tr>
+<tr><td>proxy / CDN no meio</td><td><code>Cache-Control</code> + configuração do proxy</td><td>uma resposta para mil clientes</td></tr>
+<tr><td>memória do processo Node</td><td>o seu código, com <code>Map</code> e TTL</td><td>não refazer conta ou consulta cara a cada requisição</td></tr>
+</tbody>
+</table>
+</div>
+<p>São camadas independentes, e cada uma pode estar ligada sem a outra. O erro mais comum é mexer na camada
+errada: o programador acha que “limpou o cache” reiniciando o Node, e o navegador do cliente continua com a
+resposta de ontem.</p>
+
+<h2>1. <code>Cache-Control</code>: o cabeçalho que manda</h2>
+<p>Tudo começa com um cabeçalho na resposta. Ele diz ao cliente <em>por quanto tempo</em> e <em>quem</em>
+pode guardar — e é o mesmo cabeçalho que a aula <a href="arquivos-estaticos.html">Arquivos estáticos</a> usa
+para servir CSS e imagem:</p>
+<pre class="term">res.writeHead(200, {
+  'content-type': 'text/css; charset=utf-8',
+  'cache-control': 'public, max-age=31536000, immutable'
+});</pre>
+<p>Lendo em voz alta: “esta resposta pode ser guardada por qualquer cache (<code>public</code>), vale por
+31 536 000 segundos — um ano — e não precisa ser revalidada nem quando o usuário aperta recarregar
+(<code>immutable</code>)”. É a combinação certa para um arquivo cujo nome muda quando o conteúdo muda:
+<code>estilo.a1b2c3.css</code>. Para o arquivo que nunca muda de nome, é a receita de um ano de página
+desatualizada.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>public</code> / <code>private</code></dt>
+  <dd><code>public</code> pode ser guardado por proxy compartilhado; <code>private</code> só pelo navegador.
+  Resposta com dado de usuário logado é, por definição, <code>private</code>.</dd>
+  <dt data-n="2"><code>max-age=…</code></dt>
+  <dd>Validade em segundos, contada do momento da resposta. <code>max-age=0</code> quer dizer “revalide
+  sempre antes de usar”.</dd>
+  <dt data-n="3"><code>immutable</code></dt>
+  <dd>Nem o recarregar do navegador invalida. Só use em arquivo com hash no nome, porque não há como voltar
+  atrás do lado do cliente.</dd>
+</dl>
+
+<h2>2. <code>no-cache</code> não é <code>no-store</code></h2>
+<p>Os dois nomes parecem dizer a mesma coisa, e a diferença entre eles é a origem de metade dos bugs de cache
+que existem por aí:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As diretivas que você precisa distinguir</caption>
+<thead>
+<tr><th>Diretiva</th><th>Pode guardar?</th><th>Pode usar sem perguntar?</th></tr>
+</thead>
+<tbody>
+<tr><td><code>no-store</code></td><td>não</td><td>não — o corpo nem é gravado em disco</td></tr>
+<tr><td><code>no-cache</code></td><td>sim</td><td>não — tem de revalidar com <code>ETag</code> a cada uso</td></tr>
+<tr><td><code>max-age=60</code></td><td>sim</td><td>sim, por 60 segundos</td></tr>
+<tr><td><code>private, max-age=0</code></td><td>só no navegador</td><td>não — revalida toda vez</td></tr>
+<tr><td><code>s-maxage=300</code></td><td>sim</td><td>para proxy: 300s, valendo só para caches compartilhados</td></tr>
+<tr><td><code>must-revalidate</code></td><td>sim</td><td>não, depois de vencido — proíbe usar cópia velha</td></tr>
+</tbody>
+</table>
+</div>
+<p>Com <code>no-cache</code>, o cliente guarda a resposta e, em cada uso, pergunta “mudou?”. Se não mudou, a
+resposta é <code>304</code> sem corpo — barato, mas ainda é uma ida e volta na rede. Com <code>no-store</code>,
+simplesmente não há cópia: toda requisição vai até o servidor. Para página de banco e tela de pagamento,
+<code>no-store</code>. Para HTML que muda pouco, <code>no-cache</code> mais <code>ETag</code>.</p>
+
+<h2>3. <code>ETag</code> e o <code>304</code>: “não mudou”</h2>
+<p>O <code>ETag</code> é uma impressão digital do corpo da resposta. O servidor manda essa marca; na próxima
+vez, o cliente manda de volta no cabeçalho <code>If-None-Match</code>, e o servidor compara com a marca
+atual. Se for igual, responde <code>304 Not Modified</code> — sem corpo, só cabeçalhos:</p>
+<pre class="term">const http = require('node:http');
+const crypto = require('node:crypto');
+
+const corpo = JSON.stringify({ loja: 'Loja da Ana', versao: 1 });
+const etag = '"' + crypto.createHash('sha1').update(corpo).digest('hex').slice(0, 12) + '"';
+
+const servidor = http.createServer((req, res) =&gt; {
+  const veio = req.headers['if-none-match'];
+  if (veio === etag) {
+    res.writeHead(304, { etag, 'cache-control': 'public, max-age=60' });
+    res.end();
+    return;
+  }
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    etag,
+    'cache-control': 'public, max-age=60'
+  });
+  res.end(corpo);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r1 = await fetch('http://loja.test:3000/');
+  console.log('1ª:', r1.status, '| etag:', r1.headers.get('etag'));
+  const r2 = await fetch('http://loja.test:3000/', { headers: { 'if-none-match': etag } });
+  console.log('2ª:', r2.status, '| corpo:', JSON.stringify(await r2.text()));
+  servidor.close();
+});
+
+$ node etag.js
+1ª: 200 | etag: "5eed54b85eed"
+2ª: 304 | corpo: ""</pre>
+<p>A segunda resposta tem <code>status 304</code> e corpo vazio — e economiza o mais caro, que é o corpo.
+Repare nas aspas em volta do valor do <code>ETag</code>: elas fazem parte do formato e são obrigatórias. Sem
+elas, o valor é inválido e alguns clientes ignoram a marca.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>crypto.createHash('sha1')</code></dt>
+  <dd>Gera 40 caracteres hexadecimais; o <code>slice(0, 12)</code> encurta. Não é segurança: é só
+  identificação. Colisão de 12 caracteres é improvável para uma loja, e o pior caso é uma resposta velha.</dd>
+  <dt data-n="2"><code>res.writeHead(304, …)</code></dt>
+  <dd>O 304 não leva corpo: <code>res.end()</code> sem argumento. Levar corpo junto é erro de protocolo e
+  alguns clientes descartam a resposta inteira.</dd>
+  <dt data-n="3"><code>etag</code> também no 304</dt>
+  <dd>A resposta 304 repete o <code>ETag</code> e o <code>Cache-Control</code> para que o cliente saiba que
+  a cópia guardada continua valendo pelo mesmo prazo.</dd>
+</dl>
+
+<h2>4. <code>Last-Modified</code>: a data em vez da impressão digital</h2>
+<p>A alternativa ao <code>ETag</code> é a data da última modificação. É menos precisa — tem resolução de
+segundo e depende do relógio —, mas é gratuita quando o recurso já é um arquivo no disco:</p>
+<pre class="term">const fs = require('node:fs');
+const http = require('node:http');
+
+const info = fs.statSync('package.json');
+const modificado = info.mtime.toUTCString();
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.headers['if-modified-since'] === modificado) {
+    res.writeHead(304);
+    res.end();
+    return;
+  }
+  res.writeHead(200, { 'last-modified': modificado });
+  res.end('{"versao":"1.0.0"}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r1 = await fetch('http://loja.test:3000/');
+  console.log('1ª:', r1.status, '| last-modified:', r1.headers.get('last-modified'));
+  const r2 = await fetch('http://loja.test:3000/', {
+    headers: { 'if-modified-since': modificado }
+  });
+  console.log('2ª:', r2.status);
+  servidor.close();
+});
+
+$ node lastModified.js
+1ª: 200 | last-modified: Fri, 29 Nov 2024 03:13:20 GMT
+2ª: 304</pre>
+<p>Vale a transparência: na caixa, o relógio é congelado e todos os arquivos nascem com a mesma data —
+por isso <code>Fri, 29 Nov 2024 03:13:20 GMT</code> aparece em qualquer arquivo. Num servidor de verdade,
+esse valor é a data real da última gravação, e é ela que o cliente devolve no <code>If-Modified-Since</code>.</p>
+<p>Duas regras práticas. Primeira: o formato tem de ser exatamente o do HTTP (o resultado de
+<code>toUTCString()</code>), não <code>toLocaleString()</code>. Segunda: se a resposta tem
+<strong>os dois</strong> cabeçalhos, o <code>If-None-Match</code> ganha — o <code>ETag</code> é mais preciso,
+e o <code>Last-Modified</code> fica como reserva para clientes antigos.</p>
+
+<h2>5. Cache em memória com <code>Map</code> e TTL</h2>
+<p>Nem todo cache é HTTP. Boa parte do ganho vem de não refazer trabalho dentro do próprio processo: contar
+pedidos, montar um relatório, consultar um dado que muda de hora em hora. O <code>Map</code> resolve a
+guardagem; o TTL resolve a validade:</p>
+<pre class="term">const cache = new Map();
+let agora = Date.now();
+let calculos = 0;
+
+function lembrar(chave, ttlSegundos, calcular) {
+  const item = cache.get(chave);
+  if (item &amp;&amp; agora &lt; item.expira) return item.valor;
+  const valor = calcular();
+  cache.set(chave, { valor, expira: agora + ttlSegundos * 1000 });
+  return valor;
+}
+
+function contarPedidos() {
+  calculos += 1;
+  return 3;
+}
+
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log(lembrar('pedidos', 30, contarPedidos));
+agora += 31000;
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log('calculos:', calculos);
+
+$ node lembrar.js
+3
+3
+3
+calculos: 2</pre>
+<p>Três leituras, duas contas. A primeira e a segunda usaram a mesma cópia; a terceira aconteceu depois dos
+30 segundos e refez o trabalho. O <code>calculos: 2</code> é a prova de que o cache funcionou.</p>
+<p><strong>Transparência:</strong> <code>Date.now()</code> não anda na caixa desta aula — o relógio é
+congelado de propósito, para a saída ser sempre a mesma. Por isso o programa acima usa a variável
+<code>agora</code> e a incrementa na mão (<code>agora += 31000</code>). No servidor, o lugar dela é
+<code>Date.now()</code>, chamado dentro de <code>lembrar</code> — nunca guardado numa constante no topo do
+arquivo, senão o TTL nunca vence.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>cache.set(chave, { valor, expira })</code></dt>
+  <dd>Guarda o valor e o instante em que ele vence. Guardar só o valor é o erro que transforma o cache num
+  vazamento de dado velho.</dd>
+  <dt data-n="2"><code>agora &lt; item.expira</code></dt>
+  <dd>A comparação é com o instante do vencimento, não com “faz quanto tempo”. Isso evita erro de aritmética
+  e funciona igual para TTL de 5 segundos ou de 5 horas.</dd>
+  <dt data-n="3"><code>calcular()</code></dt>
+  <dd>Uma função, chamada só quando falta. É o que permite trocar “conta em memória” por “consulta ao banco”
+  sem mudar o resto do cache.</dd>
+</dl>
+
+<h2>6. Invalidação: o problema difícil</h2>
+<p>Diz a piada que as duas coisas difíceis em computação são invalidar cache e dar nome às coisas. A parte
+séria: um cache com TTL de 10 minutos aceita entregar dado de até 10 minutos atrás — e às vezes isso é
+inaceitável. Quando o dado muda por ação do usuário, esperar o TTL não serve.</p>
+<pre class="term">function esquecer(chave) {
+  cache.delete(chave);
+}
+
+function esquecerTudo() {
+  cache.clear();
+}</pre>
+<p><code>esquecer('pedidos')</code> apaga uma chave; <code>esquecerTudo()</code> apaga todas. O padrão que
+funciona é <strong>apagar na escrita</strong>: toda rota que muda o dado chama <code>esquecer</code> antes de
+responder. A próxima leitura recalcula. É mais simples (e mais correto) do que tentar atualizar o valor do
+cache na mão.</p>
+<p>Com mais de um processo Node, ou com cache no proxy, isso vira outro problema: cada instância tem o seu
+<code>Map</code>, e apagar em uma não apaga nas outras. Nesse ponto o cache em memória do processo já não
+resolve sozinho — a saída é TTL curto (aceitar o atraso) ou um cache compartilhado, como um Redis. Enquanto
+for um processo só, <code>Map</code> mais “apaga na escrita” resolve a maioria dos casos.</p>
+
+<h2>7. Cache no proxy: o nginx guardando por todos</h2>
+<p>O cache em memória do Node economiza conta; o cache do <a href="reverse-proxy.html">proxy</a> economiza até
+a requisição. No nginx, ele é ligado com um bloco de configuração — transcrição de servidor, porque a caixa desta aula não roda nginx:</p>
+<pre class="term">$ cat &gt; cache.conf &lt;&lt;'FIM'
+proxy_cache_path /var/cache/nginx/loja levels=1:2 keys_zone=loja:10m max_size=1g inactive=60m;
+
+location /api/produtos {
+    proxy_cache loja;
+    proxy_cache_valid 200 30s;
+    add_header X-Cache $upstream_cache_status;
+    proxy_pass http://127.0.0.1:3000;
+}
+FIM
+$ cat cache.conf
+proxy_cache_path /var/cache/nginx/loja levels=1:2 keys_zone=loja:10m max_size=1g inactive=60m;
+
+location /api/produtos {
+    proxy_cache loja;
+    proxy_cache_valid 200 30s;
+    add_header X-Cache $upstream_cache_status;
+    proxy_pass http://127.0.0.1:3000;
+}</pre>
+<p><code>proxy_cache_path</code> define onde o cache mora no disco, quanto de memória usa para o índice
+(<code>keys_zone=loja:10m</code>) e quanto tempo uma entrada pode ficar sem ser usada
+(<code>inactive=60m</code>). O <code>proxy_cache_valid 200 30s</code> é o TTL das respostas
+<code>200</code>. E o <code>X-Cache</code> é o presente para quem depura: ele diz, em cada resposta, se veio
+do cache.</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/api/produtos | grep -i x-cache
+x-cache: MISS
+ana@192.0.2.10:~$ curl -sI http://loja.test/api/produtos | grep -i x-cache
+x-cache: HIT
+ana@192.0.2.10:~$ curl -sI http://loja.test/api/produtos | grep -i x-cache
+x-cache: HIT</pre>
+<p><code>MISS</code> na primeira, <code>HIT</code> nas seguintes: a segunda requisição não chegou ao Node —
+e o log da aplicação confirma, porque não tem linha nova. Trinta segundos depois, volta a <code>MISS</code>.
+Esse cabeçalho é o primeiro lugar para olhar quando “o dado está velho”: se vem <code>HIT</code>, o
+problema está no nginx, não no seu código.</p>
+
+<h2>Formas diferentes de cachear</h2>
+<p>As camadas se somam, e cada uma tem um custo de memória e um tempo de vida diferente.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde guardar o quê</caption>
+<thead>
+<tr><th>Camada</th><th>Vive</th><th>Bom para</th><th>Cuidado com</th></tr>
+</thead>
+<tbody>
+<tr><td>navegador</td><td>até o <code>max-age</code> vencer</td><td>imagem, CSS, JS, HTML estável</td><td>não há como limpar do servidor</td></tr>
+<tr><td>proxy / CDN</td><td>o TTL do proxy</td><td>resposta pública igual para todos</td><td>dado de usuário vazando entre clientes</td></tr>
+<tr><td><code>Map</code> no processo</td><td>o TTL que você escolher</td><td>conta cara e consulta repetida</td><td>crescer sem limite e nunca expirar</td></tr>
+<tr><td>arquivo em disco</td><td>até você apagar</td><td>relatório grande, imagem gerada</td><td>dado antigo esquecido em produção</td></tr>
+<tr><td>Redis / memcached</td><td>o TTL configurado</td><td>vários processos compartilhando cache</td><td>mais uma peça para cair e monitorar</td></tr>
+</tbody>
+</table>
+</div>
+<p>Uma boa ordem de ataque é sempre a mesma: primeiro o cache que o cliente já faz de graça
+(<code>Cache-Control</code> e <code>ETag</code>), depois o proxy, e só então o cache dentro do processo. O
+primeiro reduz bytes e requisições sem gastar memória no servidor — é o mais barato dos três.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>ETag</code> que muda a cada requisição</strong>
+<p>A impressão digital foi montada com o horário atual, e cada resposta tem uma marca diferente. O cliente
+nunca consegue revalidar:</p>
+<pre class="term">1ª: 200 | etag: "1732850000123"
+2ª: 200 | etag: "1732850000456"
+3ª: 200 | etag: "1732850000789"</pre>
+<p>Três <code>200</code> com corpo: o cache existe, mas nunca acerta. O conserto é derivar o
+<code>ETag</code> do <strong>conteúdo</strong>, não do relógio — ou usar <code>Last-Modified</code>, que é
+ligado ao arquivo e só muda quando o arquivo muda.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>public</code> em resposta de usuário logado</strong>
+<p>Um proxy no meio do caminho guardou a página de “meus pedidos” da primeira cliente e a entregou para a
+segunda. O dado é o mesmo formato, o dono é outro:</p>
+<pre class="term">cache-control: public, max-age=600
+set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax
+# e a resposta contém: "Pedidos de Ana — 3 itens"</pre>
+<p><code>public</code> numa resposta com <code>set-cookie</code> é praticamente um convite. Resposta que
+depende do usuário leva <code>private</code> (ou <code>no-store</code>, se for dado sensível) e, de
+preferência, <code>Vary: Cookie</code>. O estrago já aconteceu do lado de fora: o conserto é mudar o
+cabeçalho <em>e</em> limpar o cache do proxy.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: um ano de <code>immutable</code> em <code>/api/produtos</code></strong>
+<p>O cabeçalho de arquivo com hash foi copiado para a API. O preço mudou no banco e o cliente continua vendo
+o antigo — e não há como consertar do servidor:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/api/produtos | grep -i cache-control
+cache-control: public, max-age=31536000, immutable</pre>
+<p><code>immutable</code> diz ao navegador “não pergunte nem com recarregar”. Para API, o certo é
+<code>no-cache</code> com <code>ETag</code>, ou <code>max-age</code> curto. Depois de publicado, só o tempo
+resolve — e o tempo aqui é um ano.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>Map</code> que só cresce</strong>
+<p>O cache guarda uma entrada por produto e nunca apaga. Em uma semana, o processo está com 400 MB e o
+serviço começa a ser morto pelo sistema:</p>
+<pre class="term">pedidos       3
+produtos:42   ...
+produtos:97   ...
+# e o total nunca para de subir</pre>
+<p>Chave que entra precisa de saída: TTL (como na seção 5), limite de tamanho (apagar a mais antiga quando
+passar de N) ou as duas coisas. O mesmo cuidado aparece no cache de contagem de <a href="rate-limit.html">Rate limit</a>. O <code>Map</code> guarda a referência do valor até alguém apagar — não existe
+coleta automática de cache.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: “limpei o cache” e o cliente continua vendo o velho</strong>
+<p>O Node foi reiniciado, o <code>Map</code> zerou, e a página continua desatualizada na tela do cliente —
+porque a cópia está no navegador, não no servidor:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -sI http://loja.test/ | grep -iE "cache-control|etag"
+cache-control: public, max-age=86400
+etag: "5eed54b85eed"</pre>
+<p>Um dia de validade no navegador é um dia de dado velho, e reiniciar o processo não muda nada. O conserto
+estrutural é o nome do arquivo mudar quando o conteúdo muda (hash no nome) e o HTML ficar com
+<code>max-age</code> curto.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cabeçalhos de cache, em uma linha cada</caption>
+<thead>
+<tr><th>Cabeçalho</th><th>Vai na</th><th>Significado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>cache-control: max-age=N</code></td><td>resposta</td><td>vale N segundos</td></tr>
+<tr><td><code>cache-control: private</code></td><td>resposta</td><td>só o navegador guarda</td></tr>
+<tr><td><code>cache-control: no-store</code></td><td>resposta</td><td>ninguém guarda</td></tr>
+<tr><td><code>etag</code></td><td>resposta</td><td>impressão digital do corpo, entre aspas</td></tr>
+<tr><td><code>if-none-match</code></td><td>requisição</td><td>“tenho esta marca; mudou?”</td></tr>
+<tr><td><code>last-modified</code></td><td>resposta</td><td>data da última mudança, em UTC</td></tr>
+<tr><td><code>if-modified-since</code></td><td>requisição</td><td>“tenho esta data; mudou?”</td></tr>
+<tr><td><code>304</code></td><td>resposta</td><td>não mudou: use a cópia, sem corpo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cache em memória: o que não pode faltar</caption>
+<thead>
+<tr><th>Peça</th><th>Sem ela</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Map</code> com chave explícita</td><td>uma chave só para tudo, ou chave montada por objeto (todo mundo é <code>[object Object]</code>)</td></tr>
+<tr><td>instante de vencimento</td><td>o dado antigo fica para sempre</td></tr>
+<tr><td>apagar na escrita</td><td>o usuário vê o valor antigo até o TTL vencer</td></tr>
+<tr><td>limite de tamanho</td><td>memória crescendo até o processo morrer</td></tr>
+<tr><td>métrica de acerto</td><td>ninguém sabe se o cache serve para algo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>todo <code>200</code>, nunca <code>304</code></td><td><code>ETag</code> gerado por relógio ou aleatório</td><td>derivar do conteúdo</td></tr>
+<tr><td>dado de outro usuário</td><td><code>public</code> em resposta com sessão</td><td><code>private</code> e <code>Vary: Cookie</code></td></tr>
+<tr><td>alteração não aparece para ninguém</td><td><code>immutable</code> ou <code>max-age</code> longo em API</td><td>TTL curto ou <code>no-cache</code></td></tr>
+<tr><td>alteração não aparece para um cliente</td><td>cópia no navegador dele</td><td>hash no nome do arquivo</td></tr>
+<tr><td>processo cresce sem parar</td><td><code>Map</code> sem expiração nem limite</td><td>TTL e limite de entradas</td></tr>
+<tr><td>só a primeira requisição chega no Node</td><td>cache do proxy ligado</td><td>conferir <code>X-Cache</code> e o TTL do nginx</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a diretiva de validade em segundos:
+<code>cache-control: public, <input data-answer="max-age">=60</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que o cliente envia para revalidar:
+<code>req.headers['<input data-answer="if-none-match">']</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual é a diferença entre <code>no-cache</code> e <code>no-store</code>?</p>
+<label><input type="radio" name="q1"> Nenhuma: os dois proíbem guardar</label>
+<label><input type="radio" name="q1"> <code>no-cache</code> guarda mas revalida sempre; <code>no-store</code> não guarda</label>
+<label><input type="radio" name="q1"> <code>no-store</code> só vale para proxy; <code>no-cache</code> só para navegador</label>
+<label><input type="radio" name="q1"> <code>no-cache</code> é mais rápido que <code>no-store</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que o servidor devolve quando o <code>If-None-Match</code> bate com o <code>ETag</code> atual?</p>
+<label><input type="radio" name="q2"> <code>200</code> com o corpo de novo</label>
+<label><input type="radio" name="q2"> <code>204</code> sem corpo</label>
+<label><input type="radio" name="q2"> <code>304</code> sem corpo, repetindo o <code>ETag</code></label>
+<label><input type="radio" name="q2"> <code>302</code> para a cópia guardada</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que reiniciar o processo Node não resolve “o cliente vê dado velho”?</p>
+<label><input type="radio" name="q3"> Porque a cópia pode estar no navegador ou no proxy, fora do processo</label>
+<label><input type="radio" name="q3"> Porque o <code>Map</code> fica salvo em disco e volta depois</label>
+<label><input type="radio" name="q3"> Porque o Node guarda cache em <code>node_modules</code></label>
+<label><input type="radio" name="q3"> Porque reiniciar apaga o <code>ETag</code> do servidor</label>
+</div>
+
+<h2>Missão final: o cache que expira</h2>
+<p>O cache da caixa guarda o valor e nunca olha o vencimento: as três leituras usam a mesma cópia e o
+contador termina em <code>1</code>. Sua tarefa é respeitar o TTL — depois de 31 segundos, o valor tem de ser
+calculado de novo, e a saída precisa terminar com <code>calculos: 2</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:calculos: 2">
+<p class="try-task"><strong>Missão:</strong> faça <code>lembrar</code> comparar <code>agora</code> com
+<code>item.expira</code> e recalcular quando o prazo passou. A saída tem de mostrar
+<code>calculos: 2</code>.</p>
+<pre class="net">
+const cache = new Map();
+let agora = Date.now();
+let calculos = 0;
+
+function lembrar(chave, ttlSegundos, calcular) {
+  const item = cache.get(chave);
+  if (item) return item.valor;
+  const valor = calcular();
+  cache.set(chave, { valor, expira: agora + ttlSegundos * 1000 });
+  return valor;
+}
+
+function contarPedidos() {
+  calculos += 1;
+  return 3;
+}
+
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log(lembrar('pedidos', 30, contarPedidos));
+agora += 31000;
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log('calculos:', calculos);
+</pre>
+<pre class="out">
+3
+3
+3
+calculos: 1
+</pre>
+<pre class="solucao">
+const cache = new Map();
+let agora = Date.now();
+let calculos = 0;
+
+function lembrar(chave, ttlSegundos, calcular) {
+  const item = cache.get(chave);
+  if (item &amp;&amp; agora &lt; item.expira) return item.valor;
+  const valor = calcular();
+  cache.set(chave, { valor, expira: agora + ttlSegundos * 1000 });
+  return valor;
+}
+
+function contarPedidos() {
+  calculos += 1;
+  return 3;
+}
+
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log(lembrar('pedidos', 30, contarPedidos));
+agora += 31000;
+console.log(lembrar('pedidos', 30, contarPedidos));
+console.log('calculos:', calculos);
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:2ª: 304">
+<p class="try-task"><strong>Missão:</strong> o servidor manda o <code>ETag</code> mas nunca responde
+<code>304</code>. Compare o <code>if-none-match</code> com o <code>etag</code> atual e devolva
+<code>304</code> sem corpo quando forem iguais — a saída tem de terminar com
+<code>2ª: 304</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const corpo = JSON.stringify({ loja: 'Loja da Ana', versao: 1 });
+const etag = '"' + crypto.createHash('sha1').update(corpo).digest('hex').slice(0, 12) + '"';
+
+const servidor = http.createServer((req, res) =&gt; {
+  const veio = req.headers['if-none-match'];
+  res.writeHead(200, { etag, 'content-type': 'application/json; charset=utf-8' });
+  res.end(corpo);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r1 = await fetch('http://loja.test:3000/');
+  console.log('1ª:', r1.status);
+  const r2 = await fetch('http://loja.test:3000/', { headers: { 'if-none-match': etag } });
+  console.log('2ª:', r2.status);
+  servidor.close();
+});
+</pre>
+<pre class="out">
+1ª: 200
+2ª: 200
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const crypto = require('node:crypto');
+
+const corpo = JSON.stringify({ loja: 'Loja da Ana', versao: 1 });
+const etag = '"' + crypto.createHash('sha1').update(corpo).digest('hex').slice(0, 12) + '"';
+
+const servidor = http.createServer((req, res) =&gt; {
+  const veio = req.headers['if-none-match'];
+  if (veio === etag) {
+    res.writeHead(304, { etag });
+    res.end();
+    return;
+  }
+  res.writeHead(200, { etag, 'content-type': 'application/json; charset=utf-8' });
+  res.end(corpo);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r1 = await fetch('http://loja.test:3000/');
+  console.log('1ª:', r1.status);
+  const r2 = await fetch('http://loja.test:3000/', { headers: { 'if-none-match': etag } });
+  console.log('2ª:', r2.status);
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Cache é cópia com validade; existe no navegador, no proxy e dentro do processo — e cada camada tem vida própria.</li>
+  <li><code>Cache-Control</code> manda: <code>max-age</code> para prazo, <code>private</code> para dado de usuário.</li>
+  <li><code>no-cache</code> guarda mas revalida; <code>no-store</code> não guarda. São coisas diferentes.</li>
+  <li><code>ETag</code> é a impressão digital do corpo; <code>If-None-Match</code> igual devolve <code>304</code> sem corpo.</li>
+  <li><code>Last-Modified</code> e <code>If-Modified-Since</code> fazem o mesmo com data, e valem menos quando há os dois.</li>
+  <li>Cache em memória precisa de <code>Map</code>, instante de vencimento, invalidação na escrita e limite de tamanho.</li>
+  <li>No nginx, <code>proxy_cache</code> mais <code>X-Cache</code> mostram se a resposta veio do cache ou do Node.</li>
+  <li>Cache errado entrega dado velho — e, no pior caso, dado de outra pessoa.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

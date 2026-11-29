@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timeout e abort | Guia Node.js</title>
+<meta name="description" content="Timeout no Node.js com a saída real: Promise.race com prazo, setTimeout e clearTimeout, AbortController para cancelar de verdade e os erros AbortError mais comuns.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Timeout e <span class="hl">abort</span></h1>
+<p class="intro">O fornecedor da Ana tem uma API e, em dia de promoção, ela simplesmente não responde: a
+conexão fica aberta, ninguém devolve preço, e o programa de fechamento do caixa espera. A Ana já sabia pôr
+um <code>setTimeout</code>; o que ela não sabia era que o timer do lado de fora não interrompe nada do lado
+de dentro — ele só faz o seu código desistir enquanto o trabalho continua. Nesta aula você vai pôr prazo nas
+coisas, ver a diferença entre desistir e cancelar, e usar o <code>AbortController</code> para o segundo caso,
+com a saída de verdade de cada programa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um <code>await</code> sem prazo pode segurar o programa por minutos.</li>
+  <li>Um limite caseiro com <code>setTimeout</code> e o <code>clearTimeout</code> que ninguém lembra.</li>
+  <li><code>Promise.race</code> com um timer que rejeita — e o que ela <em>não</em> faz.</li>
+  <li><code>AbortController</code>, <code>signal</code> e <code>signal.reason</code>.</li>
+  <li>A tarefa que escuta o sinal e realmente para o trabalho.</li>
+  <li>Um <code>comLimite</code> reutilizável, combinado com <code>Promise.allSettled</code>.</li>
+  <li>Os erros do assunto: <code>AbortError</code> sem <code>catch</code> e o abort que chega cedo demais.</li>
+</ul>
+</div>
+
+<h2>A ideia: o prazo do cartório</h2>
+<p>A Ana precisa de uma certidão. O cartório atende por telefone: ela liga, alguém anota o pedido e promete
+retornar. Do lado dela existem duas coisas diferentes, e é aí que mora a aula. A primeira é o
+<strong>prazo</strong>: "se não me retornarem em dez minutos, eu desisto e vou resolver de outro jeito". A
+segunda é o <strong>cancelamento</strong>: "liga de novo e pede para cancelarem o pedido, porque não preciso
+mais".</p>
+<p>Desistir é fácil: você desliga o telefone e segue a vida. Mas o pedido continua no cartório, alguém vai
+trabalhar nele, e o resultado vai chegar por correio dias depois — para ninguém. Cancelar exige que o outro
+lado <em>escute</em> o pedido de cancelamento e pare. Sem essa escuta, não existe cancelamento, só desistência
+com trabalho jogado fora.</p>
+<p>No Node é igual. O <code>setTimeout</code> que estoura é a Ana desligando o telefone: o seu
+<code>await</code> termina com erro, mas a consulta HTTP, a leitura do arquivo e o timer lá dentro continuam
+vivos. Para o outro lado parar, ele precisa receber um aviso — e esse aviso é o
+<strong><code>AbortSignal</code></strong>. Quem manda o aviso é o <code>AbortController</code>; quem obedece é
+a função que recebeu o sinal. A aula inteira é sobre ligar esses dois pontos.</p>
+
+<h2>1. O problema: cinco segundos parados</h2>
+<p>O programa consulta o preço do fornecedor e imprime. A consulta demora cinco segundos, e o programa não
+tem plano B: ele espera.</p>
+<pre class="term">const consultarFornecedor = () =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok('R$ 12,90'), 5000));
+
+async function main() {
+  const t0 = performance.now();
+  const preco = await consultarFornecedor();
+  console.log('preço: ' + preco);
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+preço: R$ 12,90
+esperei 5000ms</pre>
+<p>Cinco segundos com o caixa aberto e a fila parada. Num script de terminal isso é chato; numa rota de
+servidor é o cliente indo embora. E note: o <code>await</code> não tem prazo nenhum — se a promessa nunca
+resolver, a função <code>main</code> nunca continua, e o programa fica pendurado até o sistema operacional
+reclamar.</p>
+<p>O primeiro instinto é contar o tempo com um <code>setTimeout</code> e "sair" de dentro dele. Isso não
+funciona: não existe como cancelar um <code>await</code> de fora. O que dá para fazer é <strong>correr contra
+um relógio</strong> — e é o que a próxima seção faz.</p>
+
+<h2>2. Um limite caseiro: correr contra o relógio</h2>
+<p>A função abaixo recebe uma promessa e um prazo. Ela dispara o relógio e devolve uma promessa nova, que
+resolve com o valor da original <em>ou</em> rejeita com <code>tempo esgotado</code>, o que vier primeiro. No
+caminho feliz, o <code>clearTimeout</code> desliga o relógio.</p>
+<pre class="term">const consultarFornecedor = () =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok('R$ 12,90'), 5000));
+
+function comLimite(promessa, ms) {
+  return new Promise((ok, falha) =&gt; {
+    const relogio = setTimeout(() =&gt; falha(new Error('tempo esgotado')), ms);
+    promessa.then((valor) =&gt; { clearTimeout(relogio); ok(valor); });
+  });
+}
+
+async function main() {
+  const t0 = performance.now();
+  try {
+    const preco = await comLimite(consultarFornecedor(), 300);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+desisti: tempo esgotado
+esperei 300ms</pre>
+<p>O prazo funcionou: em 300 ms o <code>catch</code> pegou o erro e o programa seguiu. Duas coisas ficaram
+para trás, e as duas importam. A primeira é que a promessa original <strong>continua viva</strong>: o timer
+de 5 s ainda está agendado e o processo só vai terminar depois dele — por isso o <code>clearTimeout</code> no
+caminho de sucesso não é enfeite. A segunda é que o fornecedor não foi avisado de nada: para ele, a consulta
+segue.</p>
+<p>Se você não limpar o relógio, o timer continua contando depois de a resposta chegar, e num programa
+grande isso é vazamento de recurso: timers pendentes seguram o processo aberto e disparam callbacks em um
+mundo que já mudou.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:desisti: tempo esgotado;;texto:esperei 300ms">
+<p class="try-task"><strong>Missão:</strong> o programa espera os 5 s do fornecedor sem reclamar. Escreva a
+função <code>comLimite(promessa, ms)</code> — um <code>setTimeout</code> que rejeita com
+<code>new Error('tempo esgotado')</code> e um <code>clearTimeout</code> quando a consulta responde — e use
+com prazo de <code>300</code>. A saída tem de ser <code>desisti: tempo esgotado</code> e
+<code>esperei 300ms</code>.</p>
+<pre class="net">
+const consultarFornecedor = () =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok('R$ 12,90'), 5000));
+
+async function main() {
+  const t0 = performance.now();
+  const preco = await consultarFornecedor();
+  console.log('preço: ' + preco);
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+<pre class="out">
+preço: R$ 12,90
+esperei 5000ms
+</pre>
+<pre class="solucao">
+const consultarFornecedor = () =&gt;
+  new Promise((ok) =&gt; setTimeout(() =&gt; ok('R$ 12,90'), 5000));
+
+function comLimite(promessa, ms) {
+  return new Promise((ok, falha) =&gt; {
+    const relogio = setTimeout(() =&gt; falha(new Error('tempo esgotado')), ms);
+    promessa.then((valor) =&gt; { clearTimeout(relogio); ok(valor); });
+  });
+}
+
+async function main() {
+  const t0 = performance.now();
+  try {
+    const preco = await comLimite(consultarFornecedor(), 300);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+</div>
+
+<h2>3. A versão de uma linha: <code>Promise.race</code></h2>
+<p>O mesmo limite, escrito com o combinador que devolve o primeiro resultado. Em vez de uma promessa que
+rejeita, o "relógio" é uma promessa que espera e lança:</p>
+<pre class="term">const consultarFornecedor = () =&gt; new Promise((ok) =&gt; {
+  setTimeout(() =&gt; { console.log('fornecedor respondeu'); ok('R$ 12,90'); }, 800);
+});
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function main() {
+  const t0 = performance.now();
+  try {
+    const preco = await Promise.race([
+      consultarFornecedor(),
+      espera(300).then(() =&gt; { throw new Error('tempo esgotado'); })
+    ]);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+desisti: tempo esgotado
+esperei 300ms
+fornecedor respondeu</pre>
+<p>A última linha é a lição inteira: <strong>o fornecedor respondeu depois da desistência</strong>. O
+<code>race</code> escolheu o vencedor e ignorou o perdedor — ignorar não é parar. A resposta chegou, o
+callback rodou, o <code>console.log</code> saiu e o valor foi para o lixo. Num serviço de verdade, é banda,
+cota de API e conexão gasta à toa.</p>
+<p>Para o outro lado parar, ele precisa saber que ninguém mais quer o resultado. É o que o
+<code>AbortSignal</code> carrega.</p>
+
+<h2>4. <code>AbortController</code>: o sinal que a tarefa escuta</h2>
+<p>O <code>AbortController</code> é um botão. Ele tem um <code>signal</code> — um objeto que qualquer função
+pode receber e observar — e um método <code>abort()</code>, que aperta o botão. Quem recebeu o sinal registra
+um ouvinte para o evento <code>abort</code> e, quando ele dispara, para o que estava fazendo.</p>
+<pre class="term">const consultarFornecedor = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  if (signal.aborted) return falha(signal.reason);
+  const relogio = setTimeout(() =&gt; { console.log('fornecedor respondeu'); ok('R$ 12,90'); }, 800);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  });
+});
+
+async function main() {
+  const t0 = performance.now();
+  const controle = new AbortController();
+  setTimeout(() =&gt; controle.abort(), 300);
+  try {
+    const preco = await consultarFornecedor(controle.signal);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.name + ' — ' + e.message);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+
+$ node app.js
+desisti: AbortError — This operation was aborted
+esperei 300ms</pre>
+<p>Agora não há <code>fornecedor respondeu</code> nenhum depois: o <code>clearTimeout</code> foi chamado de
+dentro do ouvinte, o timer morreu, e a promessa rejeitou na hora com o motivo do abort. O trabalho parou de
+verdade.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new AbortController()</code></dt>
+  <dd>Cria o botão. Ele nasce "não abortado"; depois de <code>abort()</code>, não volta atrás — um
+  <code>AbortSignal</code> é de uma vez só, e um novo pedido precisa de um novo controller.</dd>
+  <dt data-n="2"><code>controle.signal</code></dt>
+  <dd>O que você entrega para a tarefa. Ele tem <code>aborted</code> (true/false), <code>reason</code> (o
+  motivo, um <code>AbortError</code> por padrão) e os métodos de evento <code>addEventListener</code> e
+  <code>removeEventListener</code>.</dd>
+  <dt data-n="3"><code>controle.abort()</code></dt>
+  <dd>Aperta o botão: marca <code>signal.aborted</code> como true, define <code>reason</code> e dispara o
+  evento <code>abort</code> para todos os ouvintes. Quem não registrou ouvinte não fica sabendo.</dd>
+  <dt data-n="4"><code>if (signal.aborted) return falha(signal.reason)</code></dt>
+  <dd>A conferência antes de começar. O evento <code>abort</code> acontece <em>uma vez</em>; se ele já
+  passou, o ouvinte nunca vai ser chamado. Sem esta linha, a tarefa roda até o fim mesmo com o sinal
+  fechado.</dd>
+</dl>
+<p>O <code>fetch</code> do Node aceita o sinal na segunda posição — <code>fetch(url, { signal })</code> — e
+cancela a requisição de verdade. Na caixa do guia ele funciona, mas o servidor de mentira responde na hora e
+não dá tempo de abortar nada; o exemplo com timer mostra o mesmo mecanismo com um relógio que dá para
+observar.</p>
+
+<h2>5. O <code>comLimite</code> que cancela de verdade</h2>
+<p>Juntando as peças: um <code>comLimite</code> que cria o controller, agenda o <code>abort()</code> e passa o
+sinal para a tarefa. O <code>finally</code> desliga o relógio quando a tarefa termina — bem ou mal.</p>
+<pre class="term">const consultar = (nome, ms, signal) =&gt; new Promise((ok, falha) =&gt; {
+  if (signal.aborted) return falha(signal.reason);
+  const relogio = setTimeout(() =&gt; ok(nome + ' respondeu'), ms);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  });
+});
+
+function comLimite(tarefa, ms) {
+  const controle = new AbortController();
+  const relogio = setTimeout(() =&gt; controle.abort(), ms);
+  return tarefa(controle.signal).finally(() =&gt; clearTimeout(relogio));
+}
+
+async function main() {
+  const pedidos = [['A', 100], ['B', 800], ['C', 2000]];
+  const respostas = await Promise.allSettled(
+    pedidos.map(([nome, ms]) =&gt; comLimite((s) =&gt; consultar(nome, ms, s), 300))
+  );
+  for (const r of respostas) {
+    console.log(r.status === 'fulfilled' ? r.value : r.reason.name);
+  }
+}
+main();
+
+$ node app.js
+A respondeu
+AbortError
+AbortError</pre>
+<p>Três consultas com prazo de 300 ms, disparadas juntas: a A respondeu em 100 ms e passou; a B (800 ms) e a
+C (2 s) foram abortadas no prazo. O <code>allSettled</code> é a escolha certa aqui — com
+<code>Promise.all</code>, o primeiro abort viraria rejeição da lista inteira e você perderia a resposta da
+A.</p>
+<p>Repare na ordem das peças: o <code>finally</code> existe para o <code>clearTimeout</code> acontecer nos
+dois caminhos. Sem ele, toda consulta bem-sucedida deixaria um timer de 300 ms pendente, e o processo só
+terminaria quando o último estourasse.</p>
+
+<h2>Formas diferentes de pôr prazo</h2>
+<p>Da mais simples à única que cancela de verdade:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar para pôr prazo</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Cancela o trabalho?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>prazo em volta</td><td><code>comLimite(promessa, 300)</code></td><td>não</td><td>a tarefa não sabe cancelar e o custo de deixar rodar é baixo</td></tr>
+<tr><td>corrida</td><td><code>Promise.race([tarefa, prazo])</code></td><td>não</td><td>escolher o primeiro resultado, sem promessa de parar o resto</td></tr>
+<tr><td>sinal</td><td><code>tarefa(controller.signal)</code></td><td>sim, se a tarefa escutar</td><td>HTTP, arquivo grande, qualquer coisa que gaste recurso</td></tr>
+<tr><td>sinal com prazo</td><td><code>new AbortController()</code> + <code>setTimeout(abort, ms)</code></td><td>sim</td><td>o padrão do dia a dia: é o <code>comLimite</code> da seção 5</td></tr>
+</tbody>
+</table>
+</div>
+<p>O Node 18 trouxe dois atalhos que valem a pena conhecer: <code>AbortSignal.timeout(300)</code> cria um
+sinal que aborta sozinho depois do prazo, e <code>AbortSignal.any([a, b])</code> junta dois sinais em um. Aqui
+no guia, <code>AbortSignal.timeout</code> não dispara dentro da caixa: o relógio dela é virtual e o do
+navegador é de verdade. Na sua máquina, funciona.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>AbortError</code> sem <code>catch</code> derruba o processo</strong>
+<p>O abort chegou, a tarefa rejeitou — e ninguém esperava essa rejeição, porque o <code>await</code> estava
+sem <code>try/catch</code>.</p>
+<pre class="term">const consultar = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('R$ 12,90'), 800);
+  signal.addEventListener('abort', () =&gt; { clearTimeout(relogio); falha(signal.reason); });
+});
+
+async function main() {
+  const controle = new AbortController();
+  setTimeout(() =&gt; controle.abort(), 100);
+  const preco = await consultar(controle.signal);
+  console.log('preço: ' + preco);
+}
+main();
+
+$ node app.js
+UnhandledPromiseRejection: AbortError: This operation was aborted</pre>
+<p>Toda tarefa que aceita um sinal <strong>vai</strong> rejeitar quando o prazo estourar; isso é o
+comportamento normal, não o excepcional. Quem chama precisa de <code>try/catch</code> (ou de um
+<code>allSettled</code>, como na seção 5). Como consertar: tratar o erro e testar
+<code>e.name === 'AbortError'</code> para distinguir "desisti no prazo" de "quebrou de verdade".</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o abort que chega antes de alguém escutar</strong>
+<p>O controller foi abortado antes de a tarefa registrar o ouvinte. O evento já passou, e evento passado não
+volta.</p>
+<pre class="term">const consultar = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  signal.addEventListener('abort', () =&gt; falha(signal.reason));
+  setTimeout(() =&gt; ok('R$ 12,90'), 500);
+});
+
+async function main() {
+  const controle = new AbortController();
+  controle.abort();
+  try {
+    const preco = await consultar(controle.signal);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.name);
+  }
+}
+main();
+
+$ node app.js
+preço: R$ 12,90</pre>
+<p>O sinal foi abortado e o preço chegou do mesmo jeito: o ouvinte foi registrado <em>depois</em> do
+<code>abort()</code>, então nunca foi chamado, e o timer de 500 ms seguiu em frente. Como consertar: a
+primeira linha da tarefa é sempre <code>signal.throwIfAborted()</code> (ou o
+<code>if (signal.aborted)</code>), que transforma o estado em erro antes de começar qualquer trabalho.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>abort('motivo')</code> e a <code>reason</code> que não é um erro</strong>
+<p>Para dar um motivo ao cancelamento, a Ana passou uma string no <code>abort</code>. O código que lia
+<code>e.name</code> passou a imprimir <code>undefined</code>.</p>
+<pre class="term">const consultar = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('R$ 12,90'), 500);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  });
+});
+
+async function main() {
+  const controle = new AbortController();
+  setTimeout(() =&gt; controle.abort('prazo do fornecedor'), 100);
+  try {
+    await consultar(controle.signal);
+  } catch (e) {
+    console.log('nome: ' + e.name);
+    console.log('motivo: ' + e);
+  }
+}
+main();
+
+$ node app.js
+nome: undefined
+motivo: prazo do fornecedor</pre>
+<p><code>abort(motivo)</code> aceita qualquer valor e o põe em <code>signal.reason</code>. Sem argumento,
+o motivo é um <code>DOMException</code> com <code>name: 'AbortError'</code>; com a string, o motivo é a
+string, que não tem <code>.name</code> nem <code>.stack</code>. Como consertar: passe um erro de verdade —
+<code>controle.abort(new Error('prazo do fornecedor'))</code> — ou confira o tipo antes de ler
+<code>e.name</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada peça faz</caption>
+<thead>
+<tr><th>Peça</th><th>O que é</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new AbortController()</code></td><td>o botão</td><td>um controller serve um sinal; para outro pedido, outro controller</td></tr>
+<tr><td><code>controller.signal</code></td><td>o aviso</td><td>passe para a tarefa como argumento ou em <code>{ signal }</code></td></tr>
+<tr><td><code>controller.abort()</code></td><td>aperta o botão</td><td>dispara o evento <code>abort</code> uma única vez</td></tr>
+<tr><td><code>signal.aborted</code></td><td>já foi abortado?</td><td><code>true</code> para sempre depois do abort</td></tr>
+<tr><td><code>signal.reason</code></td><td>o motivo</td><td><code>AbortError</code> por padrão; o valor passado no <code>abort()</code>, se houver</td></tr>
+<tr><td><code>signal.throwIfAborted()</code></td><td>lança se já abortou</td><td>a primeira linha de qualquer tarefa que aceita sinal</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o log do trabalho aparece depois do prazo</td><td><code>race</code> ou prazo em volta, sem sinal</td><td>passar <code>signal</code> e escutar o <code>abort</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection: AbortError</code></td><td>abort sem <code>try/catch</code></td><td>tratar o erro e conferir <code>e.name</code></td></tr>
+<tr><td>o programa demora a terminar depois do prazo</td><td>timer pendente, <code>clearTimeout</code> esquecido</td><td>limpar no <code>finally</code> ou no ouvinte</td></tr>
+<tr><td>o abort não faz efeito nenhum</td><td>a tarefa não recebeu o sinal</td><td>passar <code>signal</code> como argumento</td></tr>
+<tr><td><code>nome: undefined</code> no erro</td><td><code>abort('texto')</code> no lugar de um erro</td><td>abortar com <code>Error</code> ou testar o tipo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Crie o botão que dispara o cancelamento:
+<code>const controle = new <input data-answer="AbortController">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual propriedade diz se o sinal já foi abortado?
+<code>if (signal.<input data-answer="aborted">) return;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Um <code>Promise.race</code> entre a consulta e um timer de 300 ms que rejeita. A consulta
+demora 2 s. O que acontece com a consulta?</p>
+<label><input type="radio" name="q1"> É cancelada quando o timer dispara</label>
+<label><input type="radio" name="q1"> Continua rodando até o fim; ninguém mais espera o resultado</label>
+<label><input type="radio" name="q1"> Rejeita com o mesmo erro do timer</label>
+<label><input type="radio" name="q1"> É refeita do começo</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para uma tarefa parar de verdade no prazo, ela precisa…</p>
+<label><input type="radio" name="q2"> De um <code>setTimeout</code> maior</label>
+<label><input type="radio" name="q2"> De <code>process.exit</code> no prazo</label>
+<label><input type="radio" name="q2"> Receber o <code>signal</code> e escutar o evento <code>abort</code></label>
+<label><input type="radio" name="q2"> De <code>await</code> dentro de um <code>for</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que a tarefa confere <code>signal.aborted</code> na primeira linha?</p>
+<label><input type="radio" name="q3"> Porque o evento <code>abort</code> não se repete: se já passou, o ouvinte não é chamado</label>
+<label><input type="radio" name="q3"> Porque o Node exige a conferência antes de usar timers</label>
+<label><input type="radio" name="q3"> Porque <code>abort()</code> lança erro dentro do ouvinte</label>
+<label><input type="radio" name="q3"> Porque o sinal fica nulo depois de um tempo</label>
+</div>
+
+<h2>Missão final: desistir não é cancelar</h2>
+<p>O programa abaixo põe prazo com <code>Promise.race</code>: desiste em 300 ms, mas o fornecedor continua
+trabalhando e responde depois — e o log prova isso. Sua tarefa: trocar a corrida por um
+<code>AbortController</code>, de modo que a consulta pare de verdade. O prazo tem de continuar dando
+<code>esperei 300ms</code>, e a linha <code>fornecedor respondeu</code> não pode mais aparecer.</p>
+<div class="trynode" data-modo="js" data-goal="texto:esperei 300ms;;nao:fornecedor respondeu">
+<p class="try-task"><strong>Missão:</strong> crie um <code>AbortController</code>, agende
+<code>controle.abort()</code> para 300 ms, passe <code>controle.signal</code> para
+<code>consultarFornecedor</code> e faça a função limpar o timer dela quando o sinal disparar. O
+<code>catch</code> deve imprimir <code>desisti: AbortError</code>.</p>
+<pre class="net">
+const consultarFornecedor = () =&gt; new Promise((ok) =&gt; {
+  setTimeout(() =&gt; { console.log('fornecedor respondeu'); ok('R$ 12,90'); }, 800);
+});
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function main() {
+  const t0 = performance.now();
+  try {
+    const preco = await Promise.race([
+      consultarFornecedor(),
+      espera(300).then(() =&gt; { throw new Error('tempo esgotado'); })
+    ]);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+<pre class="out">
+desisti: tempo esgotado
+esperei 300ms
+fornecedor respondeu
+</pre>
+<pre class="solucao">
+const consultarFornecedor = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  if (signal.aborted) return falha(signal.reason);
+  const relogio = setTimeout(() =&gt; { console.log('fornecedor respondeu'); ok('R$ 12,90'); }, 800);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  });
+});
+
+async function main() {
+  const t0 = performance.now();
+  const controle = new AbortController();
+  const relogio = setTimeout(() =&gt; controle.abort(), 300);
+  try {
+    const preco = await consultarFornecedor(controle.signal);
+    console.log('preço: ' + preco);
+  } catch (e) {
+    console.log('desisti: ' + e.name);
+  } finally {
+    clearTimeout(relogio);
+  }
+  console.log('esperei ' + Math.round(performance.now() - t0) + 'ms');
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um <code>await</code> sem prazo espera para sempre: quem chama precisa de um limite.</li>
+  <li><code>setTimeout</code> com <code>clearTimeout</code> é o limite caseiro; sem limpar, o timer continua pendente e segura o processo.</li>
+  <li><code>Promise.race</code> com um timer que rejeita faz o código desistir, mas não interrompe o trabalho do outro lado.</li>
+  <li>O <code>AbortController</code> é o botão; o <code>signal</code> é o aviso; o evento <code>abort</code> é o que a tarefa escuta para parar.</li>
+  <li>Tarefa que aceita sinal começa conferindo <code>signal.aborted</code>: o evento acontece uma vez só e não se repete.</li>
+  <li>O <code>comLimite</code> com <code>abort()</code> agendado e <code>finally</code> limpando o relógio é o padrão para prazo que cancela.</li>
+  <li>Toda tarefa abortável vai rejeitar com <code>AbortError</code>: quem chama trata com <code>try/catch</code> ou <code>allSettled</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

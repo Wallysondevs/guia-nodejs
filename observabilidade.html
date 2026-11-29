@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Observabilidade | Guia Node.js</title>
+<meta name="description" content="Observabilidade no Node.js com saída real: um id por requisição, log estruturado em JSON, tempo por etapa com performance.now, filtro por reqId e o que nunca vai para o log.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Observabilidade</span>: o log que conta a história</h1>
+<p class="intro">Uma cliente ligou para a Ana dizendo que o pedido da caneca "deu erro ontem à tarde". A Ana
+abriu o log do servidor e encontrou quatrocentas linhas parecidas: <code>buscando produtos</code>,
+<code>produtos lidos</code>, <code>buscando produtos</code>. Nenhuma delas dizia de qual pedido estava
+falando, que horas eram, nem quanto tempo aquilo tinha levado. Sem essas três informações, o log não serve
+para responder à cliente — serve só para ocupar disco. Nesta aula você vai instrumentar o servidor com um id
+por pedido, uma linha de JSON por evento e o tempo de cada etapa, com a saída de verdade de cada
+programa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um log em texto livre não responde "o que aconteceu com o pedido da cliente".</li>
+  <li>Um <code>reqId</code> por requisição, devolvido no cabeçalho <code>x-request-id</code>.</li>
+  <li>Log estruturado: uma linha de JSON por evento, com campos fixos.</li>
+  <li>Medir o tempo por etapa com <code>performance.now()</code>.</li>
+  <li>Filtrar o log por id e ler a história de uma requisição só.</li>
+  <li>O que nunca pode entrar no log: token, cookie, senha.</li>
+  <li>O log de erro com contexto, e o log de erro que não diz de quem era o erro.</li>
+</ul>
+</div>
+
+<h2>A ideia: a senha do guarda-volumes</h2>
+<p>Numa loja grande, cada cliente que entra recebe uma <strong>senha numerada</strong>, e todo balcão anota
+essa senha em tudo o que faz por ele: a consulta ao estoque, a reserva, a nota. No fim do dia, se alguém
+reclama, o gerente pega a senha e lê a história inteira em ordem — sem precisar adivinhar qual das quatrocentas
+linhas do caderno era daquele cliente.</p>
+<p>O <code>reqId</code> é essa senha. Ele nasce quando a requisição chega, viaja por todas as funções que
+atendem aquele pedido (por parâmetro, ou num contexto) e aparece em todas as linhas de log. Num servidor, é a
+diferença entre "deu erro em algum lugar" e "deu erro no pedido <code>req-2</code>, na etapa
+<code>produtos lidos</code>, depois de 30 ms".</p>
+<p>A segunda peça é o <strong>formato</strong>. Uma linha de texto livre é feita para gente ler uma vez; uma
+linha de JSON é feita para máquina filtrar e para você ler depois. As duas dizem a mesma coisa, e só uma
+delas responde "mostre todas as linhas do <code>req-2</code>" sem gambiarra de <code>grep</code>. É por isso
+que o log de produção quase sempre é uma linha de JSON por evento — e é o formato que usamos aqui.</p>
+
+<h2>1. O problema: três pedidos no mesmo caderno, sem número</h2>
+<p>O servidor atende três pedidos ao mesmo tempo e escreve no log duas linhas por pedido. Como as três
+requisições se cruzam, as linhas saem embaralhadas e sem nenhuma marca de quem é quem:</p>
+<pre class="term">const http = require('node:http');
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const produtos = ['caneca', 'camiseta', 'chaveiro'];
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  console.log('buscando produtos');
+  await espera(30);
+  console.log('produtos lidos');
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const url = 'http://127.0.0.1:3000/produtos';
+  const respostas = await Promise.all([fetch(url), fetch(url), fetch(url)]);
+  console.log('respostas: ' + respostas.length);
+  servidor.close();
+});
+
+$ node app.js
+buscando produtos
+buscando produtos
+buscando produtos
+produtos lidos
+produtos lidos
+produtos lidos
+respostas: 3</pre>
+<p>Seis linhas, três pedidos, e nenhuma pista de qual <code>produtos lidos</code> pertence a qual
+<code>buscando produtos</code>. Pior: uma delas poderia ter falhado e você não saberia qual. O log conta que
+<em>algo</em> aconteceu, e não <em>o que</em> aconteceu com cada pedido.</p>
+<p>Repare também no que não está lá: hora, duração, rota. Três pedidos iguais produzem seis linhas
+idênticas — e a cliente da Ana não vai conseguir ser ajudada com isso.</p>
+
+<h2>2. Um id por pedido</h2>
+<p>A primeira mudança é a menor e a que dá mais resultado: um id no começo do atendimento, presente em todas
+as linhas daquele pedido, e devolvido ao cliente no cabeçalho <code>x-request-id</code> — assim ele pode
+citar o número no e-mail de reclamação.</p>
+<pre class="term">const http = require('node:http');
+
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+const produtos = ['caneca', 'camiseta', 'chaveiro'];
+const agora = () =&gt; Math.round(performance.now());
+
+let contador = 0;
+function registrar(campos) {
+  console.log(JSON.stringify({ hora: new Date().toISOString(), ...campos }));
+}
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  const reqId = req.headers['x-request-id'] || 'req-' + (++contador);
+  const inicio = performance.now();
+  registrar({ nivel: 'info', reqId, rota: req.url, evento: 'pedido recebido' });
+
+  await espera(30);
+
+  registrar({ nivel: 'info', reqId, evento: 'produtos lidos', ms: agora() - Math.round(inicio) });
+  res.writeHead(200, { 'content-type': 'application/json', 'x-request-id': reqId });
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const url = 'http://127.0.0.1:3000/produtos';
+  const respostas = await Promise.all([fetch(url), fetch(url)]);
+  for (const r of respostas) console.log('resposta com id ' + r.headers.get('x-request-id'));
+  servidor.close();
+});
+
+$ node app.js
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"info","reqId":"req-1","rota":"/produtos","evento":"pedido recebido"}
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"info","reqId":"req-2","rota":"/produtos","evento":"pedido recebido"}
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"info","reqId":"req-1","evento":"produtos lidos","ms":30}
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"info","reqId":"req-2","evento":"produtos lidos","ms":30}
+resposta com id req-1
+resposta com id req-2</pre>
+<p>As linhas continuam cruzadas — é assim mesmo, o servidor atende em paralelo —, mas agora cada uma carrega
+<code>reqId</code>. O <code>req-1</code> aparece duas vezes, o <code>req-2</code> duas vezes, e a resposta diz
+ao cliente qual foi a senha dele. Filtrar por <code>req-1</code> devolve exatamente a história do primeiro
+pedido.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.headers['x-request-id'] || …</code></dt>
+  <dd>Se a requisição já trouxe um id — de outro serviço da loja, por exemplo — ele é reaproveitado; senão,
+  um id novo é criado. Em produção, o id novo sai de <code>crypto.randomUUID()</code>, que não colide.</dd>
+  <dt data-n="2"><code>registrar({ … })</code></dt>
+  <dd>Uma função só, usada por todo mundo, que acrescenta a hora e escreve <strong>uma linha de
+  JSON</strong>. Se cada lugar montar o seu <code>console.log</code>, os campos saem diferentes e o filtro
+  deixa de funcionar.</dd>
+  <dt data-n="3"><code>nivel</code>, <code>reqId</code>, <code>evento</code></dt>
+  <dd>Os três campos fixos de qualquer linha: a gravidade (<code>info</code>, <code>warn</code>,
+  <code>error</code>), a senha do pedido e o que aconteceu. Campos livres vêm depois, e o nome deles não
+  muda entre linhas.</dd>
+  <dt data-n="4"><code>'x-request-id': reqId</code></dt>
+  <dd>Cabeçalho de resposta com o id. Quem chamou consegue correlacionar o que viu com o que você registrou —
+  e é o primeiro dado que se pede num suporte.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:&quot;reqId&quot;:&quot;req-1&quot;,&quot;evento&quot;:&quot;pedido recebido&quot;;;texto:&quot;reqId&quot;:&quot;req-1&quot;,&quot;evento&quot;:&quot;produtos lidos&quot;">
+<p class="try-task"><strong>Missão:</strong> as duas linhas abaixo não dizem de quem são. Crie a função
+<code>registrar(campos)</code> — que põe a hora e escreve <code>JSON.stringify</code> — e registre os dois
+eventos com <code>reqId</code> e <code>nivel</code>. A saída tem de conter
+<code>"reqId":"req-1","evento":"pedido recebido"</code> e
+<code>"reqId":"req-1","evento":"produtos lidos"</code>.</p>
+<pre class="net">
+function atender(reqId) {
+  console.log('pedido recebido');
+  console.log('produtos lidos');
+}
+
+atender('req-1');
+</pre>
+<pre class="out">
+pedido recebido
+produtos lidos
+</pre>
+<pre class="solucao">
+function registrar(campos) {
+  console.log(JSON.stringify({ hora: new Date().toISOString(), ...campos }));
+}
+
+function atender(reqId) {
+  registrar({ nivel: 'info', reqId, evento: 'pedido recebido' });
+  registrar({ nivel: 'info', reqId, evento: 'produtos lidos' });
+}
+
+atender('req-1');
+</pre>
+</div>
+
+<h2>3. Tempo por etapa, não só o total</h2>
+<p>Saber que o pedido levou 60 ms não diz onde estava o problema. O que resolve é marcar cada etapa e
+imprimir a diferença entre uma marca e a anterior — as marcas são só <code>performance.now()</code>, o mesmo
+relógio da aula de <a href="event-loop.html">event loop</a>.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+const agora = () =&gt; Math.round(performance.now());
+
+async function atenderPedido() {
+  const marcas = [];
+  const marcar = (etapa) =&gt; marcas.push({ etapa, ms: agora() });
+
+  marcar('recebido');
+  await espera(20);
+  marcar('corpo lido');
+  await espera(30);
+  marcar('produtos consultados');
+  await espera(10);
+  marcar('resposta pronta');
+
+  const total = marcas[marcas.length - 1].ms - marcas[0].ms;
+  console.log(JSON.stringify({ evento: 'pedido atendido', totalMs: total }));
+  for (let i = 1; i &lt; marcas.length; i++) {
+    const etapa = marcas[i].etapa;
+    const delta = marcas[i].ms - marcas[i - 1].ms;
+    console.log(JSON.stringify({ evento: 'etapa', etapa, ms: delta }));
+  }
+}
+
+atenderPedido();
+
+$ node app.js
+{"evento":"pedido atendido","totalMs":60}
+{"evento":"etapa","etapa":"corpo lido","ms":20}
+{"evento":"etapa","etapa":"produtos consultados","ms":30}
+{"evento":"etapa","etapa":"resposta pronta","ms":10}</pre>
+<p>O total de 60 ms se abre em 20 + 30 + 10. Se o cliente reclama de lentidão, a linha que interessa é a de
+maior <code>ms</code>: aqui, <code>produtos consultados</code>, com 30. Sem as etapas, você teria um número
+grande e nenhuma pista de onde atacar.</p>
+<p>Duas armadilhas comuns: usar <code>Date.now()</code> no lugar do <code>performance.now()</code> (o
+primeiro muda se o relógio do servidor for ajustado no meio da medição) e imprimir o <em>tempo absoluto</em>
+de cada marca em vez da diferença — que só serve para dizer "eram 14h32". Guarde o instante, publique a
+diferença.</p>
+
+<h2>4. Ler o log: filtrar por id</h2>
+<p>Log estruturado serve para duas coisas: máquina consome e gente filtra. O programa guarda as linhas num
+array (num servidor de verdade, elas estariam num arquivo ou num serviço de log) e mostra as duas operações
+do dia a dia: contar o todo e pegar a história de um id só.</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const linhas = [];
+function registrar(campos) {
+  linhas.push({ hora: new Date().toISOString(), ...campos });
+}
+
+async function atender(reqId) {
+  registrar({ nivel: 'info', reqId, evento: 'pedido recebido' });
+  await espera(30);
+  registrar({ nivel: 'info', reqId, evento: 'produtos lidos' });
+  registrar({ nivel: 'info', reqId, evento: 'resposta enviada' });
+}
+
+async function main() {
+  await Promise.all([atender('req-1'), atender('req-2')]);
+  console.log('total de linhas: ' + linhas.length);
+  const doReq1 = linhas.filter((l) =&gt; l.reqId === 'req-1');
+  console.log('do req-1: ' + doReq1.map((l) =&gt; l.evento).join(' | '));
+  console.log(JSON.stringify(doReq1[1]));
+}
+main();
+
+$ node app.js
+total de linhas: 6
+do req-1: pedido recebido | produtos lidos | resposta enviada
+{"hora":"2024-11-29T03:13:20.000Z","nivel":"info","reqId":"req-1","evento":"produtos lidos"}</pre>
+<p>Seis linhas no total, três do <code>req-1</code>, e a linha do meio impressa inteira — a hora, o nível, o
+id e o evento. Não há regex, não há adivinhação: o id é um campo, e filtrar por campo é uma operação de uma
+linha. É esse o teste que separa log de enfeite de log de verdade.</p>
+
+<h2>5. O log de erro precisa dizer de quem era o erro</h2>
+<p>Aqui está o defeito que mais dói. O <code>catch</code> registra a mensagem e mais nada; dois pedidos
+correm juntos, um falha, e o log não diz qual:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function atender(reqId, quebrar) {
+  try {
+    await espera(10);
+    if (quebrar) throw new Error('catálogo não abriu');
+    console.log('req ' + reqId + ' respondeu');
+  } catch (e) {
+    console.log('erro: ' + e.message);
+  }
+}
+
+async function main() {
+  await Promise.all([atender('req-1', false), atender('req-2', true)]);
+}
+main();
+
+$ node app.js
+req req-1 respondeu
+erro: catálogo não abriu</pre>
+<p><code>erro: catálogo não abriu</code> — e agora? Foi o <code>req-1</code> ou o <code>req-2</code>? A
+resposta certa aparece duas linhas antes (<code>req req-1 respondeu</code>), o que obriga quem lê a
+reconstruir a ordem de execução na cabeça. Num log de verdade, com centenas de pedidos por minuto, isso é
+impossível.</p>
+<p>O conserto é o mesmo de sempre: o <code>catch</code> usa o <code>reqId</code> que já está na mão, o
+<code>nivel</code> vira <code>'error'</code>, e entram o <code>evento</code> e o <code>ms</code> acumulado.
+A missão final desta aula é exatamente esse conserto, com o relógio junto.</p>
+
+<h2>6. O que nunca vai para o log</h2>
+<p>Log é cópia de tudo o que passa pelo servidor, guardada por semanas, lida por muita gente e às vezes
+enviada para fora. Token, cookie e senha não entram. O programa abaixo registra a requisição inteira, mas
+troca os cabeçalhos sensíveis por <code>***</code> antes:</p>
+<pre class="term">const http = require('node:http');
+
+function logarRequisicao(req, reqId) {
+  const cabecalhos = { ...req.headers };
+  if (cabecalhos.authorization) cabecalhos.authorization = '***';
+  if (cabecalhos.cookie) cabecalhos.cookie = '***';
+  console.log(JSON.stringify({ nivel: 'info', reqId, metodo: req.method, rota: req.url, cabecalhos }));
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  logarRequisicao(req, 'req-1');
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://127.0.0.1:3000/pedidos', {
+    headers: { authorization: 'Bearer segredo-da-ana', cookie: 'sessao=abc123' }
+  });
+  servidor.close();
+});
+
+$ node app.js
+{"nivel":"info","reqId":"req-1","metodo":"GET","rota":"/pedidos","cabecalhos":{"host":"127.0.0.1:3000","authorization":"***","cookie":"***"}}</pre>
+<p>O resto do cabeçalho continua ali — <code>host</code>, método, rota —, o que basta para depurar. O
+<code>authorization</code> virou três asteriscos, e o <code>cookie</code> também. Redigir é uma decisão de
+código, não de confiança em quem vai ler o arquivo.</p>
+<p>A lista mínima para redigir: <code>authorization</code>, <code>cookie</code>, <code>set-cookie</code>,
+qualquer campo chamado <code>senha</code>, <code>password</code>, <code>token</code> ou
+<code>cpf</code>. Se você não tem certeza de um campo, não registre o objeto inteiro: registre os três ou
+quatro campos que você conhece.</p>
+
+<h2>Formas diferentes de registrar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Como escrever a linha de log</caption>
+<thead>
+<tr><th>Forma</th><th>Como fica</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log('texto')</code></td><td><code>produtos lidos</code></td><td>script local, uma pessoa lendo</td></tr>
+<tr><td><code>console.log(objeto)</code></td><td>várias linhas, formato de inspeção</td><td>nunca em servidor: quebra o log por linha</td></tr>
+<tr><td><code>console.log(JSON.stringify(…))</code></td><td>uma linha, campos fixos</td><td>o padrão desta aula, sem dependência</td></tr>
+<tr><td><code>console.error(JSON.stringify(…))</code></td><td>uma linha, no fluxo de erro</td><td>erros: separa do log comum do processo</td></tr>
+<tr><td>biblioteca de log (<code>pino</code>)</td><td>JSON, níveis, destino</td><td>quando precisar de rotação, amostragem e destino externo</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>writeHead</code> e <code>res.end</code> não sabem de log; o log é sempre uma escrita no
+<code>stdout</code> ou no <code>stderr</code> do processo. É por isso que a mesma função <code>registrar</code>
+serve para o servidor inteiro — e por isso que ela precisa ser rápida e nunca lançar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o objeto impresso virou dez linhas</strong>
+<p>Um <code>console.log</code> de objeto parece inofensivo no terminal. No arquivo de log, cada linha dele
+vira uma entrada separada — e aí o filtro por <code>reqId</code> encontra fragmentos.</p>
+<pre class="term">const pedido = {
+  produto: 'caneca',
+  quantidade: 2,
+  rua: 'Rua das Flores, 12',
+  cidade: 'São Paulo',
+  observacao: 'entregar depois das 14h'
+};
+
+console.log({ reqId: 'req-1', pedido });
+console.log(JSON.stringify({ reqId: 'req-1', pedido }));
+
+$ node app.js
+{
+  reqId: 'req-1',
+  pedido: {
+    produto: 'caneca',
+    quantidade: 2,
+    rua: 'Rua das Flores, 12',
+    cidade: 'São Paulo',
+    observacao: 'entregar depois das 14h'
+  }
+}
+{"reqId":"req-1","pedido":{"produto":"caneca","quantidade":2,"rua":"Rua das Flores, 12","cidade":"São Paulo","observacao":"entregar depois das 14h"}}</pre>
+<p>A primeira saída tem nove linhas e só a primeira traz o <code>reqId</code>; as outras são pedaços do mesmo
+objeto, sem contexto. A segunda é uma linha só, com tudo dentro. Como consertar:
+<code>JSON.stringify</code> sempre — e, se o objeto for grande, escolha os campos antes de serializar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o token foi para o log</strong>
+<p>Registrar <code>req.headers</code> inteiro é o caminho mais curto para vazar credencial.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('cabeçalhos: ' + JSON.stringify(req.headers));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://127.0.0.1:3000/pedidos', {
+    headers: { authorization: 'Bearer segredo-da-ana', cookie: 'sessao=abc123' }
+  });
+  servidor.close();
+});
+
+$ node app.js
+cabeçalhos: {"host":"127.0.0.1:3000","authorization":"Bearer segredo-da-ana","cookie":"sessao=abc123"}</pre>
+<p>O <code>authorization</code> e o <code>cookie</code> foram impressos em claro — e qualquer pessoa com
+acesso ao log tem a sessão da cliente. Como consertar: copiar o objeto e substituir os campos sensíveis por
+<code>***</code> antes de serializar, como na seção 6; e nunca registrar o corpo inteiro de um formulário de
+login.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o id veio do cliente e todos os pedidos ficaram iguais</strong>
+<p>Aceitar o <code>x-request-id</code> de fora é útil para seguir a requisição entre serviços — até o dia em
+que um cliente manda sempre o mesmo valor.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const reqId = req.headers['x-request-id'] || 'sem-id';
+  console.log(JSON.stringify({ reqId, rota: req.url }));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const url = 'http://127.0.0.1:3000/produtos';
+  await fetch(url, { headers: { 'x-request-id': 'teste' } });
+  await fetch(url, { headers: { 'x-request-id': 'teste' } });
+  servidor.close();
+});
+
+$ node app.js
+{"reqId":"teste","rota":"/produtos"}
+{"reqId":"teste","rota":"/produtos"}</pre>
+<p>Duas requisições diferentes, o mesmo <code>reqId</code>: o filtro devolve as duas histórias juntas e a
+correlação morre. Como consertar: aceitar o id de fora só se ele parecer um id (tamanho e formato), e sempre
+guardar o seu ao lado — <code>{ reqId, reqIdDoCliente }</code> — para não perder a origem.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos de uma linha de log</caption>
+<thead>
+<tr><th>Campo</th><th>Valor</th><th>Por que</th></tr>
+</thead>
+<tbody>
+<tr><td><code>hora</code></td><td><code>new Date().toISOString()</code></td><td>ordem entre servidores, sem fuso ambíguo</td></tr>
+<tr><td><code>nivel</code></td><td><code>info</code>, <code>warn</code>, <code>error</code></td><td>filtrar o barulho na hora de investigar</td></tr>
+<tr><td><code>reqId</code></td><td><code>crypto.randomUUID()</code></td><td>juntar as linhas de um pedido</td></tr>
+<tr><td><code>evento</code></td><td><code>pedido recebido</code>, <code>produtos lidos</code></td><td>o que aconteceu, em texto curto e fixo</td></tr>
+<tr><td><code>ms</code></td><td>diferença de <code>performance.now()</code></td><td>onde o tempo foi gasto</td></tr>
+<tr><td><code>rota</code>, <code>metodo</code></td><td><code>req.url</code>, <code>req.method</code></td><td>achar o endpoint que dói</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>log embaralhado, sem saber de quem é cada linha</td><td>sem <code>reqId</code></td><td>id por requisição em todas as linhas</td></tr>
+<tr><td>filtro por id devolve fragmentos</td><td><code>console.log</code> de objeto, multi-linha</td><td><code>JSON.stringify</code></td></tr>
+<tr><td>a reclamação não bate com o horário</td><td>hora local, ou só o tempo relativo</td><td><code>toISOString()</code> + <code>ms</code> por etapa</td></tr>
+<tr><td>duas requisições com o mesmo id</td><td>id aceito do cliente sem validar</td><td>validar o formato e guardar os dois</td></tr>
+<tr><td>credencial apareceu no log</td><td>cabeçalho inteiro registrado</td><td>redigir <code>authorization</code> e <code>cookie</code></td></tr>
+<tr><td>o erro não diz qual pedido falhou</td><td><code>catch</code> registra só a mensagem</td><td>incluir <code>reqId</code>, <code>nivel</code> e <code>ms</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual campo do log junta as linhas de uma mesma requisição?
+<code>{ nivel: 'info', <input data-answer="reqId">, evento: 'pedido recebido' }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função converte o objeto do log em uma linha só?
+<code>console.log(JSON.<input data-answer="stringify">({ nivel: 'info' }))</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Por que <code>console.log(objeto)</code> atrapalha num servidor?</p>
+<label><input type="radio" name="q1"> Porque o Node recusa objetos no log</label>
+<label><input type="radio" name="q1"> Porque o objeto some depois da requisição</label>
+<label><input type="radio" name="q1"> Porque a saída ocupa várias linhas e quebra o log por evento</label>
+<label><input type="radio" name="q1"> Porque o log fica mais lento que o servidor</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. A cliente reclama de lentidão às 14h32. O que responde melhor essa reclamação?</p>
+<label><input type="radio" name="q2"> O total do dia em segundos</label>
+<label><input type="radio" name="q2"> As linhas do <code>reqId</code> dela, com <code>ms</code> por etapa</label>
+<label><input type="radio" name="q2"> O stack trace do último erro</label>
+<label><input type="radio" name="q2"> A média de memória do processo</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Qual destes campos <strong>não</strong> pode ir para o log?</p>
+<label><input type="radio" name="q3"> <code>rota</code></label>
+<label><input type="radio" name="q3"> <code>ms</code></label>
+<label><input type="radio" name="q3"> <code>nivel</code></label>
+<label><input type="radio" name="q3"> O valor de <code>authorization</code></label>
+</div>
+
+<h2>Missão final: o erro com senha e com relógio</h2>
+<p>O programa atende dois pedidos, um deles falha, e o <code>catch</code> registra
+<code>erro: catálogo não abriu</code> — sem dizer de quem era nem quanto demorou. Sua tarefa: trocar essa
+linha por um log com <code>nivel: 'error'</code>, o <code>reqId</code> do pedido, o <code>evento</code>, a
+mensagem e o <code>ms</code> medido com <code>performance.now()</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:&quot;nivel&quot;:&quot;error&quot;,&quot;reqId&quot;:&quot;req-2&quot;;;texto:&quot;mensagem&quot;:&quot;catálogo não abriu&quot;;;texto:&quot;ms&quot;:10">
+<p class="try-task"><strong>Missão:</strong> use a função <code>registrar</code> já pronta e passe
+<code>nivel: 'error'</code>, <code>reqId</code>, <code>evento: 'falhou'</code>, <code>mensagem</code> e
+<code>ms</code>. O relógio começa antes do <code>await espera(10)</code>, então o <code>ms</code> tem de sair
+<code>10</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function atender(reqId, quebrar) {
+  try {
+    await espera(10);
+    if (quebrar) throw new Error('catálogo não abriu');
+    console.log('req ' + reqId + ' respondeu');
+  } catch (e) {
+    console.log('erro: ' + e.message);
+  }
+}
+
+async function main() {
+  await Promise.all([atender('req-1', false), atender('req-2', true)]);
+}
+main();
+</pre>
+<pre class="out">
+req req-1 respondeu
+erro: catálogo não abriu
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+function registrar(campos) {
+  console.log(JSON.stringify({ hora: new Date().toISOString(), ...campos }));
+}
+
+async function atender(reqId, quebrar) {
+  const inicio = performance.now();
+  try {
+    await espera(10);
+    if (quebrar) throw new Error('catálogo não abriu');
+    registrar({ nivel: 'info', reqId, evento: 'respondeu', ms: Math.round(performance.now() - inicio) });
+  } catch (e) {
+    registrar({
+      nivel: 'error',
+      reqId,
+      evento: 'falhou',
+      mensagem: e.message,
+      ms: Math.round(performance.now() - inicio)
+    });
+  }
+}
+
+async function main() {
+  await Promise.all([atender('req-1', false), atender('req-2', true)]);
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Log em texto livre não responde "o que aconteceu com o pedido da cliente"; log estruturado responde.</li>
+  <li>Um <code>reqId</code> por requisição, criado no começo do atendimento e presente em todas as linhas.</li>
+  <li>Devolver o id no cabeçalho <code>x-request-id</code> é o que permite ao cliente citar o caso.</li>
+  <li>Uma linha de JSON por evento, com <code>hora</code>, <code>nivel</code>, <code>reqId</code> e <code>evento</code> sempre iguais.</li>
+  <li><code>performance.now()</code> por etapa, publicando a diferença — não o instante absoluto.</li>
+  <li>Token, cookie e senha nunca entram no log: copie os cabeçalhos e troque os sensíveis por <code>***</code>.</li>
+  <li>O <code>catch</code> também precisa do <code>reqId</code> e do <code>ms</code>; sem eles, o erro não tem dono.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

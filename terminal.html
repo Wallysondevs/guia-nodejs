@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O terminal | Guia Node.js</title>
+<meta name="description" content="O terminal do projeto da Ana sem medo: pwd, ls, cat, cd e o heredoc que grava um programa inteiro, com a saída real de cada comando e os erros de caminho explicados.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O <span class="hl">terminal</span></h1>
+<p class="intro">A Ana seguiu um tutorial que mandava rodar o programa com <code>node</code> e recebeu de
+volta um erro dizendo que o arquivo <code>produtos.json</code> não existia — com o arquivo ali, na pasta
+dela. Ela
+abriu a janela preta do terminal, digitou o comando de novo e o erro voltou igual. O que faltava não era
+JavaScript: era saber <em>onde</em> ela estava quando digitou. Nesta aula você vai abrir o terminal com ela,
+aprender os cinco comandos que respondem “onde estou”, “o que tem aqui” e “o que tem dentro deste arquivo” —
+e sair disso criando um programa inteiro sem abrir o editor.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o prompt <code>ana@notebook:~/loja</code> já está dizendo antes de você digitar qualquer coisa.</li>
+  <li><code>pwd</code>, o comando que responde “onde eu estou?”.</li>
+  <li><code>ls</code> para ver a pasta atual e <code>ls dados</code> para espiar dentro de outra.</li>
+  <li><code>cd</code> para entrar e sair de pasta, e por que o caminho relativo muda junto com você.</li>
+  <li><code>cat</code> para ler um arquivo inteiro sem abrir o editor.</li>
+  <li>O heredoc <code>cat &gt; ola.js &lt;&lt; 'EOF'</code>, que grava um programa de dentro do terminal.</li>
+  <li>Por que <code>node app.js</code> responde “Cannot find module” quando o arquivo está na pasta de baixo.</li>
+</ul>
+</div>
+
+<h2>A ideia: você está sempre dentro de um cômodo</h2>
+<p>A casa da Ana tem três cômodos e cada porta tem uma placa. Quando ela está na cozinha e pede “a caneca”,
+todo mundo entende que é a caneca <em>da cozinha</em>; se ela quer a caneca do quarto, precisa dizer o
+caminho — “a caneca do quarto” — ou ir até lá. Nenhuma frase dela começa com o endereço completo da casa,
+porque o endereço completo é chato de repetir e o cômodo em que ela está já está implícito.</p>
+<p>O terminal funciona igualzinho, só que os cômodos se chamam <strong>pastas</strong>. O terminal está
+sempre <em>dentro</em> de uma pasta, e todo caminho que você escreve sem barra no começo é lido a partir
+dela. É por isso que o mesmo comando funcionou no computador do tutorial e falhou no da Ana: os dois estavam em
+cômodos diferentes, e o arquivo estava em outro.</p>
+<p>As cinco ordens desta aula são as cinco coisas que qualquer pessoa faz num cômodo: perguntar onde está
+(<code>pwd</code>), olhar em volta (<code>ls</code>), ler o papel que está na mesa (<code>cat</code>), andar
+até o cômodo ao lado (<code>cd</code>) e deixar um bilhete pronto na mesa (o heredoc). O computador não avisa
+“você está no cômodo errado”: ele responde “arquivo não encontrado”, que é a mesma frase com menos
+educação.</p>
+
+<h2>1. O problema: o arquivo existe, o caminho não</h2>
+<p>O programa da Ana lia o arquivo de produtos. Ele funcionava quando o arquivo estava na mesma pasta do
+script e parou quando ela organizou tudo em <code>dados/</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const conteudo = fs.readFileSync('produtos.json', 'utf8');
+console.log(conteudo.length, 'caracteres');
+
+$ node app.js
+Error: ENOENT: no such file or directory, open 'produtos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia a mensagem devagar. <code>ENOENT</code> é o código do erro (<em>Error NO ENTry</em>, “não achei a
+entrada”); <code>no such file or directory</code> é a tradução em inglês; e <code>open 'produtos.json'</code>
+é o que o Node tentou abrir, escrito <strong>exatamente como o programa pediu</strong> — sem
+<code>dados/</code>. O arquivo existe em <code>dados/produtos.json</code>; o programa procurou
+<code>produtos.json</code> na pasta em que foi chamado. O problema não é o arquivo, é o endereço.</p>
+<p>Antes de mexer no código, a Ana precisa da informação que só o terminal dá: onde o comando está rodando, o
+que tem nessa pasta e o que tem na pasta de baixo. É o que os cinco comandos a seguir respondem.</p>
+
+<h2>2. Onde eu estou: <code>pwd</code></h2>
+<p><code>pwd</code> é a abreviação de <em>print working directory</em>, “mostre a pasta de trabalho”. É o
+comando mais bobo e mais útil do terminal: ele não muda nada, só responde. A Ana digitou e viu:</p>
+<pre class="term">$ pwd
+/home/ana/loja</pre>
+<p>Essa linha, <code>/home/ana/loja</code>, é o endereço completo da pasta onde o comando foi digitado. Toda
+vez que o programa pedir um caminho sem barra no começo — <code>'produtos.json'</code>,
+<code>'dados/produtos.json'</code> —, é a partir daqui que a conta começa. Quando o terminal abre, ele já
+está em alguma pasta; <code>pwd</code> é como perguntar “qual?”.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>$</code></dt>
+  <dd>O <strong>prompt</strong>: o sinal de que o terminal terminou o comando anterior e está esperando o
+  próximo. Nas transcrições do guia ele aparece sozinho, sem o nome da Ana na frente, para a linha ficar
+  curta. Na caixa do guia o prompt completo é <code>ana@notebook: ~/loja</code>.</dd>
+  <dt data-n="2"><code>pwd</code></dt>
+  <dd>O comando em si: três letras, sem argumento nenhum. Comando que não precisa de nada é comando que não
+  tem como dar errado — e este é o único desta aula com essa qualidade.</dd>
+  <dt data-n="3"><code>/home/ana/loja</code></dt>
+  <dd>A resposta. Começa com <code>/</code>, que é a raiz do sistema de arquivos, e cada
+  <code>/</code> seguinte desce um nível. O <code>~</code> que aparece no prompt é um apelido para
+  <code>/home/ana</code>: os dois nomes apontam para a mesma pasta.</dd>
+</dl>
+
+<h2>3. O que tem aqui: <code>ls</code></h2>
+<p>Saber onde está não adianta se você não sabe o que está lá. <code>ls</code> (<em>list</em>) mostra os
+nomes dos arquivos e das pastas do lugar onde você está — e, com um caminho como argumento, mostra o
+conteúdo de outro lugar sem sair do seu:</p>
+<pre class="term">$ pwd
+/home/ana/loja
+$ ls
+app.js  dados/  package.json
+$ ls dados
+produtos.json</pre>
+<p>Três informações de uma vez, e cada uma responde a uma pergunta diferente do começo da aula. A primeira
+linha diz que a Ana está em <code>/home/ana/loja</code>. A segunda mostra o que existe ali:
+<code>app.js</code>, <code>package.json</code> e a pasta <code>dados/</code> — o <code>/</code> no fim do
+nome é o que separa pasta de arquivo. A terceira mostra o conteúdo de dentro de <code>dados/</code>:
+<code>produtos.json</code>.</p>
+<p>Repare no que <strong>não</strong> apareceu: nenhum arquivo de dentro de <code>dados/</code> na listagem
+de fora. <code>ls</code> mostra um andar por vez — é o que o mantém legível numa pasta com trezentos
+arquivos. E repare também que o nome do arquivo saiu <em>sem</em> <code>dados/</code> na terceira listagem:
+quem lista <code>dados</code> já está falando de dentro dele.</p>
+
+<h2>4. Ler um arquivo sem abrir o editor: <code>cat</code></h2>
+<p><code>cat</code> é de <em>concatenate</em>, mas ninguém usa o nome completo: ele despeja o conteúdo de um
+arquivo na tela. É o jeito mais rápido de responder “o que <em>tem</em> aqui dentro?” sem sair do terminal e
+sem arriscar salvar o arquivo sem querer:</p>
+<pre class="term">$ cat app.js
+console.log('Loja da Ana');
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT"
+}</pre>
+<p>O primeiro <code>cat</code> mostrou o programa da Ana inteiro: uma linha, <code>Loja da Ana</code>. O
+segundo mostrou o <code>package.json</code> — e note que a saída veio formatada com dois espaços de
+indentação, porque é assim que o arquivo está gravado no disco. O <code>cat</code> não formata nada: ele
+mostra o arquivo caractere por caractere, do primeiro ao último.</p>
+<p>É por isso que ele serve para conferir e não serve para editar. Quando a Ana quer <em>mudar</em> uma
+linha, ela abre o arquivo no editor — o assunto da próxima aula, <a href="editor-e-guia.html">O editor e o
+guia</a>. O <code>cat</code> é o olho, não a mão.</p>
+
+<h2>5. Andar até o cômodo ao lado: <code>cd</code></h2>
+<p>Até aqui a Ana só olhou. Para <em>mudar</em> de pasta existe <code>cd</code> (<em>change directory</em>):
+ele não imprime nada quando dá certo, e é justamente esse silêncio que confunde. A transcrição abaixo é do
+terminal de verdade dela:</p>
+<pre class="term">$ pwd
+/home/ana/loja
+$ cd dados
+$ pwd
+/home/ana/loja/dados
+$ ls
+produtos.json
+$ cd ..
+$ pwd
+/home/ana/loja</pre>
+<p>Depois do <code>cd dados</code> nada apareceu — e estava certo: o comando mudou de lugar e voltou calado.
+O <code>pwd</code> seguinte prova a mudança. O <code>ls</code> já lista outra coisa, porque agora o terminal
+está <em>dentro</em> de <code>dados</code>. E <code>cd ..</code> é o “voltar um andar”: dois pontos sozinhos
+significam “a pasta de cima”, em qualquer lugar do sistema.</p>
+<p>É aqui que o erro da seção 1 ganha explicação inteira. Se a Ana entra em <code>dados</code> e roda
+<code>node ../app.js</code>, o arquivo <code>'produtos.json'</code> passa a ser encontrado — mas
+<code>'dados/produtos.json'</code> deixa de ser, porque agora o terminal já está dentro de
+<code>dados</code> e o caminho viraria <code>dados/dados/produtos.json</code>. O caminho relativo não é fixo:
+ele acompanha quem digita.</p>
+<div class="note">
+<p><strong>Sobre a caixa do guia:</strong> o terminal do guia tem <code>pwd</code>, <code>ls</code>,
+<code>cat</code>, <code>mkdir</code>, <code>touch</code>, <code>echo</code>, <code>node</code> e
+<code>npm</code> — mas não tem <code>cd</code> (veja <em>Quando dá errado</em>). Por isso a transcrição acima
+é do terminal do sistema. Para treinar caminho relativo dentro da caixa, use o caminho no argumento:
+<code>ls dados</code> e <code>cat dados/produtos.json</code> provam a mesma ideia, sem sair do lugar.</p>
+</div>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Caneca;;nao:No such file or directory">
+<p class="try-task"><strong>Missão:</strong> a caixa já está na pasta <code>/home/ana/loja</code>. Ela
+tentou ler <code>produtos.json</code> e só levou um erro. Use o caminho relativo certo para ler o arquivo de
+produtos: a saída tem de mostrar <code>Caneca</code> e nenhuma linha de “No such file or directory”.</p>
+<pre class="net">
+cat produtos.json
+</pre>
+<pre class="out">
+$ cat produtos.json
+cat: produtos.json: No such file or directory
+</pre>
+<pre class="solucao">
+cat dados/produtos.json
+</pre>
+</div>
+
+<h2>6. Escrever um programa sem sair do terminal: o heredoc</h2>
+<p>Falta a mão. O terminal não tem editor, mas tem um jeito de gravar um arquivo inteiro de uma vez: o
+<strong>heredoc</strong>. Você diz “grave tudo o que eu digitar até a linha <code>EOF</code> neste
+arquivo”, digita o programa e fecha com <code>EOF</code> sozinho numa linha.</p>
+<pre class="term">$ cat &gt; ola.js &lt;&lt; 'EOF'
+$ cat ola.js
+console.log('Oi, Ana!');
+$ node ola.js
+Oi, Ana!</pre>
+<p>Três comandos e um programa funcionando, sem editor aberto e sem mouse. O primeiro <code>cat</code> não
+teve argumento: ele recebeu um <code>&gt;</code>, que significa “em vez de mostrar na tela, grave neste
+arquivo”. O <code>&lt;&lt; 'EOF'</code> é o combinado do fim: tudo até a linha que diz <code>EOF</code>
+entra no arquivo, e essa linha não entra.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>cat &gt; ola.js</code></dt>
+  <dd>O mesmo <code>cat</code> da seção 4, com o destino escrito na frente. <code>&gt;</code> é o
+  redirecionamento: a saída que iria para a tela vai para o arquivo. Se o arquivo já existisse, ele seria
+  <strong>substituído</strong> inteiro — sem aviso, sem “deseja sobrescrever?”.</dd>
+  <dt data-n="2"><code>&lt;&lt; 'EOF'</code></dt>
+  <dd>O começo do bloco. <code>&lt;&lt;</code> diz “leia daqui para baixo”, e <code>EOF</code> é o nome que
+  você escolheu para a linha final (poderia ser <code>FIM</code> ou <code>JS</code>). As aspas em volta
+  impedem o shell de trocar <code>$</code> por variáveis — com elas, o texto entra no arquivo exatamente
+  como você digitou.</dd>
+  <dt data-n="3"><code>EOF</code></dt>
+  <dd>A linha que fecha, sozinha, sem espaços antes e sem nada depois. Ela não é gravada: é o sinal de
+  “terminei”. Da linha seguinte em diante, o terminal volta a obedecer comandos.</dd>
+</dl>
+<p>A ordem importa e é fácil de esquecer: o <code>EOF</code> tem de vir <em>antes</em> do <code>node
+ola.js</code>, senão o terminal continua esperando o fim do bloco e engole o comando seguinte como se fosse
+texto do programa. É o cenário mais comum de “digitei tudo certo e não aconteceu nada”.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Oi, Ana">
+<p class="try-task"><strong>Missão:</strong> crie o arquivo <code>ola.js</code> com o heredoc, fazendo o
+programa imprimir <code>Oi, Ana!</code>, e rode com <code>node ola.js</code>. O arquivo ainda não existe:
+<code>node ola.js</code> sozinho só produz erro.</p>
+<pre class="net">
+node ola.js
+</pre>
+<pre class="out">
+$ node ola.js
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/ola.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+    at Module._load (node:internal/modules/cjs/loader:990:27)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:12) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}
+
+Node.js 20.11.1
+</pre>
+<pre class="solucao">
+cat &gt; ola.js &lt;&lt; 'EOF'
+console.log('Oi, Ana!');
+EOF
+node ola.js
+</pre>
+</div>
+
+<h2>7. A sessão inteira, do “onde estou” ao programa rodando</h2>
+<p>Com os cinco comandos, o problema do começo da aula se resolve sem tocar no código: a Ana pergunta onde
+está, lista a pasta, lê o arquivo, escreve um programa que usa o caminho certo e roda. É a sessão abaixo,
+digitada de cima para baixo:</p>
+<pre class="term">$ cat &gt; resumo.js &lt;&lt; 'EOF'
+$ node resumo.js
+3 produtos, 57 unidades</pre>
+<p>O programa <code>resumo.js</code> é o mesmo tipo de programa das aulas anteriores, com uma diferença que
+importa: ele pede <code>dados/produtos.json</code>, com a pasta na frente, porque é dali que o terminal está
+falando. A conta é 12 + 5 + 40 = 57 unidades, e o <code>3</code> é o tamanho do array.</p>
+<p>O heredoc foi o que permitiu fazer tudo sem sair do terminal. Ele é ótimo para um arquivo pequeno, para
+um teste rápido e para escrever um programa em servidor onde não existe editor gráfico. Para o dia a dia, o
+editor continua melhor — e é o que vem na <a href="editor-e-guia.html">próxima aula</a>.</p>
+
+<h2>Formas diferentes de rodar o mesmo programa</h2>
+<p>Rodar um arquivo é só uma das formas de pedir “execute isto”. As quatro abaixo usam o mesmo Node e o
+mesmo projeto; o que muda é o que você precisa ter em mãos para cada uma.</p>
+<pre class="term">$ node -e "console.log(2 + 3)"
+5
+$ node -e "console.log(require('node:path').basename('/home/ana/loja/app.js'))"
+app.js</pre>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro formas de rodar, e quando cada uma serve</caption>
+<thead>
+<tr><th>Forma</th><th>Comando</th><th>Precisa de arquivo?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>arquivo</td><td><code>node app.js</code></td><td>sim</td><td>é o normal: o programa mora num arquivo</td></tr>
+<tr><td>uma linha</td><td><code>node -e "console.log(2 + 3)"</code></td><td>não</td><td>testar uma ideia, conferir uma conta, ver o que uma função devolve</td></tr>
+<tr><td>script do projeto</td><td><code>npm start</code></td><td>sim (<code>package.json</code>)</td><td>o comando é longo ou tem opções; o script guarda isso</td></tr>
+<tr><td>terminal do editor</td><td><code>node app.js</code></td><td>sim</td><td>você está editando e quer rodar sem trocar de janela</td></tr>
+</tbody>
+</table>
+</div>
+<pre class="term">$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana</pre>
+<p>O <code>npm start</code> não é um comando do Node: é o npm lendo a linha <code>"start"</code> de
+<code>scripts</code> no <code>package.json</code> e rodando <code>node app.js</code> por você. As duas
+primeiras linhas da saída são o npm se apresentando — <code>&gt; start</code> e o comando que ele
+executou —, e a terceira é o programa. É o mesmo resultado do comando direto, com uma camada de
+documentação no meio (veja <a href="npm-e-package-json.html">npm e package.json</a>).</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a pasta que não existe</strong>
+<p>A Ana quis ver o que tinha em <code>src</code>, a pasta onde ela planejava guardar o código, e ouviu que
+ela não existe — porque ela ainda não tinha criado:</p>
+<pre class="term">$ ls src
+ls: cannot access 'src': No such file or directory</pre>
+<p>Leia em pedaços: <code>ls:</code> é o programa que respondeu; <code>cannot access 'src'</code> diz qual
+argumento falhou; <code>No such file or directory</code> é o motivo. Repare que a mensagem mostra
+<code>src</code> como você digitou, não o caminho completo — o <code>ls</code> não tem obrigação de te
+contar onde ele procurou. <strong>Como consertar:</strong> rode <code>ls</code> sozinho para ver os nomes
+verdadeiros e depois <code>mkdir src</code> se a pasta precisar existir.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>cat</code> no lugar errado</strong>
+<p>O arquivo está em <code>dados/</code> e a Ana digitou o nome dele direto. O <code>cat</code> foi honesto
+e curto:</p>
+<pre class="term">$ cat produtos.json
+cat: produtos.json: No such file or directory</pre>
+<p>A diferença em relação ao erro do Node é o tamanho: o <code>cat</code> não mostra pilha de chamadas nem
+código de erro, só o nome que não achou. <code>produtos.json</code> é o que ele procurou
+<em>na pasta atual</em>. <strong>Como consertar:</strong> escreva o caminho a partir daqui,
+<code>cat dados/produtos.json</code> — ou confirme com <code>ls dados</code> que o arquivo está lá.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o heredoc sem a linha final</strong>
+<p>A Ana esqueceu o <code>EOF</code>. O terminal respondeu com o eco do comando e mais nada:</p>
+<pre class="term">$ cat &gt; ola.js &lt;&lt; 'EOF'</pre>
+<p>Não houve erro — e é isso que engana. Sem a linha <code>EOF</code>, o terminal considerou que o bloco
+nunca terminou e tratou <code>node ola.js</code> como se fosse mais uma linha de texto do arquivo. O
+programa nunca rodou; o arquivo <code>ola.js</code> ficou com o <code>console.log</code> e o
+<code>node ola.js</code> dentro dele. <strong>Como consertar:</strong> digite <code>EOF</code> sozinho numa
+linha, sem espaço antes, e só depois o comando. Se o terminal parecer travado esperando algo, é esse
+sinal.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>cd</code> dentro da caixa do guia</strong>
+<p>Esta caixa roda um pedaço de terminal feito para a aula, não um shell completo. Ao digitar
+<code>cd</code>, a resposta é esta:</p>
+<pre class="term">$ cd dados
+cd: command not found
+$ pwd
+/home/ana/loja</pre>
+<p><code>cd: command not found</code> significa “não conheço esse comando” — não é erro de digitação nem
+permissão. A caixa começa sempre em <code>/home/ana/loja</code> e fica lá. <strong>Como consertar:</strong>
+dentro da caixa, passe a pasta no argumento (<code>ls dados</code>, <code>cat dados/produtos.json</code>,
+<code>node dados/x.js</code>); no seu terminal, <code>cd</code> funciona normalmente.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o comando que ninguém instalou</strong>
+<p>De tanto ver <code>clear</code> nos tutoriais, a Ana digitou <code>limpar tela</code> e recebeu
+<code>limpar: command not found</code>. A regra é a mesma do cenário anterior: o terminal só conhece os
+comandos que estão instalados. <strong>Como consertar:</strong> confira o nome (é <code>clear</code>, em
+inglês) e desconfie de tutorial que não mostra a saída do comando na tela.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os cinco comandos da aula</caption>
+<thead>
+<tr><th>Comando</th><th>O que faz</th><th>Saída</th></tr>
+</thead>
+<tbody>
+<tr><td><code>pwd</code></td><td>mostra a pasta atual</td><td>o caminho completo, uma linha</td></tr>
+<tr><td><code>ls</code></td><td>lista a pasta atual</td><td>nomes separados por espaço, pasta termina em <code>/</code></td></tr>
+<tr><td><code>ls dados</code></td><td>lista outra pasta</td><td>o mesmo, lido de dentro de <code>dados</code></td></tr>
+<tr><td><code>cat arquivo</code></td><td>despeja o conteúdo do arquivo</td><td>o arquivo inteiro, sem formatação</td></tr>
+<tr><td><code>cd pasta</code></td><td>entra na pasta (fora da caixa do guia)</td><td>nada, quando dá certo</td></tr>
+<tr><td><code>cd ..</code></td><td>volta para a pasta de cima</td><td>nada, quando dá certo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O heredoc, peça por peça</caption>
+<thead>
+<tr><th>Peça</th><th>Significado</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>cat</code></td><td>o programa que lê e escreve</td><td>nada é gravado</td></tr>
+<tr><td><code>&gt;</code></td><td>grava no arquivo em vez de mostrar na tela</td><td>o texto aparece na tela e não vira arquivo</td></tr>
+<tr><td><code>arquivo.js</code></td><td>o nome que vai ser criado ou substituído</td><td>erro: falta destino</td></tr>
+<tr><td><code>&lt;&lt; 'EOF'</code></td><td>começa o bloco, fechado por <code>EOF</code></td><td>o terminal espera para sempre e engole o que vem depois</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … open 'produtos.json'</code></td><td>caminho relativo à pasta errada</td><td><code>pwd</code> e <code>ls</code> antes de rodar; use <code>dados/produtos.json</code></td></tr>
+<tr><td><code>cat: x: No such file or directory</code></td><td>o <code>cat</code> procurou na pasta atual</td><td><code>ls</code> para ver o nome certo, <code>cat pasta/arquivo</code></td></tr>
+<tr><td><code>ls: cannot access 'x'</code></td><td>a pasta não existe (ou o nome está errado)</td><td><code>mkdir x</code> ou corrigir o nome</td></tr>
+<tr><td><code>cd: command not found</code></td><td>você está na caixa do guia, que não tem <code>cd</code></td><td>use caminho no argumento; no seu terminal, <code>cd</code> funciona</td></tr>
+<tr><td>comando ecoado e nada depois</td><td>heredoc sem a linha <code>EOF</code></td><td>fechar com <code>EOF</code> sozinho e repetir o comando</td></tr>
+<tr><td><code>Cannot find module '/home/ana/loja/ola.js'</code></td><td>o arquivo ainda não foi criado</td><td>criar com o heredoc antes de rodar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">8. Complete o comando que mostra a pasta em que você está:
+<code><input data-answer="pwd"> </code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">9. Complete para listar o que existe dentro da pasta <code>dados</code>:
+<code><input data-answer="ls"> dados</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">10. O programa diz <code>ENOENT … open 'produtos.json'</code> e o arquivo está em
+<code>dados/</code>. Qual é a explicação?</p>
+<label><input type="radio" name="q10"> O arquivo está corrompido</label>
+<label><input type="radio" name="q10"> O caminho é relativo à pasta em que o comando rodou</label>
+<label><input type="radio" name="q10"> O Node não lê arquivos JSON</label>
+<label><input type="radio" name="q10"> Falta permissão de leitura</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">11. O que <code>ls dados</code> mostra?</p>
+<label><input type="radio" name="q11"> O conteúdo de <code>dados</code> copiado para a pasta atual</label>
+<label><input type="radio" name="q11"> O caminho completo da pasta <code>dados</code></label>
+<label><input type="radio" name="q11"> Os nomes que existem dentro de <code>dados</code>, sem mudar de pasta</label>
+<label><input type="radio" name="q11"> O tamanho de cada arquivo de <code>dados</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">12. O que acontece se o <code>EOF</code> do heredoc não for digitado?</p>
+<label><input type="radio" name="q12"> O terminal continua lendo e engole os comandos seguintes como texto do arquivo</label>
+<label><input type="radio" name="q12"> O arquivo é gravado pela metade e o Node avisa</label>
+<label><input type="radio" name="q12"> O heredoc cancela sozinho no fim da linha</label>
+<label><input type="radio" name="q12"> O arquivo é criado vazio</label>
+</div>
+
+<h2>Missão final: um programa criado e rodado no terminal</h2>
+<p>A Ana quer a resposta sem abrir editor nenhum: quantos produtos existem e quantas unidades estão na
+prateleira. O programa abaixo já está escrito no heredoc, mas pede o arquivo no lugar errado — a mesma
+falha da seção 1, agora com a mensagem completa na tela.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:3 produtos;;nao:ENOENT">
+<p class="try-task"><strong>Missão:</strong> conserte o caminho dentro do heredoc para o programa achar
+<code>dados/produtos.json</code> e imprimir <code>3 produtos, 57 unidades</code>. A linha do
+<code>reduce</code> já está pronta: mexa só no <code>readFileSync</code>.</p>
+<pre class="net">
+cat &gt; contar.js &lt;&lt; 'EOF'
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('produtos.json', 'utf8'));
+const unidades = produtos.reduce((s, p) =&gt; s + p.estoque, 0);
+console.log(produtos.length + ' produtos, ' + unidades + ' unidades');
+EOF
+node contar.js
+</pre>
+<pre class="out">
+$ cat &gt; contar.js &lt;&lt; 'EOF'
+$ node contar.js
+Error: ENOENT: no such file or directory, open 'produtos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/contar.js:4:32)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+cat &gt; contar.js &lt;&lt; 'EOF'
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const unidades = produtos.reduce((s, p) =&gt; s + p.estoque, 0);
+console.log(produtos.length + ' produtos, ' + unidades + ' unidades');
+EOF
+node contar.js
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O terminal está sempre dentro de uma pasta, e todo caminho relativo é lido a partir dela.</li>
+  <li><code>pwd</code> mostra essa pasta, <code>ls</code> mostra o que tem nela e <code>ls dados</code> mostra outra sem sair do lugar.</li>
+  <li><code>cat arquivo</code> despeja o conteúdo do arquivo na tela, sem formatar e sem editar.</li>
+  <li><code>cd</code> muda de pasta e não imprime nada quando dá certo; <code>cd ..</code> volta um nível — e a caixa do guia não tem <code>cd</code>.</li>
+  <li><code>cat &gt; arquivo &lt;&lt; 'EOF'</code> grava tudo até a linha <code>EOF</code>; sem essa linha o terminal engole os comandos seguintes.</li>
+  <li>O erro <code>ENOENT … open 'produtos.json'</code> quase sempre quer dizer “o caminho está errado”, não “o arquivo sumiu”.</li>
+  <li><code>npm start</code> roda o script <code>start</code> do <code>package.json</code>, que é <code>node app.js</code> com um nome mais fácil.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

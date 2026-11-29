@@ -1,0 +1,887 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat SSE | Guia Node.js</title>
+<meta name="description" content="Chat SSE em Node.js: text/event-stream, eventos data:, conexão aberta com Set de clientes, heartbeat com : ping e um POST que publica para todos — em quatro versões.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Chat SSE</span></h1>
+<p class="intro">A Ana mudou o preço da caneca na planilha e o site só mostrou a mudança no dia seguinte,
+porque a página só pergunta ao servidor quando alguém aperta F5. O sobrinho dela quer o contrário: o
+servidor avisa a página na hora em que o preço muda. Em vez de WebSocket, ele propôs SSE — <em>Server-Sent
+Events</em> —, que é uma resposta HTTP que nunca termina e vai escrevendo eventos. Neste projeto você vai
+construir, em quatro versões que rodam, o canal <code>/eventos</code> que fica aberto, o <code>Set</code> de
+quem está ouvindo, o heartbeat para a conexão não morrer e o <code>POST /preco</code> que publica para todo
+mundo. É o mesmo canal que, mais tarde, vai levar as mensagens do chat da loja.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é <code>text/event-stream</code> e por que a resposta não tem <code>content-length</code>.</li>
+  <li>O formato de um evento: <code>event:</code>, <code>data:</code> e a linha em branco que fecha.</li>
+  <li>Como manter a conexão aberta sem travar o servidor.</li>
+  <li>Um <code>Set</code> de clientes e o <code>publicar</code> que escreve em todos.</li>
+  <li>O comentário <code>: ping</code> como heartbeat, e o <code>setInterval</code> com <code>unref</code>.</li>
+  <li><code>id:</code> e <code>retry:</code>: como o navegador reconecta sozinho.</li>
+  <li>O parser do lado do cliente — o mesmo que o <code>EventSource</code> faz por dentro.</li>
+</ul>
+</div>
+
+<h2>O que vamos construir</h2>
+<p>No fim, um <code>node servidor.js</code> deixa uma conexão aberta em <code>GET /eventos</code> e entrega
+o preço novo a quem estiver ouvindo quando alguém chama <code>POST /preco</code>. Esta é a execução do
+programa pronto:</p>
+<pre class="term">const http = require('node:http');
+
+const clientes = new Set();
+const espera = (ms) =&gt; new Promise((feito) =&gt; setTimeout(feito, ms));
+const corpoDe = (req) =&gt; req.body || '';
+let sequencia = 0;
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+
+  if (req.method === 'GET' &amp;&amp; url === '/eventos') {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      'connection': 'keep-alive'
+    });
+    res.write('retry: 3000\n\n');
+    res.write(': conectado\n\n');
+
+    clientes.add(res);
+    req.on('close', () =&gt; sair(res));
+    return;
+  }
+
+  if (req.method === 'POST' &amp;&amp; url === '/preco') {
+    let dados;
+    try {
+      dados = JSON.parse(corpoDe(req));
+    } catch (erro) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ erro: 'o corpo não é JSON válido' }));
+      return;
+    }
+
+    if (!dados.produto || typeof dados.preco !== 'number') {
+      res.writeHead(422, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ erro: 'preciso de produto e preco' }));
+      return;
+    }
+
+    publicar('preco', dados);
+    res.writeHead(202, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ entregues: clientes.size }));
+    return;
+  }
+
+  res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ erro: 'rota não encontrada: ' + url }));
+});
+
+function sair(cliente) {
+  clientes.delete(cliente);
+}
+
+function publicar(nome, dados) {
+  sequencia++;
+  for (const cliente of clientes) {
+    cliente.write('id: ' + sequencia + '\n');
+    cliente.write('event: ' + nome + '\n');
+    cliente.write('data: ' + JSON.stringify(dados) + '\n\n');
+  }
+}
+
+function bater() {
+  for (const cliente of clientes) {
+    cliente.write(': ping\n\n');
+  }
+}
+
+const relogio = setInterval(bater, 15000);
+relogio.unref();
+
+servidor.listen(3000, async () =&gt; {
+  const a = fetch('http://loja.test:3000/eventos');
+  await espera(20);
+
+  const r = await fetch('http://loja.test:3000/preco', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'Caneca', preco: 24.9 })
+  });
+  console.log('POST /preco →', r.status, JSON.stringify(await r.json()));
+
+  await espera(20);
+  for (const cliente of clientes) cliente.end();
+  clearInterval(relogio);
+
+  const aberto = await a;
+  console.log('no cliente:');
+  console.log(await aberto.text());
+
+  servidor.close();
+});
+
+
+$ node servidor.js
+POST /preco → 202 {"entregues":1}
+no cliente:
+retry: 3000
+
+: conectado
+
+id: 1
+event: preco
+data: {"produto":"Caneca","preco":24.9}</pre>
+<p>O <code>202</code> do <code>POST</code> é o status certo aqui: o pedido foi aceito e entregue a quem
+estava ouvindo, mas a resposta não espera ninguém processar. O corpo do cliente mostra o protocolo inteiro —
+<code>retry</code>, o comentário de conexão, o <code>id</code>, o <code>event</code> e o <code>data</code>
+—, e é esse texto que o navegador transforma em eventos.</p>
+
+<h2>Você vai praticar</h2>
+<p>As aulas que sustentam este projeto, na ordem em que você vai precisar delas:</p>
+<ul>
+  <li><a href="primeiro-servidor.html">O primeiro servidor</a> — <code>createServer</code> e a resposta que
+  fica aberta.</li>
+  <li><a href="status-e-headers.html">Status e cabeçalhos</a> — <code>text/event-stream</code>,
+  <code>cache-control</code> e o <code>202</code>.</li>
+  <li><a href="event-emitter.html">EventEmitter</a> — o <code>close</code> que avisa quando a aba
+  fecha.</li>
+  <li><a href="timers.html">Timers</a> — <code>setInterval</code> e o <code>unref</code> que não segura o
+  processo.</li>
+  <li><a href="corpo-json.html">Corpo JSON</a> — o <code>POST /preco</code> e o <code>JSON.parse</code>.</li>
+  <li><a href="resposta-json.html">Resposta JSON</a> — o corpo do <code>202</code> e do <code>422</code>.</li>
+  <li><a href="streams-grandes.html">Streams grandes</a> — escrever aos poucos, sem fechar a resposta.</li>
+</ul>
+
+<h2>Antes da versão 1: a linha do evento</h2>
+<p>O corpo de um SSE é texto puro, com uma regra simples: cada evento é um bloco de linhas terminado por uma
+linha vazia. Linha que começa com dois-pontos é comentário e o cliente ignora. Veja o texto linha por
+linha:</p>
+<pre class="term">const texto = ': conectado\n\nid: 1\nevent: preco\ndata: {"produto":"Caneca","preco":24.9}\n\n';
+
+const linhas = texto.split('\n');
+
+linhas.forEach((linha, i) =&gt; {
+  console.log(String(i).padStart(2, '0'), JSON.stringify(linha));
+});
+
+console.log('bytes:', Buffer.byteLength(texto, 'utf8'));
+
+
+$ node evento.js
+00 ": conectado"
+01 ""
+02 "id: 1"
+03 "event: preco"
+04 "data: {\"produto\":\"Caneca\",\"preco\":24.9}"
+05 ""
+06 ""
+bytes: 73</pre>
+<p>O índice <code>01</code> é a linha vazia que fecha o comentário <code>: conectado</code>; o
+<code>05</code> é a que fecha o evento de verdade, e o <code>06</code> é o resto do <code>\n\n</code> final.
+Um evento sem essa linha em branco nunca chega ao navegador: ele fica no buffer esperando o resto. É o erro
+do cenário 1, e é o detalhe que mais custa a achar quando o SSE “não funciona”.</p>
+
+<h2>Versão 1 — o formato do evento</h2>
+<p>A primeira versão responde um stream de dois eventos e fecha. Já dá para ver o cabeçalho
+<code>content-type: text/event-stream</code> e o corpo exato que o navegador recebe:</p>
+<pre class="term">const http = require('node:http');
+
+function evento(nome, dados) {
+  return 'event: ' + nome + '\n' +
+    'data: ' + JSON.stringify(dados) + '\n\n';
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    'connection': 'keep-alive'
+  });
+
+  res.write(evento('preco', { produto: 'Caneca', preco: 24.9 }));
+  res.write(evento('preco', { produto: 'Camiseta', preco: 49.9 }));
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/eventos');
+
+  console.log('status:', r.status);
+  console.log('content-type:', r.headers.get('content-type'));
+  console.log('cache-control:', r.headers.get('cache-control'));
+  console.log('corpo:', JSON.stringify(await r.text()));
+
+  servidor.close();
+});
+
+
+$ node servidor.js
+status: 200
+content-type: text/event-stream; charset=utf-8
+cache-control: no-cache
+corpo: "event: preco\ndata: {\"produto\":\"Caneca\",\"preco\":24.9}\n\nevent: preco\ndata: {\"produto\":\"Camiseta\",\"preco\":49.9}\n\n"</pre>
+<p>Três cabeçalhos fazem o trabalho: <code>content-type: text/event-stream</code> diz ao navegador que
+aquilo é um stream de eventos; <code>cache-control: no-cache</code> impede um proxy de guardar a resposta; e
+<code>connection: keep-alive</code> pede que a conexão não seja fechada. Repare que não existe
+<code>content-length</code>: o tamanho é desconhecido, porque a resposta só termina quando o servidor
+quiser.</p>
+<div class="trynode" data-modo="js" data-goal="texto:2 eventos">
+<p class="try-task"><strong>Missão:</strong> o <code>evento</code> abaixo termina com uma quebra de linha
+só, e por isso dois eventos viram um bloco só. Termine cada evento com a linha em branco e faça a contagem
+dar dois.</p>
+<pre class="net">
+function evento(nome, dados) {
+  return 'event: ' + nome + '\n' + 'data: ' + JSON.stringify(dados) + '\n';
+}
+
+const texto = evento('preco', { produto: 'Caneca', preco: 24.9 }) +
+  evento('preco', { produto: 'Camiseta', preco: 49.9 });
+
+console.log(texto.split('\n\n').filter(Boolean).length, 'eventos');
+</pre>
+<pre class="out">
+1 eventos
+</pre>
+<pre class="solucao">
+function evento(nome, dados) {
+  return 'event: ' + nome + '\n' + 'data: ' + JSON.stringify(dados) + '\n\n';
+}
+
+const texto = evento('preco', { produto: 'Caneca', preco: 24.9 }) +
+  evento('preco', { produto: 'Camiseta', preco: 49.9 });
+
+console.log(texto.split('\n\n').filter(Boolean).length, 'eventos');
+</pre>
+</div>
+
+<h2>Versão 2 — a conexão que não fecha</h2>
+<p>Fechar a resposta a cada evento é o contrário do que o SSE quer. A versão 2 guarda cada cliente em um
+<code>Set</code> e nunca chama <code>end()</code>: a resposta fica aberta, e o servidor escreve nela quando
+tem novidade.</p>
+<pre class="term">const http = require('node:http');
+
+const clientes = new Set();
+const espera = (ms) =&gt; new Promise((feito) =&gt; setTimeout(feito, ms));
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url !== '/eventos') {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('só /eventos');
+    return;
+  }
+
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    'connection': 'keep-alive'
+  });
+  res.write(': conectado\n\n');
+
+  clientes.add(res);
+  req.on('close', () =&gt; sair(res));
+});
+
+function sair(cliente) {
+  clientes.delete(cliente);
+}
+
+function publicar(nome, dados) {
+  for (const cliente of clientes) {
+    cliente.write('event: ' + nome + '\n');
+    cliente.write('data: ' + JSON.stringify(dados) + '\n\n');
+  }
+}
+
+servidor.listen(3000, async () =&gt; {
+  const a = fetch('http://loja.test:3000/eventos');
+  const b = fetch('http://loja.test:3000/eventos');
+
+  await espera(20);
+  console.log('conectados:', clientes.size);
+
+  publicar('preco', { produto: 'Caneca', preco: 24.9 });
+
+  await espera(20);
+
+  const primeiro = clientes.values().next().value;
+  sair(primeiro);
+  primeiro.end();
+  console.log('depois de uma aba fechar:', clientes.size);
+
+  for (const cliente of clientes) cliente.end();
+
+  for (const r of [await a, await b]) {
+    console.log('---', r.status, JSON.stringify(await r.text()));
+  }
+
+  servidor.close();
+});
+
+
+$ node servidor.js
+conectados: 2
+depois de uma aba fechar: 1
+--- 200 ": conectado\n\nevent: preco\ndata: {\"produto\":\"Caneca\",\"preco\":24.9}\n\n"
+--- 200 ": conectado\n\nevent: preco\ndata: {\"produto\":\"Caneca\",\"preco\":24.9}\n\n"</pre>
+<p>O <code>Set</code> é o cadastro de quem está ouvindo. O <code>publicar</code> percorre o cadastro e
+escreve o mesmo evento em cada resposta — é o broadcast. E o <code>req.on('close', …)</code> é o que tira o
+cliente quando a aba fecha; sem ele, o <code>Set</code> cresce para sempre e o servidor tenta escrever em
+conexões mortas (o cenário 2). Na caixa do guia o evento <code>close</code> não chega, então o programa
+chama <code>sair</code> na mão para você ver o efeito; no Node de verdade é o navegador que dispara.</p>
+<div class="trynode" data-modo="js" data-goal='texto:event: preco;;texto:data: {"produto":"Caneca","preco":24.9}'>
+<p class="try-task"><strong>Missão:</strong> o <code>publicar</code> abaixo manda só o <code>data</code>,
+com uma quebra de linha, e nenhum cliente recebe o evento inteiro. Escreva também a linha
+<code>event:</code> e termine com a linha em branco.</p>
+<pre class="net">
+const clientes = new Set();
+
+function publicar(nome, dados) {
+  for (const cliente of clientes) {
+    cliente.write('data: ' + JSON.stringify(dados) + '\n');
+  }
+}
+
+const recebido = [];
+clientes.add({ write: (texto) =&gt; recebido.push(texto) });
+
+publicar('preco', { produto: 'Caneca', preco: 24.9 });
+
+console.log(recebido.join(''));
+</pre>
+<pre class="out">
+data: {"produto":"Caneca","preco":24.9}
+</pre>
+<pre class="solucao">
+const clientes = new Set();
+
+function publicar(nome, dados) {
+  for (const cliente of clientes) {
+    cliente.write('event: ' + nome + '\n');
+    cliente.write('data: ' + JSON.stringify(dados) + '\n\n');
+  }
+}
+
+const recebido = [];
+clientes.add({ write: (texto) =&gt; recebido.push(texto) });
+
+publicar('preco', { produto: 'Caneca', preco: 24.9 });
+
+console.log(recebido.join(''));
+</pre>
+</div>
+
+<h2>Versão 3 — id, retry e o ping</h2>
+<p>SSE tem três campos além de <code>event</code> e <code>data</code>, e os três resolvem problemas de rede
+de verdade: <code>retry</code> diz em quantos milissegundos o navegador deve tentar de novo,
+<code>id</code> identifica o evento para o cliente saber onde parou, e <code>: ping</code> é um comentário
+que mantém a conexão viva sem disparar evento nenhum.</p>
+<pre class="term">const http = require('node:http');
+
+const clientes = new Set();
+const espera = (ms) =&gt; new Promise((feito) =&gt; setTimeout(feito, ms));
+let sequencia = 0;
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url !== '/eventos') {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('só /eventos');
+    return;
+  }
+
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache',
+    'connection': 'keep-alive'
+  });
+  res.write('retry: 3000\n\n');
+  res.write(': conectado\n\n');
+
+  clientes.add(res);
+  req.on('close', () =&gt; sair(res));
+});
+
+function sair(cliente) {
+  clientes.delete(cliente);
+}
+
+function publicar(nome, dados) {
+  sequencia++;
+  for (const cliente of clientes) {
+    cliente.write('id: ' + sequencia + '\n');
+    cliente.write('event: ' + nome + '\n');
+    cliente.write('data: ' + JSON.stringify(dados) + '\n\n');
+  }
+}
+
+function bater() {
+  for (const cliente of clientes) {
+    cliente.write(': ping\n\n');
+  }
+}
+
+const relogio = setInterval(bater, 15000);
+relogio.unref();
+
+servidor.listen(3000, async () =&gt; {
+  const a = fetch('http://loja.test:3000/eventos');
+
+  await espera(20);
+  publicar('preco', { produto: 'Caneca', preco: 24.9 });
+  publicar('preco', { produto: 'Camiseta', preco: 49.9 });
+  bater();
+
+  await espera(20);
+  for (const cliente of clientes) cliente.end();
+  clearInterval(relogio);
+
+  const r = await a;
+  const texto = await r.text();
+  for (const linha of texto.split('\n')) console.log('| ' + linha);
+
+  servidor.close();
+});
+
+
+$ node servidor.js
+| retry: 3000
+| 
+| : conectado
+| 
+| id: 1
+| event: preco
+| data: {"produto":"Caneca","preco":24.9}
+| 
+| id: 2
+| event: preco
+| data: {"produto":"Camiseta","preco":49.9}
+| 
+| : ping
+| 
+|</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>retry: 3000</code></dt>
+  <dd>Quanto o navegador espera antes de tentar reconectar depois que a conexão cai. Vem antes de qualquer
+  evento e vale para o stream inteiro.</dd>
+  <dt data-n="2"><code>id: 2</code></dt>
+  <dd>A posição do evento. Se a conexão cair, o navegador manda o último id em
+  <code>last-event-id</code> e o servidor pode continuar de onde parou.</dd>
+  <dt data-n="3"><code>: ping</code></dt>
+  <dd>Linha que começa com dois-pontos é comentário: mantém a conexão viva, mas não vira evento no cliente.
+  É o heartbeat que impede o proxy de derrubar a conexão por inatividade.</dd>
+  <dt data-n="4"><code>setInterval(bater, 15000)</code></dt>
+  <dd>O relógio que escreve o ping em todos os clientes. O <code>unref()</code> faz ele não segurar o
+  processo aberto quando o servidor é fechado — sem isso, o programa nunca termina.</dd>
+</dl>
+<p>O <code>|</code> no começo de cada linha é só para você ver os espaços e as linhas vazias. Repare no
+<code>retry</code> antes de tudo, no <code>id</code> subindo a cada publicação e no <code>: ping</code> no
+fim, sem <code>event</code> nem <code>data</code>: o cliente ignora o conteúdo, mas a conexão recebe
+tráfego. O <code>setInterval</code> ganha <code>unref()</code> para o relógio não segurar o processo aberto
+quando o servidor for fechado.</p>
+
+<h2>Versão 4 — o POST que publica</h2>
+<p>A última peça é a rota que a Ana usa: um <code>POST /preco</code> com o produto e o preço novo, que
+publica para todos os clientes e responde <code>202</code> com quantos receberam.</p>
+<pre class="term">const http = require('node:http');
+
+const clientes = new Set();
+const espera = (ms) =&gt; new Promise((feito) =&gt; setTimeout(feito, ms));
+const corpoDe = (req) =&gt; req.body || '';
+let sequencia = 0;
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = req.url.split('?')[0];
+
+  if (req.method === 'GET' &amp;&amp; url === '/eventos') {
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      'connection': 'keep-alive'
+    });
+    res.write('retry: 3000\n\n');
+    res.write(': conectado\n\n');
+
+    clientes.add(res);
+    req.on('close', () =&gt; sair(res));
+    return;
+  }
+
+  if (req.method === 'POST' &amp;&amp; url === '/preco') {
+    let dados;
+    try {
+      dados = JSON.parse(corpoDe(req));
+    } catch (erro) {
+      res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ erro: 'o corpo não é JSON válido' }));
+      return;
+    }
+
+    if (!dados.produto || typeof dados.preco !== 'number') {
+      res.writeHead(422, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ erro: 'preciso de produto e preco' }));
+      return;
+    }
+
+    publicar('preco', dados);
+    res.writeHead(202, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ entregues: clientes.size }));
+    return;
+  }
+
+  res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ erro: 'rota não encontrada: ' + url }));
+});
+
+function sair(cliente) {
+  clientes.delete(cliente);
+}
+
+function publicar(nome, dados) {
+  sequencia++;
+  for (const cliente of clientes) {
+    cliente.write('id: ' + sequencia + '\n');
+    cliente.write('event: ' + nome + '\n');
+    cliente.write('data: ' + JSON.stringify(dados) + '\n\n');
+  }
+}
+
+function bater() {
+  for (const cliente of clientes) {
+    cliente.write(': ping\n\n');
+  }
+}
+
+const relogio = setInterval(bater, 15000);
+relogio.unref();
+
+servidor.listen(3000, async () =&gt; {
+  const a = fetch('http://loja.test:3000/eventos');
+  await espera(20);
+
+  const r = await fetch('http://loja.test:3000/preco', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'Caneca', preco: 24.9 })
+  });
+  console.log('POST /preco →', r.status, JSON.stringify(await r.json()));
+
+  await espera(20);
+  for (const cliente of clientes) cliente.end();
+  clearInterval(relogio);
+
+  const aberto = await a;
+  console.log('no cliente:');
+  console.log(await aberto.text());
+
+  servidor.close();
+});
+
+
+$ node servidor.js
+POST /preco → 202 {"entregues":1}
+no cliente:
+retry: 3000
+
+: conectado
+
+id: 1
+event: preco
+data: {"produto":"Caneca","preco":24.9}</pre>
+<p>O <code>202 Accepted</code> é o status que conta a verdade: o pedido foi aceito, mas o trabalho de
+entregar aconteceu em outra conexão, não na resposta. O corpo <code>{ entregues: 1 }</code> mostra o tamanho
+do <code>Set</code> no momento da publicação — é a mesma contagem que o <code>publicar</code> usou para
+escrever.</p>
+<div class="trynode" data-modo="js" data-goal='texto:preco {"produto":"Caneca","preco":24.9};;nao:message'>
+<p class="try-task"><strong>Missão:</strong> o parser abaixo trata o comentário <code>: ping</code> como se
+fosse um evento e imprime <code>message</code> no lugar dele. Ignore as linhas que começam com
+<code>:</code> e imprima só os dois eventos de preço.</p>
+<pre class="net">
+function ler(texto) {
+  const eventos = [];
+  for (const bloco of texto.split('\n\n')) {
+    if (!bloco) continue;
+    let nome = 'message';
+    let dados = '';
+    for (const linha of bloco.split('\n')) {
+      if (linha.startsWith('event:')) nome = linha.slice(6).trim();
+      if (linha.startsWith('data:')) dados += linha.slice(5).trim();
+    }
+    eventos.push({ nome, dados });
+  }
+  return eventos;
+}
+
+const texto = ': conectado\n\nevent: preco\ndata: {"produto":"Caneca","preco":24.9}\n\n: ping\n\nevent: preco\ndata: {"produto":"Camiseta","preco":49.9}\n\n';
+
+for (const e of ler(texto)) console.log(e.nome, e.dados);
+</pre>
+<pre class="out">
+message
+preco {"produto":"Caneca","preco":24.9}
+message
+preco {"produto":"Camiseta","preco":49.9}
+</pre>
+<pre class="solucao">
+function ler(texto) {
+  const eventos = [];
+  for (const bloco of texto.split('\n\n')) {
+    const linhas = bloco.split('\n').filter((l) =&gt; l &amp;&amp; !l.startsWith(':'));
+    if (!linhas.length) continue;
+    let nome = 'message';
+    let dados = '';
+    for (const linha of linhas) {
+      if (linha.startsWith('event:')) nome = linha.slice(6).trim();
+      if (linha.startsWith('data:')) dados += linha.slice(5).trim();
+    }
+    eventos.push({ nome, dados });
+  }
+  return eventos;
+}
+
+const texto = ': conectado\n\nevent: preco\ndata: {"produto":"Caneca","preco":24.9}\n\n: ping\n\nevent: preco\ndata: {"produto":"Camiseta","preco":49.9}\n\n';
+
+for (const e of ler(texto)) console.log(e.nome, e.dados);
+</pre>
+</div>
+<p>É esse parser que o <code>EventSource</code> do navegador faz por dentro. Como o <code>EventSource</code>
+não existe na caixa do guia, os programas desta página usam <code>fetch</code> e leem o texto inteiro no
+fim; no navegador, o mesmo stream chega aos pedaços e vira um evento por vez.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o evento sem a linha em branco</strong>
+<p>Um cliente SSE acumula o que chega e só entrega o bloco quando encontra a linha vazia. Sem ela, o evento
+fica no buffer para sempre:</p>
+<pre class="term">function receber(buffer, pedaco) {
+  const partes = (buffer + pedaco).split('\n\n');
+  const sobra = partes.pop();
+  return { eventos: partes, sobra };
+}
+
+const certo = receber('', 'event: preco\ndata: {"produto":"Caneca","preco":24.9}\n\n');
+const errado = receber('', 'event: preco\ndata: {"produto":"Caneca","preco":24.9}\n');
+
+console.log('com a linha em branco:', certo.eventos.length, 'evento(s)');
+console.log('sem a linha em branco:', errado.eventos.length, 'evento(s)');
+console.log('no buffer:', JSON.stringify(errado.sobra));
+
+
+$ node buffer.js
+com a linha em branco: 1 evento(s)
+sem a linha em branco: 0 evento(s)
+no buffer: "event: preco\ndata: {\"produto\":\"Caneca\",\"preco\":24.9}\n"</pre>
+<p>Com o <code>\n\n</code> no fim, o bloco fecha e vira evento; com um <code>\n</code> só, não vira nada — e
+a tela não mostra erro nenhum. <strong>Como consertar:</strong> terminar todo evento com a linha em branco,
+inclusive o último, e nunca “otimizar” o <code>\n\n</code> para <code>\n</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o Set que nunca esvazia</strong>
+<p>Sem tirar o cliente quando a aba fecha, o <code>Set</code> só cresce. Três conexões abertas, duas abas
+fechadas, e o servidor continua escrevendo em três:</p>
+<pre class="term">const clientes = new Set();
+
+function conectar(nome) {
+  const cliente = { nome, aberta: true };
+  clientes.add(cliente);
+  return cliente;
+}
+
+const a = conectar('aba 1');
+const b = conectar('aba 2');
+const c = conectar('aba 3');
+
+a.aberta = false;
+b.aberta = false;
+
+console.log('abas abertas:', [...clientes].filter((x) =&gt; x.aberta).length);
+console.log('no Set:', clientes.size);
+
+
+$ node clientes.js
+abas abertas: 1
+no Set: 3</pre>
+<p>O <code>publicar</code> gasta tempo com quem não está mais ali, e cada <code>write</code> numa conexão
+morta é memória que não volta. <strong>Como consertar:</strong>
+<code>req.on('close', () =&gt; clientes.delete(res))</code> — e, se quiser garantir, um
+<code>res.on('error', …)</code> que faz o mesmo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o evento escrito depois do end</strong>
+<p>Se algum caminho do código chama <code>res.end()</code> e outro continua publicando, o evento seguinte é
+perdido — na caixa, sem erro; no Node de verdade, com <code>ERR_STREAM_WRITE_AFTER_END</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+  res.write('data: um\n\n');
+  res.end();
+  res.write('data: dois\n\n');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/eventos');
+  console.log('no cliente:', JSON.stringify(await r.text()));
+  servidor.close();
+});
+
+
+$ node depois.js
+no cliente: "data: um\n\n"</pre>
+<p>O cliente recebeu <code>data: um</code> e nunca soube do dois. <strong>Como consertar:</strong> fechar o
+stream em um lugar só, sempre depois de tirar o cliente do <code>Set</code>, e nunca chamar
+<code>end()</code> no meio de um <code>publicar</code>.</p>
+</div>
+
+<h2>Formas diferentes de empurrar dado do servidor</h2>
+<p>Quando o servidor precisa avisar o cliente, existem quatro caminhos. A escolha depende de quem fala
+primeiro e de quanta gente escuta.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de o servidor avisar o cliente</caption>
+<thead>
+<tr><th>Forma</th><th>Como funciona</th><th>Mão dupla?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>SSE</td><td>uma resposta HTTP aberta, com <code>data:</code></td><td>não</td><td>aviso de uma via: preço, log, painel — é o que este projeto usa</td></tr>
+<tr><td>polling</td><td>o cliente pergunta de novo a cada X segundos</td><td>não</td><td>quando a novidade pode esperar e o servidor é simples</td></tr>
+<tr><td>long polling</td><td>a requisição fica aberta até ter novidade, e então o cliente pergunta de novo</td><td>não</td><td>quando o proxy não deixa a conexão ficar aberta</td></tr>
+<tr><td>WebSocket</td><td>um protocolo próprio, sobre a mesma conexão</td><td>sim</td><td>chat de verdade, jogo, colaboração em tempo real</td></tr>
+</tbody>
+</table>
+</div>
+<p>O WebSocket não existe na caixa do guia, e não faz falta: para avisar preço, o SSE resolve com uma
+resposta HTTP comum. O <code>EventSource</code> do navegador reconecta sozinho depois de uma queda e manda
+o último <code>id</code> recebido no cabeçalho <code>last-event-id</code> — é por isso que o
+<code>id</code> da versão 3 não é enfeite.</p>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Replay pelo id:</strong> guarde os últimos eventos num array e, quando o cliente voltar com
+  <code>last-event-id</code>, mande só o que ele perdeu.</li>
+  <li><strong>Salas:</strong> um <code>Map</code> de <code>sala</code> para <code>Set</code> de clientes, e
+  <code>GET /eventos?produto=caneca</code> só recebe o que é daquele produto.</li>
+  <li><strong>Boas-vindas:</strong> ao conectar, mande um evento <code>inicio</code> com o preço atual — o
+  cliente não precisa de um <code>GET</code> separado.</li>
+  <li><strong>Contador no painel:</strong> <code>GET /status</code> devolvendo
+  <code>{ clientes: clientes.size }</code>.</li>
+  <li><strong>Sem heartbeat:</strong> tire o <code>bater</code> e veja (no seu computador, atrás de um proxy)
+  a conexão cair por inatividade depois de alguns minutos.</li>
+  <li><strong>Página de teste:</strong> um <code>index.html</code> com
+  <code>new EventSource('/eventos')</code> e um <code>console.log</code> em cada evento.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Campo do evento → para que serve → exemplo</caption>
+<thead>
+<tr><th>Campo</th><th>Para que serve</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>data:</code></td><td>o conteúdo do evento</td><td><code>data: {"produto":"Caneca","preco":24.9}</code></td></tr>
+<tr><td><code>event:</code></td><td>o nome que o cliente escuta</td><td><code>event: preco</code></td></tr>
+<tr><td><code>id:</code></td><td>a posição do evento, para retomar</td><td><code>id: 2</code></td></tr>
+<tr><td><code>retry:</code></td><td>quanto esperar para reconectar</td><td><code>retry: 3000</code></td></tr>
+<tr><td><code>: texto</code></td><td>comentário: não vira evento</td><td><code>: ping</code></td></tr>
+<tr><td>linha vazia</td><td>fecha o evento e o entrega</td><td><code>\n\n</code> no fim</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Rota → o que faz → status</caption>
+<thead>
+<tr><th>Rota</th><th>O que faz</th><th>Status</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET /eventos</code></td><td>abre o stream e cadastra o cliente</td><td><code>200</code> com <code>text/event-stream</code></td></tr>
+<tr><td><code>POST /preco</code></td><td>publica para todos</td><td><code>202</code> com <code>{ entregues }</code></td></tr>
+<tr><td><code>POST /preco</code> sem produto</td><td>recusa o corpo incompleto</td><td><code>422</code></td></tr>
+<tr><td><code>POST /preco</code> com JSON quebrado</td><td>recusa o corpo inválido</td><td><code>400</code></td></tr>
+<tr><td>outra rota</td><td>não existe</td><td><code>404</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável → conserto</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>a tela não recebe nada</td><td>faltou a linha em branco no fim do evento</td><td><code>\n\n</code> em todo evento</td></tr>
+<tr><td>o navegador abre o download do texto</td><td><code>content-type</code> errado</td><td><code>text/event-stream</code></td></tr>
+<tr><td>a conexão cai a cada minuto</td><td>nenhum tráfego no intervalo</td><td><code>: ping</code> com <code>setInterval</code></td></tr>
+<tr><td>a memória cresce sem parar</td><td>cliente não sai do <code>Set</code></td><td><code>req.on('close', …)</code></td></tr>
+<tr><td>o evento chega duplicado</td><td>publicou duas vezes no mesmo <code>Set</code></td><td>um <code>publicar</code> por mudança</td></tr>
+<tr><td>a resposta sai toda de uma vez</td><td>um proxy guardou o stream</td><td><code>cache-control: no-cache</code> e flush</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para o comentário de heartbeat não virar evento no cliente:
+<code>if (linha.startsWith('<input data-answer=":">')) continue;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que diz ao navegador que aquilo é um stream de eventos:
+<code>res.writeHead(200, { 'content-type': 'text/<input data-answer="event-stream">' });</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que fecha um evento no protocolo SSE?</p>
+<label><input type="radio" name="q1"> O ponto e vírgula no fim do <code>data</code></label>
+<label><input type="radio" name="q1"> O <code>res.end()</code> do servidor</label>
+<label><input type="radio" name="q1"> Uma linha em branco depois do bloco</label>
+<label><input type="radio" name="q1"> O cabeçalho <code>connection: keep-alive</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Para que serve o <code>: ping</code> no meio do stream?</p>
+<label><input type="radio" name="q2"> Para o cliente saber que o servidor reiniciou</label>
+<label><input type="radio" name="q2"> Para manter a conexão viva sem entregar evento</label>
+<label><input type="radio" name="q2"> Para contar quantos clientes estão conectados</label>
+<label><input type="radio" name="q2"> Para fechar a resposta quando ninguém está ouvindo</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>SSE é uma resposta HTTP que não termina, com <code>content-type: text/event-stream</code> e sem
+  <code>content-length</code>.</li>
+  <li>Um evento é <code>event:</code> + <code>data:</code> + uma linha em branco; sem a linha em branco, o
+  cliente não entrega nada.</li>
+  <li>O <code>Set</code> guarda as respostas abertas, e o <code>publicar</code> escreve em todas — é o
+  broadcast de uma via.</li>
+  <li><code>req.on('close', …)</code> tira o cliente do <code>Set</code>; sem isso, o cadastro cresce para
+  sempre.</li>
+  <li><code>: ping</code> a cada 15 segundos é o heartbeat; o <code>unref()</code> impede o relógio de segurar
+  o processo.</li>
+  <li><code>id</code> e <code>retry</code> são o que fazem o navegador reconectar e retomar de onde
+  parou.</li>
+  <li>O <code>POST</code> que publica responde <code>202</code>: aceito, entregue em outra conexão.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strings | Guia Node.js</title>
+<meta name="description" content="Strings no Node.js: template strings com ${}, length, slice, includes, indexOf, trim, replace, split e join — com a saída real e os TypeError que a etiqueta da Ana provoca.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Strings</span>: o texto que o Node manipula</h1>
+<p class="intro">A Ana precisava imprimir etiquetas de prateleira — nome do produto em maiúsculas, código com
+categoria e número, preço com duas casas —, e a primeira versão saiu cheia de <code>+</code> no meio, com um
+espaço a mais antes do travessão e um <code>R$ 29.9</code> sem o zero final. Pior: os nomes chegavam da planilha
+do fornecedor com espaço nas pontas e em minúsculas, e a etiqueta saía torta. Nesta aula a Ana aprende a montar
+texto com template string e a usar os métodos que cortam, procuram, limpam e juntam — cada um com a saída de
+verdade embaixo, inclusive as que terminam em <code>TypeError</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Montar texto com template string — <code>`R$ ${preco}`</code> — no lugar da soma com <code>+</code>.</li>
+  <li>Escrever etiqueta de várias linhas sem <code>\n</code> no meio da string.</li>
+  <li>Medir com <code>length</code> e cortar com <code>slice</code> (e por que <code>at(-1)</code> é o último caractere).</li>
+  <li>Procurar com <code>includes</code> e <code>indexOf</code>, e o que fazer com o <code>-1</code>.</li>
+  <li>Limpar com <code>trim</code> e trocar com <code>replace</code> — sabendo que ele troca só a primeira.</li>
+  <li>Dividir com <code>split</code>, juntar com <code>join</code> e alinhar com <code>padStart</code>.</li>
+  <li>Por que string não muda: todo método devolve uma string nova, e a original fica como estava.</li>
+</ul>
+</div>
+
+<h2>A ideia: a régua embaixo da linha</h2>
+<p>Imagine a etiqueta da prateleira escrita numa fita de papel, e embaixo da fita uma <strong>régua</strong>
+numerada a partir do zero. O primeiro caractere está na posição 0, o segundo na 1, e assim por diante. Quando a
+Ana quer cortar o código <code>CAN-001</code> em categoria e número, ela não "apaga" pedaços da fita: ela copia
+o trecho da régua 0 até a 3 para um papel novo e o trecho da 4 até o fim para outro. A fita original continua
+inteira na prateleira.</p>
+<p>É exatamente assim que string funciona no JavaScript. Cada caractere tem uma posição — <code>codigo[0]</code>
+é a letra da posição 0 —, e os métodos do texto são <em>tesouras que devolvem papel novo</em>. Nenhum deles muda
+a string original; todos devolvem outra string, e quem quiser o resultado tem de guardar em algum lugar ou
+imprimir na hora. Essa é a diferença que mais confunde quem vem de linguagens em que texto é uma lista que se
+altera no lugar.</p>
+<p>E há uma segunda ideia, que resolve o problema da etiqueta torta: texto é montado, não rasurado. Em vez de
+juntar pedaço com pedaço usando <code>+</code> e contar espaços na cabeça, o JavaScript tem uma forma de escrever
+o molde da etiqueta e encaixar os valores nos buracos — o <em>template string</em>, com crase e
+<code>${…}</code>. É o primeiro assunto da aula, porque muda a leitura de todo o resto.</p>
+
+<h2>1. O problema: a etiqueta montada com <code>+</code></h2>
+<p>A primeira etiqueta da Ana saiu assim, com os pedaços colados um a um:</p>
+<pre class="term">const nome = 'Caneca';
+const preco = 29.9;
+const codigo = 'CAN-001';
+
+console.log('Produto: ' + nome + ' | Código: ' + codigo + ' | Preço: R$ ' + preco);
+
+$ node etiqueta.js
+Produto: Caneca | Código: CAN-001 | Preço: R$ 29.9</pre>
+<p>Funciona, e por duas semanas funcionou. Os defeitos aparecem quando a etiqueta cresce: para trocar a ordem
+dos pedaços é preciso mover <code>+</code> e aspas juntos; para pôr um espaço antes da barra é preciso lembrar se
+ele está dentro do texto ou fora; e o preço sai <code>29.9</code>, sem o zero, porque <code>+</code> não formata
+nada — só cola. Cada pedaço novo é uma chance de errar uma aspa.</p>
+
+<h2>2. O molde com buracos: template string</h2>
+<p>O JavaScript tem uma segunda forma de escrever texto: entre <strong>crases</strong> em vez de aspas. Dentro
+delas, tudo é texto — menos o que está entre <code>${</code> e <code>}</code>, que é código de verdade,
+calculado na hora.</p>
+<pre class="term">const nome = 'Caneca';
+const preco = 29.9;
+const codigo = 'CAN-001';
+
+console.log(`Produto: ${nome} | Código: ${codigo} | Preço: R$ ${preco}`);
+console.log(`Três canecas: R$ ${(preco * 3).toFixed(2)}`);
+
+$ node etiqueta.js
+Produto: Caneca | Código: CAN-001 | Preço: R$ 29.9
+Três canecas: R$ 89.70</pre>
+<p>A mesma etiqueta, com os valores nos buracos. Repare na segunda linha: dentro de <code>${…}</code> cabe
+qualquer expressão, inclusive uma conta com <code>.toFixed(2)</code> — e é isso que faz o <code>89.70</code>
+aparecer com o zero. No <code>+</code>, a mesma conta exigiria parênteses em volta de tudo para não colar o texto
+no meio do número (o cenário 3 de <a href="variaveis-e-tipos.html">Variáveis e tipos</a> mostra o estrago).</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>`</code> (crase)</dt>
+  <dd>A aspa inclinada. Só ela abre e fecha template string; aspas simples e duplas continuam valendo para texto
+  comum. Em alguns teclados ela exige Alt Gr — e, no editor, dá para inserir pelo mapa de caracteres.</dd>
+  <dt data-n="2"><code>${nome}</code></dt>
+  <dd>O buraco. O que está entre chaves é avaliado como expressão: uma variável, uma conta, uma chamada de função.
+  O resultado é convertido em texto e encaixado no lugar.</dd>
+  <dt data-n="3"><code>R$ ${preco.toFixed(2)}</code></dt>
+  <dd>Texto e código misturados sem <code>+</code>. O espaço depois do <code>R$</code> faz parte do molde, e o
+  valor entra já formatado — é o jeito que o guia usa em toda mensagem que tem número no meio.</dd>
+</dl>
+<p>E tem uma vantagem que só aparece quando a etiqueta tem mais de uma linha: dentro de crase, a quebra de linha
+do arquivo é quebra de linha do texto. Nada de <code>\n</code>.</p>
+<pre class="term">const nome = 'Caneca';
+const preco = 29.9;
+
+console.log(`Etiqueta
+${nome.toUpperCase()}
+R$ ${preco.toFixed(2)}`);
+
+$ node etiqueta.js
+Etiqueta
+CANECA
+R$ 29.90</pre>
+<p>Três linhas no código, três linhas na tela. Com aspas, a mesma etiqueta seria
+<code>'Etiqueta\n' + nome + '\nR$ ' + preco</code> — e um <code>\n</code> esquecido não dá erro, só junta duas
+linhas que deviam estar separadas.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:CANECA — R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o nome veio da planilha com espaço nas pontas e o preço perdeu o
+zero. Conserte a etiqueta para sair exatamente <code>CANECA — R$ 29.90</code>: tire os espaços com
+<code>trim</code> e formate o preço com <code>toFixed(2)</code>.</p>
+<pre class="net">
+const nome = '  caneca  ';
+const preco = 29.9;
+
+console.log(`${nome.toUpperCase()} — R$ ${preco}`);
+</pre>
+<pre class="out">
+  CANECA   — R$ 29.9
+</pre>
+<pre class="solucao">
+const nome = '  caneca  ';
+const preco = 29.9;
+
+console.log(`${nome.trim().toUpperCase()} — R$ ${preco.toFixed(2)}`);
+</pre>
+</div>
+
+<h2>3. Contar e cortar: <code>length</code>, <code>slice</code> e <code>at</code></h2>
+<p>O código do produto é <code>CAN-001</code>: três letras de categoria, um hífen, três dígitos de número. Para a
+etiqueta, a Ana quer as duas partes separadas — e para separar é preciso saber onde cada pedaço começa.</p>
+<pre class="term">const codigo = 'CAN-001';
+
+console.log(codigo.length);
+console.log(codigo.slice(0, 3));
+console.log(codigo.slice(4));
+console.log(codigo[0]);
+console.log(codigo.at(-1));
+console.log(codigo.slice(-3));
+
+$ node codigo.js
+7
+CAN
+001
+C
+1
+001</pre>
+<p>Seis respostas, todas previsíveis quando se olha a régua: o código tem <strong>7</strong> caracteres (as
+letras, o hífen e os dígitos); <code>slice(0, 3)</code> copia da posição 0 até a 3, <em>sem incluir</em> a 3, e
+devolve <code>CAN</code>; <code>slice(4)</code> vai da 4 até o fim e devolve <code>001</code>;
+<code>codigo[0]</code> é <code>C</code>; <code>at(-1)</code> é o último caractere (o <code>-1</code> conta do
+fim); e <code>slice(-3)</code> são os três últimos.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>.length</code></dt>
+  <dd>Propriedade, não função: usa-se <code>codigo.length</code>, <strong>sem parênteses</strong>. Com parênteses
+  o Node responde <code>TypeError: codigo.length is not a function</code> — o cenário 3 mostra a mensagem.</dd>
+  <dt data-n="2"><code>.slice(0, 3)</code></dt>
+  <dd>Dois números: onde começa (incluído) e onde termina (<strong>não</strong> incluído). <code>slice(0, 3)</code>
+  devolve três caracteres, não quatro. Com um número só, vai até o fim da string.</dd>
+  <dt data-n="3"><code>.at(-1)</code></dt>
+  <dd>Posição negativa conta do fim: <code>-1</code> é o último, <code>-2</code> o penúltimo. É o jeito moderno de
+  pegar o último caractere; <code>codigo[codigo.length - 1]</code> faz o mesmo com mais contas.</dd>
+</dl>
+
+<h2>4. Procurar: <code>includes</code> e <code>indexOf</code></h2>
+<p>A pergunta mais comum da loja é "este produto é de porcelana?". Em texto, a pergunta é se a palavra aparece —
+e o JavaScript responde de duas formas: com sim ou não, ou com a posição onde ela começa.</p>
+<pre class="term">const nome = 'Caneca de porcelana';
+
+console.log(nome.toUpperCase());
+console.log(nome.toLowerCase());
+console.log(nome.includes('porcelana'));
+console.log(nome.includes('vidro'));
+console.log(nome.indexOf('de'));
+console.log(nome.indexOf('vidro'));
+
+$ node busca.js
+CANECA DE PORCELANA
+caneca de porcelana
+true
+false
+7
+-1</pre>
+<p><code>includes</code> devolve <code>true</code> ou <code>false</code> e é o que se usa em
+<code>if</code>. <code>indexOf</code> devolve a posição da primeira ocorrência — <code>7</code>, porque
+"Caneca " ocupa as posições 0 a 6 e o <code>de</code> começa na 7 — e devolve <strong><code>-1</code></strong>
+quando não acha. Esse <code>-1</code> é a origem de um clássico: <code>if (nome.indexOf('vidro'))</code> é
+verdadeiro quando <strong>não</strong> achou, porque <code>-1</code> é um número diferente de zero. Em
+<code>if</code>, use <code>includes</code>; guarde <code>indexOf</code> para quando precisar da posição.</p>
+<p>Duas observações que economizam tempo: a busca diferencia maiúsculas de minúsculas
+(<code>'Caneca'.includes('can')</code> é <code>false</code>), e ela procura a sequência exata, acento incluído.
+Para busca sem diferenciar caixa, o caminho é normalizar os dois lados — <code>nome.toLowerCase().includes('can')</code>.</p>
+
+<h2>5. Limpar e trocar: <code>trim</code>, <code>replace</code> e <code>replaceAll</code></h2>
+<p>O texto que vem de fora raramente vem limpo: a planilha do fornecedor manda espaço antes e depois, e o nome do
+produto em minúsculas. <code>trim</code> resolve o primeiro problema; <code>replace</code> e
+<code>replaceAll</code>, o segundo.</p>
+<pre class="term">const bruto = '  caneca  ';
+
+console.log(bruto.length);
+console.log(bruto.trim());
+console.log(bruto.trim().toUpperCase());
+
+const lista = 'caneca, caneca, chaveiro';
+console.log(lista.replace('caneca', 'Camiseta'));
+console.log(lista.replaceAll('caneca', 'Camiseta'));
+
+$ node fornecedor.js
+10
+caneca
+CANECA
+Camiseta, caneca, chaveiro
+Camiseta, Camiseta, chaveiro</pre>
+<p>O <code>10</code> da primeira linha é a medida do problema: são dez caracteres, e o nome tem seis — quatro
+espaços invisíveis que estragam toda comparação (<code>'  caneca  ' === 'caneca'</code> é
+<code>false</code>). <code>trim()</code> devolve o texto sem eles, e os métodos encadeiam:
+<code>trim().toUpperCase()</code> limpa e sobe a caixa na mesma expressão, da esquerda para a direita.</p>
+<p>Já <code>replace('caneca', 'Camiseta')</code> trocou <strong>só a primeira</strong> ocorrência, e é aí que
+muita gente perde uma tarde: o resultado ficou <code>Camiseta, caneca, chaveiro</code>. Para trocar todas existe
+<code>replaceAll</code>. Quando o alvo é um padrão e não uma palavra exata, os dois aceitam expressão regular —
+que é um recurso do próprio JavaScript; com palavra exata, cumpra o serviço com <code>replaceAll</code>.</p>
+
+<h2>6. Dividir, juntar e alinhar: <code>split</code>, <code>join</code>, <code>padStart</code></h2>
+<p>A última peça da etiqueta é o texto que chega numa linha só e precisa virar dado: a planilha manda
+<code>Caneca,29.9,12</code>. Quem separa é <code>split</code>; quem remonta é <code>join</code>.</p>
+<pre class="term">const linha = 'Caneca,29.9,12';
+const partes = linha.split(',');
+
+console.log(partes);
+console.log(partes.length);
+console.log(partes[0]);
+console.log(Number(partes[1]) * Number(partes[2]));
+console.log(['Caneca', 'Camiseta'].join(' | '));
+console.log('7'.padStart(3, '0'));
+
+$ node planilha.js
+[ 'Caneca', '29.9', '12' ]
+3
+Caneca
+358.79999999999995
+Caneca | Camiseta
+007</pre>
+<p><code>split(',')</code> devolve um <strong>array</strong> de pedaços — e o <code>[ 'Caneca', '29.9', '12'
+]</code> na tela é o formato que o <code>console.log</code> usa para listas, com colchetes e aspas. Repare que
+<code>'29.9'</code> e <code>'12'</code> continuam <strong>texto</strong>: por isso a conta do quarto resultado
+precisa de <code>Number</code> em cada um. O resultado <code>358.79999999999995</code> é a conta certa com a
+impressão feia do ponto flutuante — <code>.toFixed(2)</code> conserta a apresentação.</p>
+<p><code>join(' | ')</code> faz o caminho de volta, e <code>padStart(3, '0')</code> completa à esquerda até o
+tamanho pedido: é assim que o número <code>7</code> vira <code>007</code> e o código do produto fica sempre com
+três dígitos. Existe o irmão <code>padEnd</code>, que completa à direita — útil para alinhar colunas de um
+relatório em texto puro.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Categoria: CAN;;texto:Número: 001">
+<p class="try-task"><strong>Missão:</strong> a etiqueta precisa da categoria e do número do código
+<code>CAN-001</code> separados. Use <code>slice</code> para imprimir <code>Categoria: CAN</code> e
+<code>Número: 001</code>.</p>
+<pre class="net">
+const codigo = 'CAN-001';
+
+console.log('Categoria: ' + codigo);
+console.log('Número: ' + codigo);
+</pre>
+<pre class="out">
+Categoria: CAN-001
+Número: CAN-001
+</pre>
+<pre class="solucao">
+const codigo = 'CAN-001';
+
+console.log('Categoria: ' + codigo.slice(0, 3));
+console.log('Número: ' + codigo.slice(4));
+</pre>
+</div>
+
+<h2>7. String não muda: todo método devolve outra</h2>
+<p>Este é o passo que separa quem usa texto de quem entende texto. A Ana tentou "colocar a maiúscula no lugar"
+escrevendo na posição 0 — e o programa não reclamou, nem mudou nada.</p>
+<pre class="term">const nome = 'caneca';
+nome[0] = 'C';
+console.log(nome);
+
+const maiusculo = nome.toUpperCase();
+console.log(maiusculo);
+console.log(nome);
+
+$ node imutavel.js
+caneca
+CANECA
+caneca</pre>
+<p>Três linhas, e a terceira é a explicação das outras duas: <code>toUpperCase()</code> devolveu
+<code>CANECA</code>, mas <code>nome</code> continuou <code>caneca</code>. Atribuir em <code>nome[0]</code>
+também não fez efeito — em string, a escrita por índice é ignorada em silêncio (no modo estrito do Node ela
+chega a lançar erro). O motivo é o mesmo da fita de papel: string é <strong>imutável</strong>. Se você quer o
+resultado, guarde:</p>
+<p><code>const nomeMaiusculo = nome.toUpperCase();</code> — e daí em diante use <code>nomeMaiusculo</code>. A
+mesma regra vale para <code>trim</code>, <code>slice</code>, <code>replace</code> e todos os outros: a string
+original fica intacta, e quem não guarda o retorno fica com o valor antigo. É por isso que
+<code>nome.trim();</code> sozinho, numa linha, não serve para nada.</p>
+
+<h2>Formas diferentes de montar um texto</h2>
+<p>Existem quatro jeitos de montar texto no JavaScript, e a escolha tem consequência quando o texto tem número,
+quebra de linha ou muitos pedaços.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Como montar texto</caption>
+<thead>
+<tr><th>Forma</th><th>Exemplo</th><th>Resultado</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>+</code></td><td><code>'R$ ' + preco</code></td><td><code>R$ 29.9</code></td><td>dois pedaços e nenhuma conta</td></tr>
+<tr><td>template string</td><td><code>`R$ ${preco.toFixed(2)}`</code></td><td><code>R$ 29.90</code></td><td>o padrão: número no meio, várias linhas</td></tr>
+<tr><td><code>join</code></td><td><code>['Caneca', 'Camiseta'].join(' | ')</code></td><td><code>Caneca | Camiseta</code></td><td>lista de itens com separador</td></tr>
+<tr><td><code>concat</code></td><td><code>'R$ '.concat(29.9)</code></td><td><code>R$ 29.9</code></td><td>quase nunca; existe por herança</td></tr>
+</tbody>
+</table>
+</div>
+<p>A regra prática do guia: <strong>template string</strong> para qualquer texto que tenha valor dentro; e
+<code>join</code> quando o que se tem é uma lista — porque <code>for</code> com <code>+=</code> e um
+<code>if</code> para não pôr vírgula no fim é o caminho de quem ainda não conhece <code>join</code>. E cuidado
+com o <code>+</code> quando um dos lados é número: ele cola, e o resultado não dá erro (o caso está em
+<a href="variaveis-e-tipos.html">Variáveis e tipos</a>).</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro métodos que devolvem string nova</caption>
+<thead>
+<tr><th>Método</th><th>O que faz</th><th>Antes</th><th>Depois</th></tr>
+</thead>
+<tbody>
+<tr><td><code>trim()</code></td><td>tira espaço, tab e quebra das pontas</td><td><code>'  caneca  '</code></td><td><code>'caneca'</code></td></tr>
+<tr><td><code>toUpperCase()</code></td><td>sobe todas as letras</td><td><code>'caneca'</code></td><td><code>'CANECA'</code></td></tr>
+<tr><td><code>replace(a, b)</code></td><td>troca a primeira ocorrência</td><td><code>'caneca, caneca'</code></td><td><code>'Camiseta, caneca'</code></td></tr>
+<tr><td><code>slice(0, 3)</code></td><td>copia um trecho</td><td><code>'CAN-001'</code></td><td><code>'CAN'</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário 1: o método chamado em <code>undefined</code></strong>
+<p>A Ana queria limpar o nome completo do produto, mas a planilha usa a coluna <code>nomeCompleto</code>, que o
+objeto dela não tem:</p>
+<pre class="term">const produto = { nome: 'Caneca' };
+const bruto = produto.nomeCompleto;
+console.log(bruto.trim());
+
+$ node fornecedor.js
+TypeError: Cannot read properties of undefined (reading 'trim')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia de trás para frente: <code>reading 'trim'</code> diz qual método foi chamado; <code>Cannot read
+properties of undefined</code> diz que o valor à esquerda do ponto era <code>undefined</code>. O objeto
+<code>produto</code> existe, tem <code>nome</code>, mas não tem <code>nomeCompleto</code> — e ler uma chave
+ausente devolve <code>undefined</code> sem avisar. O <code>app.js:5:19</code> aponta a coluna do ponto.</p>
+<p><strong>Como consertar:</strong> confira o nome da chave (a página <a href="objetos.html">Objetos</a> trata
+disso) e, quando o dado vem de fora, teste antes:
+<code>if (typeof bruto === 'string') bruto.trim()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2: o método com o nome trocado</strong>
+<p>Uma letra fora de ordem no nome do método:</p>
+<pre class="term">const nome = 'Caneca';
+console.log(nome.toUperCase());
+
+$ node busca.js
+TypeError: nome.toUperCase is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>nome.toUperCase is not a function</code>: o Node achou o valor <code>nome</code>, procurou nele a
+propriedade <code>toUperCase</code>, não achou e parou. A mensagem traz o nome <em>como você escreveu</em>, com
+o erro de digitação — é o melhor lugar para conferir. Métodos de texto são sensíveis a caixa:
+<code>toUpperCase</code>, com <code>U</code> e <code>C</code> maiúsculos.</p>
+<p><strong>Como consertar:</strong> corrija o nome. Quando a dúvida é a grafia, o editor ajuda: em vez de digitar
+tudo, deixe o autocompletar do VS Code trabalhar depois do ponto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3: <code>length</code> com parênteses</strong>
+<p>Uma confusão que todo mundo faz uma vez: <code>length</code> é propriedade, não método.</p>
+<pre class="term">const nome = 'Caneca';
+console.log(nome.length());
+
+$ node medida.js
+TypeError: nome.length is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>nome.length is not a function</code>: na hora de chamar com parênteses, o Node descobriu que
+<code>length</code> é um <strong>número</strong> (6, no caso), e número não se chama como função. A leitura da
+mensagem é sempre esta: <em>X is not a function</em> significa "o que está antes dos parênteses não é uma
+função".</p>
+<p><strong>Como consertar:</strong> tire os parênteses: <code>nome.length</code>. A mesma regra vale para
+<code>produtos.length</code> em array (<a href="arrays.html">Arrays</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 4: método de texto em número</strong>
+<p>A Ana quis trocar o ponto do preço por vírgula e chamou <code>replace</code> no número:</p>
+<pre class="term">const preco = 29.9;
+console.log(preco.replace('.', ','));
+
+$ node preco.js
+TypeError: preco.replace is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>preco.replace is not a function</code>. Número não tem método de texto: <code>toFixed</code> existe,
+<code>replace</code> não. Para usar um método de string, o valor precisa <em>ser</em> string —
+<code>preco.toString().replace('.', ',')</code> — ou o caminho mais direto para dinheiro:
+<code>preco.toFixed(2).replace('.', ',')</code>.</p>
+<p><strong>Como consertar:</strong> converta antes, com <code>String(valor)</code>, <code>.toString()</code> ou
+<code>toFixed</code>. E lembre que o formato de dinheiro brasileiro tem ferramenta própria, o
+<code>Intl.NumberFormat</code> com <code>'pt-BR'</code>, que fica fora do recorte desta aula.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 5: o corte vazio e o <code>-1</code> que ninguém vê</strong>
+<p>Nenhuma mensagem de erro — e é justamente por isso que este caso custa caro:</p>
+<pre class="term">const codigo = 'CAN-001';
+console.log(codigo.slice(4, 0));
+console.log(codigo.indexOf('xyz'));
+console.log(codigo.includes('can'));
+
+$ node corte.js
+
+-1
+false</pre>
+<p>A primeira linha da saída está vazia: <code>slice(4, 0)</code> pediu um trecho que começa na posição 4 e
+termina na 0, ou seja, ao contrário — e o Node devolveu string vazia, sem reclamar. A segunda linha,
+<code>-1</code>, é o "não achei" de <code>indexOf</code>. A terceira, <code>false</code>, é a busca certa com a
+caixa errada: <code>'CAN-001'</code> não contém <code>'can'</code>.</p>
+<p><strong>Como consertar:</strong> ao cortar, use a ordem crescente e teste o resultado com
+<code>if (trecho)</code>; ao procurar em <code>if</code>, prefira <code>includes</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Métodos de string que aparecem nesta aula</caption>
+<thead>
+<tr><th>Método</th><th>Devolve</th><th>Exemplo</th><th>Resultado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.length</code></td><td>número</td><td><code>'CAN-001'.length</code></td><td><code>7</code></td></tr>
+<tr><td><code>.slice(i, f)</code></td><td>string</td><td><code>'CAN-001'.slice(0, 3)</code></td><td><code>'CAN'</code></td></tr>
+<tr><td><code>.at(-1)</code></td><td>string (1 caractere)</td><td><code>'CAN-001'.at(-1)</code></td><td><code>'1'</code></td></tr>
+<tr><td><code>.includes(t)</code></td><td>boolean</td><td><code>'Caneca'.includes('can')</code></td><td><code>false</code></td></tr>
+<tr><td><code>.indexOf(t)</code></td><td>número (ou <code>-1</code>)</td><td><code>'Caneca de porcelana'.indexOf('de')</code></td><td><code>7</code></td></tr>
+<tr><td><code>.trim()</code></td><td>string</td><td><code>'  caneca  '.trim()</code></td><td><code>'caneca'</code></td></tr>
+<tr><td><code>.toUpperCase()</code></td><td>string</td><td><code>'caneca'.toUpperCase()</code></td><td><code>'CANECA'</code></td></tr>
+<tr><td><code>.replace(a, b)</code></td><td>string (troca a primeira)</td><td><code>'caneca, caneca'.replace('caneca', 'Camiseta')</code></td><td><code>'Camiseta, caneca'</code></td></tr>
+<tr><td><code>.replaceAll(a, b)</code></td><td>string (troca todas)</td><td><code>'caneca, caneca'.replaceAll('caneca', 'Camiseta')</code></td><td><code>'Camiseta, Camiseta'</code></td></tr>
+<tr><td><code>.split(sep)</code></td><td>array</td><td><code>'Caneca,29.9'.split(',')</code></td><td><code>[ 'Caneca', '29.9' ]</code></td></tr>
+<tr><td><code>.join(sep)</code></td><td>string</td><td><code>['Caneca', 'Camiseta'].join(' | ')</code></td><td><code>'Caneca | Camiseta'</code></td></tr>
+<tr><td><code>.padStart(n, c)</code></td><td>string</td><td><code>'7'.padStart(3, '0')</code></td><td><code>'007'</code></td></tr>
+<tr><td><code>.repeat(n)</code></td><td>string</td><td><code>'='.repeat(20)</code></td><td><code>'===================='</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot read properties of undefined (reading 'trim')</code></td><td>a variável antes do ponto é <code>undefined</code></td><td>conferir a chave; testar o tipo antes de usar</td></tr>
+<tr><td><code>X is not a function</code></td><td>nome do método trocado, ou é propriedade</td><td>conferir a grafia; tirar os parênteses se for <code>length</code></td></tr>
+<tr><td>o texto aparece <code>undefined</code> no meio</td><td>interpolação de variável vazia ou chave errada</td><td>conferir o nome dentro de <code>${…}</code></td></tr>
+<tr><td>o corte devolveu vazio</td><td>índices ao contrário, ou fora do tamanho</td><td>usar ordem crescente e testar o resultado</td></tr>
+<tr><td><code>-1</code> onde se esperava uma posição</td><td>o trecho procurado não existe</td><td>usar <code>includes</code> em <code>if</code>, ou testar <code>pos &gt;= 0</code></td></tr>
+<tr><td>só a primeira ocorrência foi trocada</td><td><code>replace</code> troca uma; é o padrão</td><td>usar <code>replaceAll</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Missão final: a lista do fornecedor</h2>
+<p>O fornecedor manda os nomes numa linha só, separados por ponto e vírgula e em minúsculas. A caixa abaixo
+mostra o array cru. Sua tarefa: imprimir a quantidade de produtos e a lista em maiúsculas, separada por
+vírgula e espaço — terminando em <code>3 produtos</code> e <code>CANECA, CAMISETA, CHAVEIRO</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos;;texto:CANECA, CAMISETA, CHAVEIRO">
+<p class="try-task"><strong>Missão:</strong> use <code>length</code>, <code>join</code> e
+<code>toUpperCase</code> nas duas linhas de <code>console.log</code>, sem <code>for</code> e sem
+<code>+</code>.</p>
+<pre class="net">
+const linha = 'caneca;camiseta;chaveiro';
+const itens = linha.split(';');
+
+console.log(itens);
+</pre>
+<pre class="out">
+[ 'caneca', 'camiseta', 'chaveiro' ]
+</pre>
+<pre class="solucao">
+const linha = 'caneca;camiseta;chaveiro';
+const itens = linha.split(';');
+
+console.log(itens.length + ' produtos');
+console.log(itens.join(', ').toUpperCase());
+</pre>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para copiar a categoria do código <code>CAN-001</code>:
+<code>const categoria = codigo.<input data-answer="slice">(0, 3);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para medir o texto sem os espaços das pontas:
+<code>console.log(bruto.<input data-answer="trim()|trim">.length);</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que <code>'Caneca'.indexOf('vidro')</code> devolve?</p>
+<label><input type="radio" name="q3"> <code>undefined</code></label>
+<label><input type="radio" name="q3"> <code>0</code></label>
+<label><input type="radio" name="q3"> <code>-1</code></label>
+<label><input type="radio" name="q3"> Um <code>TypeError</code>, porque o trecho não existe</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Depois de <code>const m = nome.toUpperCase();</code>, o que vale <code>nome</code>?</p>
+<label><input type="radio" name="q4"> O texto em maiúsculas, porque o método muda a string</label>
+<label><input type="radio" name="q4"> O texto original: string é imutável e o método devolve outra</label>
+<label><input type="radio" name="q4"> <code>undefined</code>, porque o retorno foi para <code>m</code></label>
+<label><input type="radio" name="q4"> Um <code>TypeError</code> por atribuir duas vezes</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Qual é a diferença entre <code>replace</code> e <code>replaceAll</code>?</p>
+<label><input type="radio" name="q5"> <code>replace</code> troca a primeira ocorrência; <code>replaceAll</code> troca todas</label>
+<label><input type="radio" name="q5"> <code>replace</code> troca números; <code>replaceAll</code> troca letras</label>
+<label><input type="radio" name="q5"> Os dois trocam todas; o primeiro é mais antigo</label>
+<label><input type="radio" name="q5"> <code>replaceAll</code> só funciona com expressão regular</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Template string, entre crases, monta texto com <code>${…}</code> no lugar do <code>+</code> e mantém as quebras de linha do código.</li>
+  <li><code>length</code> é propriedade e conta caracteres; <code>slice(início, fim)</code> copia um trecho sem incluir o fim.</li>
+  <li>Índice negativo conta do fim: <code>at(-1)</code> é o último caractere e <code>slice(-3)</code> são os três últimos.</li>
+  <li><code>includes</code> responde sim ou não; <code>indexOf</code> responde a posição e devolve <code>-1</code> quando não acha.</li>
+  <li><code>trim</code> limpa as pontas; <code>replace</code> troca a primeira ocorrência e <code>replaceAll</code> troca todas.</li>
+  <li><code>split</code> quebra texto em array e <code>join</code> junta array em texto; <code>padStart</code> completa à esquerda.</li>
+  <li>String é imutável: todo método devolve uma string nova, e quem não guarda o retorno continua com o texto antigo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

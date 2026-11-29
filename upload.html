@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upload de arquivo | Guia Node.js</title>
+<meta name="description" content="Upload multipart no Node.js sem dependência: o corpo cru que chega no servidor, o boundary do Content-Type, separar as partes e gravar o arquivo na pasta uploads.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Upload de <span class="hl">arquivo</span></h1>
+<p class="intro">O fornecedor da Ana manda a lista de preços em CSV por e-mail, e ela copia o texto para
+dentro de <code>dados/produtos.json</code> na mão, linha por linha. A ideia era óbvia: um formulário no site,
+o fornecedor escolhe o arquivo, o servidor guarda. Na primeira tentativa, ela leu o corpo do pedido como se
+fosse o CSV e a tela encheu de <code>------LojaDaAna</code>, <code>Content-Disposition</code> e cabeçalhos
+que ela nunca tinha escrito. Não faltava pacote: faltava saber que o upload chega numa <strong>caixa com
+divisórias</strong>. Nesta aula você abre essa caixa com o Node puro — sem instalar nada — e termina com o
+arquivo gravado na pasta <code>uploads</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o navegador manda num <code>POST multipart/form-data</code> — o corpo cru, byte por byte.</li>
+  <li>O <strong>boundary</strong> que vem no <code>Content-Type</code> e separa as partes.</li>
+  <li>Como transformar o corpo num array de campos com <code>name</code>, <code>filename</code> e conteúdo.</li>
+  <li>Gravar o arquivo em <code>uploads/</code> com <code>mkdirSync</code> e <code>writeFileSync</code>.</li>
+  <li><code>path.basename</code> para um nome de arquivo vindo do cliente não escapar da pasta.</li>
+  <li>Recusar cedo: <code>415</code> para o tipo errado e <code>413</code> para o arquivo grande demais.</li>
+  <li>A diferença entre o <code>req.body</code> do laboratório e os eventos <code>data</code>/<code>end</code> do Node.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa com divisórias</h2>
+<p>Quando a Ana recebe uma encomenda grande, o fornecedor não joga tudo solto na caixa: ele põe sacos
+plásticos separados, e cada saco tem uma etiqueta — “canecas”, “12 unidades”, “nota fiscal”. A caixa em si
+não diz nada; quem diz é a etiqueta de cada saco. Para usar o conteúdo, você abre um saco de cada vez,
+<em>lê a etiqueta</em> e só então olha o que está dentro.</p>
+<p>Um <code>multipart/form-data</code> é isso. O corpo do pedido é a caixa; cada campo do formulário, ou cada
+arquivo, é um saco — uma <strong>parte</strong>. A etiqueta da parte é o cabeçalho
+<code>Content-Disposition</code>, que traz o nome do campo (<code>name</code>) e, quando é arquivo, o nome
+que estava no computador do cliente (<code>filename</code>). O conteúdo é o que vem depois de uma linha em
+branco.</p>
+<p>E as divisórias entre os sacos são uma faixa de texto repetida: a <strong>fronteira</strong>, ou
+<em>boundary</em>. Ela não está no corpo por acaso — o cliente inventa uma sequência que não aparece nos
+dados e avisa o nome dela no <code>Content-Type</code>. Quem lê o corpo não adivinha a fronteira: pergunta
+ao cabeçalho. É a única informação que o servidor precisa para desmontar a caixa.</p>
+
+<h2>1. O problema: a parede de traços</h2>
+<p>O primeiro programa da Ana recebia o upload e despejava o corpo na tela, do jeito que chegou:</p>
+<pre class="term">const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const CSV = 'nome,preco,estoque\nCaneca,29.9,12\nCamiseta,59.9,5\n';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  CSV +
+  '--' + FRONTEIRA + '--\r\n';
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log(req.body.split('\r\n').join('\n'));
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+
+$ node upload.js
+------LojaDaAna
+Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"
+Content-Type: text/csv
+
+nome,preco,estoque
+Caneca,29.9,12
+Camiseta,59.9,5
+------LojaDaAna--</pre>
+<p>O CSV está ali, no meio — mas embalado. O <code>fetch</code> faz o papel do navegador: monta o corpo
+exatamente como um formulário com <code>&lt;input type="file"&gt;</code> montaria, com a fronteira no
+cabeçalho e as partes separadas por ela. O <code>console.log</code> do exemplo troca <code>\r\n</code> por
+quebras normais só para facilitar a leitura; no corpo original cada linha termina com os dois caracteres do
+protocolo.</p>
+<p>Repare num detalhe que confunde muita gente: a fronteira anunciada é <code>----LojaDaAna</code> (quatro
+traços), e cada parte começa com <code>------LojaDaAna</code> (seis). Não é erro: o protocolo manda escrever
+<strong>dois traços</strong> antes da fronteira em cada divisória. E o <code>--</code> no fim, depois da
+última, é o aviso de que a caixa fechou.</p>
+
+<h2>2. A fronteira vem no <code>Content-Type</code></h2>
+<p>O servidor não pode ter a fronteira escrita no código: ela muda a cada pedido, porque quem escolhe é o
+cliente. O lugar de descobrir é o cabeçalho, e ele também diz se o corpo é mesmo um formulário:</p>
+<pre class="term">const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  'nome,preco,estoque\n' +
+  '--' + FRONTEIRA + '--\r\n';
+
+const servidor = http.createServer((req, res) =&gt; {
+  const tipo = req.headers['content-type'];
+  const fronteira = tipo.split('boundary=')[1];
+  console.log('content-type: ' + tipo);
+  console.log('fronteira: ' + fronteira);
+  console.log('partes: ' + (req.body.split('--' + fronteira).length - 2));
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+
+$ node fronteira.js
+content-type: multipart/form-data; boundary=----LojaDaAna
+fronteira: ----LojaDaAna
+partes: 1</pre>
+<p>A conta <code>length - 2</code> merece explicação: o corpo começa com uma divisória antes da primeira
+parte e termina com a divisória de fechamento. O <code>split</code> pelo texto <code>--</code> mais a
+fronteira produz um pedaço vazio no começo e um no fim — os dois não são partes de verdade.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.headers['content-type']</code></dt>
+  <dd>Uma string com o tipo e os parâmetros:
+  <code>multipart/form-data; boundary=----LojaDaAna</code>. Os nomes dos cabeçalhos vão sempre em minúsculas
+  no Node — <code>Content-Type</code> no cliente, <code>content-type</code> aqui.</dd>
+  <dt data-n="2"><code>.split('boundary=')[1]</code></dt>
+  <dd>Recorta o valor da fronteira. Serve para o caso simples; se a fronteira vier entre aspas
+  (<code>boundary="..."</code>), as aspas aparecem no resultado e precisam sair com
+  <code>.replace(/"/g, '')</code>.</dd>
+  <dt data-n="3"><code>req.body</code></dt>
+  <dd>No laboratório, o corpo inteiro já chega aqui, como texto. No Node puro essa propriedade não existe: o
+  corpo chega em pedaços, pelos eventos <code>data</code> e <code>end</code> (seção 6).</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:arquivo: produtos.csv">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo já acha a parte certa, mas só conta quantas
+são. Imprima o <code>campo</code> e o <code>arquivo</code> de cada parte, de modo que a saída tenha
+<code>arquivo: produtos.csv</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  'nome,preco,estoque\n' +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const lista = partes(req.body, FRONTEIRA);
+  console.log('partes: ' + lista.length);
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+</pre>
+<pre class="out">
+partes: 1
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  'nome,preco,estoque\n' +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  for (const p of partes(req.body, FRONTEIRA)) {
+    console.log('campo: ' + p.campo + ' | arquivo: ' + p.arquivo);
+  }
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>3. Cada parte tem etiqueta e conteúdo</h2>
+<p>Agora a caixa aberta, saco por saco. O corpo do exemplo tem dois campos, como um formulário de verdade:
+o nome do fornecedor, digitado, e o arquivo escolhido. A função devolve um array de objetos com
+<code>campo</code>, <code>arquivo</code> e <code>conteudo</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const CSV = 'nome,preco,estoque\nCaneca,29.9,12\nCamiseta,59.9,5\n';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="fornecedor"\r\n\r\n' +
+  'Distribuidora Sul\r\n' +
+  '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  CSV +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const lista = partes(req.body, FRONTEIRA);
+  for (const p of lista) {
+    console.log('campo: ' + p.campo + ' | arquivo: ' + p.arquivo +
+      ' | bytes: ' + Buffer.byteLength(p.conteudo));
+  }
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+
+$ node partes.js
+campo: fornecedor | arquivo: null | bytes: 17
+campo: arquivo | arquivo: produtos.csv | bytes: 50</pre>
+<p>Duas partes, dois tipos de saco. A primeira não tem <code>filename</code> — é campo de texto, e o
+conteúdo é o que a pessoa digitou. A segunda tem <code>filename: produtos.csv</code> e 50 bytes: o CSV
+inteiro. O <code>null</code> na coluna do arquivo é a informação que separa um caso do outro; é por ele que
+o servidor decide “isto é texto” ou “isto é arquivo”.</p>
+<p>Três detalhes fazem a função funcionar, e todos são sobre <code>\r\n</code>:</p>
+<ul>
+  <li>O <code>replace(/^\r\n/, '')</code> tira a quebra que sobra logo depois da divisória.</li>
+  <li>O <code>replace(/\r\n$/, '')</code> tira a quebra antes da próxima divisória — sem ele, o conteúdo
+  termina com dois caracteres invisíveis e o CSV grava uma linha em branco no fim.</li>
+  <li>O <code>split('\r\n\r\n')</code> separa a etiqueta do conteúdo: a linha em branco é a fronteira entre
+  cabeçalho e corpo <em>dentro</em> de cada parte.</li>
+</ul>
+<p><code>Buffer.byteLength</code> conta bytes, não caracteres: um acento ocupa 2 bytes em UTF-8. É essa
+medida que interessa para limite de tamanho, porque é ela que ocupa espaço no disco e na rede.</p>
+
+<h2>4. Gravar o arquivo na pasta <code>uploads</code></h2>
+<p>Com as partes na mão, gravar é o que você já sabe fazer. Duas linhas novas: criar a pasta se ela não
+existir (<code>mkdirSync</code> com <code>recursive: true</code>) e escrever o conteúdo. O nome vem do
+cliente, então passa por <code>path.basename</code> antes de virar caminho:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FRONTEIRA = '----LojaDaAna';
+const CSV = 'nome,preco,estoque\nCaneca,29.9,12\nCamiseta,59.9,5\n';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n' +
+  CSV +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const enviado = partes(req.body, FRONTEIRA).find((p) =&gt; p.arquivo);
+  if (!enviado) {
+    res.statusCode = 400;
+    res.end('manda o arquivo, por favor');
+    return;
+  }
+  fs.mkdirSync('uploads', { recursive: true });
+  const nome = path.basename(enviado.arquivo);
+  fs.writeFileSync(path.join('uploads', nome), enviado.conteudo);
+  console.log('gravado: uploads/' + nome + ' (' + Buffer.byteLength(enviado.conteudo) + ' bytes)');
+  res.statusCode = 201;
+  res.end('recebido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  console.log('resposta: ' + r.status);
+  console.log('na pasta: ' + fs.readdirSync('uploads').join(', '));
+  console.log('primeira linha: ' + fs.readFileSync('uploads/produtos.csv', 'utf8').split('\n')[0]);
+  servidor.close();
+});
+
+$ node gravar.js
+gravado: uploads/produtos.csv (50 bytes)
+resposta: 201
+na pasta: produtos.csv
+primeira linha: nome,preco,estoque</pre>
+<p>O <code>201</code> é o status certo: o pedido criou um recurso novo no servidor. O
+<code>mkdirSync('uploads', { recursive: true })</code> não reclama se a pasta já existe — é o que se quer,
+porque a pasta nasce no primeiro upload e continua para os próximos. E o
+<code>fs.readdirSync('uploads')</code> no fim confirma que o arquivo é de verdade, com o nome que o fornecedor
+mandou.</p>
+<p>Um cuidado que este exemplo tem e o primeiro instinto não tem: <code>path.basename</code>. O nome do
+arquivo vem do computador de quem envia, e pode ser qualquer coisa — inclusive
+<code>../../produtos.csv</code>. Sem cortar as barras, o <code>path.join</code> sobe dois níveis e grava
+fora da pasta. A seção “Quando dá errado” mostra o estrago.</p>
+
+<h2>5. Recusar cedo: <code>415</code> e <code>413</code></h2>
+<p>Antes de gastar memória e disco, o servidor confere duas coisas: o corpo é mesmo um formulário, e ele cabe
+no limite? Se não for, a resposta certa é <code>415</code> (tipo não suportado) e <code>413</code> (conteúdo
+grande demais). O código abaixo tenta as três situações de uma vez:</p>
+<pre class="term">const http = require('node:http');
+
+const FRONTEIRA = '----LojaDaAna';
+const cabecalho = 'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n' +
+  'Content-Type: text/csv\r\n\r\n';
+
+function montar(conteudo) {
+  return '--' + FRONTEIRA + '\r\n' + cabecalho + conteudo + '\r\n--' + FRONTEIRA + '--\r\n';
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const tipo = req.headers['content-type'] || '';
+  if (!tipo.startsWith('multipart/form-data')) {
+    res.statusCode = 415;
+    res.end('só aceito multipart/form-data');
+    return;
+  }
+  if (Buffer.byteLength(req.body) &gt; 1024) {
+    res.statusCode = 413;
+    res.end('arquivo maior que o limite de 1 KB');
+    return;
+  }
+  res.statusCode = 201;
+  res.end('recebido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const tentativas = [
+    ['texto solto', { headers: { 'content-type': 'text/plain' }, body: 'nome,preco' }],
+    ['grande', { headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+      body: montar('x'.repeat(2000)) }],
+    ['normal', { headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+      body: montar('nome,preco,estoque\n') }]
+  ];
+  for (const [nome, opcoes] of tentativas) {
+    const r = await fetch('http://loja.test:3000/upload', Object.assign({ method: 'POST' }, opcoes));
+    console.log(nome + ': ' + r.status + ' | ' + (await r.text()));
+  }
+  servidor.close();
+});
+
+$ node limites.js
+texto solto: 415 | só aceito multipart/form-data
+grande: 413 | arquivo maior que o limite de 1 KB
+normal: 201 | recebido</pre>
+<p>A ordem das conferências importa. O tipo vem primeiro porque sem <code>multipart/form-data</code> não há
+fronteira, e sem fronteira não há como separar parte nenhuma — recusar depois seria trabalho perdido. O
+tamanho vem em segundo, antes de qualquer <code>writeFileSync</code>: gravar 2 MB para descobrir depois que
+não cabia é a pior ordem possível.</p>
+<p>Num servidor de verdade, o limite não se confere contando bytes no corpo montado: confere-se
+<code>Content-Length</code> antes de ler, e durante a leitura, abortando quando passa. O número é decisão de
+produto, não de código: um CSV de preços cabe em 1 MB; um vídeo não.</p>
+
+<h2>6. O corpo em pedaços: <code>data</code> e <code>end</code></h2>
+<p>No Node de verdade, o corpo não está pronto quando a função do servidor começa: ele chega em pedaços, e
+cada pedaço dispara um evento. O padrão é sempre o mesmo — juntar no <code>data</code> e agir no
+<code>end</code>:</p>
+<pre>const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const pedacos = [];
+  req.on('data', (pedaco) =&gt; { pedacos.push(pedaco); });
+  req.on('end', () =&gt; {
+    const corpo = Buffer.concat(pedacos).toString('utf8');
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('recebi ' + Buffer.byteLength(corpo) + ' bytes');
+  });
+});
+
+servidor.listen(3000);</pre>
+<p>Três linhas merecem atenção. Os pedaços chegam como <code>Buffer</code>, então juntar com <code>+=</code>
+numa string funciona por sorte em texto puro e estraga byte binário — o certo é guardar num array e juntar
+com <code>Buffer.concat</code>. O <code>pedacos</code> fica fora dos eventos para sobreviver entre um pedaço
+e outro. E é no <code>end</code> que a resposta é montada: antes dele, o corpo ainda está chegando.</p>
+<p>Esta é a parte que <strong>não roda na caixa desta aula</strong>. A caixa entrega o pedido inteiro antes de
+chamar o seu código, então <code>req.on('end', …)</code> registra o evento depois de ele já ter acontecido, e
+a resposta nunca sai. É por isso que os exemplos executáveis desta página usam o atalho <code>req.body</code>,
+o mesmo explicado em <a href="formulario.html">Formulário</a>: ele mostra o mesmo texto, sem depender da ordem
+dos eventos. Na sua máquina, use o código acima.</p>
+<p>Para arquivo grande, juntar tudo na memória é o caminho errado mesmo: 200 MB de vídeo em uma string derrubam
+o processo. O certo é gravar cada pedaço num arquivo enquanto ele chega, com um <code>createWriteStream</code>
+— e desistir quando passar do limite.</p>
+
+<h2>Formas diferentes de receber um arquivo</h2>
+<p>As quatro formas diferem no que você precisa instalar e em quanto cabe na memória:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Como ler o upload</caption>
+<thead>
+<tr><th>Forma</th><th>Precisa instalar?</th><th>Cabe na memória?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.body</code> (laboratório)</td><td>não</td><td>tudo</td><td>aprender e testar o formato</td></tr>
+<tr><td><code>data</code>/<code>end</code> + <code>Buffer.concat</code></td><td>não</td><td>tudo</td><td>arquivo pequeno, sem dependência</td></tr>
+<tr><td><code>fs.createWriteStream</code></td><td>não</td><td>um pedaço</td><td>arquivo grande, upload de verdade</td></tr>
+<tr><td><code>busboy</code> / <code>multer</code></td><td>sim</td><td>depende da config</td><td>projeto com muitos tipos de campo e validação</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>multer</code> é o que quase todo tutorial usa, e ele resolve bem o problema: faz o parse do
+multipart, aplica limite de tamanho e já entrega o arquivo em disco. Nesta aula ele não aparece porque a
+caixa do guia só instala dois pacotes de propósito, e porque o formato que ele esconde é o que você precisa
+entender para depurar quando algo dá errado:</p>
+<pre class="term">$ npm install multer
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/multer - Not found
+npm error 404
+npm error 404  'multer@*' is not in this registry.</pre>
+<p>Esse <code>404</code> é do laboratório, não do npm: na sua máquina, <code>npm install multer</code>
+instala. O que fica desta página é o que nenhum pacote muda — o corpo é uma caixa com divisórias, a fronteira
+vem no cabeçalho e o nome do arquivo vem do cliente.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o nome do arquivo sobe dois níveis</strong>
+<p>Sem <code>path.basename</code>, um cliente mal-intencionado manda
+<code>filename="../../produtos.csv"</code> e grava fora da pasta — às vezes por cima de um arquivo do
+projeto:</p>
+<pre class="term">const path = require('node:path');
+
+const nome = '../../produtos.csv';
+console.log('sem basename: ' + path.join('uploads', nome));
+console.log('vira: ' + path.resolve('uploads', nome));
+console.log('com basename: ' + path.join('uploads', path.basename(nome)));
+
+$ node nomes.js
+sem basename: ../produtos.csv
+vira: /home/ana/produtos.csv
+com basename: uploads/produtos.csv</pre>
+<p>O <code>path.join</code> resolve os <code>..</code>: o caminho que parecia estar em <code>uploads</code>
+sobe dois níveis e sai do projeto. O <code>path.basename</code> pega só o último pedaço, e nada mais
+escapa. É a mesma armadilha que aparece em qualquer lugar que aceite caminho vindo de fora — a defesa é
+sempre a mesma: reduzir ao nome.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a fronteira escrita no código</strong>
+<p>O servidor fixou <code>'----LojaDaAna'</code> e o cliente mandou outra. O <code>split</code> não encontra
+a divisória e não sobra parte nenhuma:</p>
+<pre class="term">const http = require('node:http');
+
+const corpo = '--' + '----LojaDaAna' + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="produtos.csv"\r\n\r\n' +
+  'nome,preco,estoque\n' +
+  '--' + '----LojaDaAna' + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1);
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log('com a fronteira certa: ' + partes(req.body, '----LojaDaAna').length + ' parte(s)');
+  console.log('com a fronteira errada: ' + partes(req.body, '----OutraCoisa').length + ' parte(s)');
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=----LojaDaAna' },
+    body: corpo
+  });
+  servidor.close();
+});
+
+$ node fronteiraErrada.js
+com a fronteira certa: 1 parte(s)
+com a fronteira errada: 0 parte(s)</pre>
+<p>Zero partes é o sintoma clássico. O conserto é ler a fronteira do <code>Content-Type</code>, nunca
+escrevê-la no código — ela muda a cada pedido porque quem escolhe é o cliente.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>\r\n</code> que ficou no fim do conteúdo</strong>
+<p>Sem o <code>replace(/\r\n$/, '')</code>, o conteúdo de cada parte carrega dois caracteres invisíveis. O
+CSV ganha uma linha em branco, e um JSON gravado assim não faz <code>parse</code>:</p>
+<pre class="term">const pedaco = 'Content-Type: text/csv\r\n\r\nnome,preco,estoque\r\n';
+
+const semAparar = pedaco.split('\r\n\r\n')[1];
+const aparado = semAparar.replace(/\r\n$/, '');
+
+console.log('sem aparar: ' + JSON.stringify(semAparar));
+console.log('aparado:    ' + JSON.stringify(aparado));
+console.log('bytes: ' + Buffer.byteLength(semAparar) + ' × ' + Buffer.byteLength(aparado));
+
+$ node crlf.js
+sem aparar: "nome,preco,estoque\r\n"
+aparado:    "nome,preco,estoque"
+bytes: 20 × 18</pre>
+<p>Dois bytes de diferença, invisíveis na tela e fatais na leitura: a última linha do CSV vem com
+<code>\r</code> colado no último campo, e o <code>JSON.parse</code> reclama de um caractere que ninguém vê. O
+<code>JSON.stringify</code> é a lupa que mostra o que o <code>console.log</code> esconde.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a pasta que não existe</strong>
+<p>O primeiro upload em um servidor novo falhou com <code>ENOENT</code>, e a pasta <code>uploads</code> estava
+no <code>.gitignore</code> — ou seja, nunca era criada:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('uploads/produtos.csv', 'nome,preco,estoque\n');
+
+$ node semPasta.js
+Error: ENOENT: no such file or directory, open '/home/ana/loja/uploads/produtos.csv'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « as linhas internas do Node foram cortadas</pre>
+<p><code>writeFileSync</code> cria o arquivo, não a pasta. O conserto é criar com
+<code>fs.mkdirSync('uploads', { recursive: true })</code> antes de gravar — o <code>recursive</code> faz a
+chamada não reclamar quando a pasta já existe, e é o que se usa em servidor que sobe do zero.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do <code>multipart/form-data</code></caption>
+<thead>
+<tr><th>Peça</th><th>Onde está</th><th>Exemplo</th><th>Para que serve</th></tr>
+</thead>
+<tbody>
+<tr><td>fronteira</td><td><code>Content-Type</code>, parâmetro <code>boundary</code></td><td><code>----LojaDaAna</code></td><td>marca o começo de cada parte</td></tr>
+<tr><td>divisória</td><td>no corpo</td><td><code>------LojaDaAna</code></td><td><code>--</code> + fronteira</td></tr>
+<tr><td>fecho</td><td>no fim do corpo</td><td><code>------LojaDaAna--</code></td><td>diz que a última parte acabou</td></tr>
+<tr><td>etiqueta</td><td>no começo da parte</td><td><code>Content-Disposition: …</code></td><td>nome do campo e do arquivo</td></tr>
+<tr><td>conteúdo</td><td>depois da linha em branco</td><td><code>nome,preco,estoque</code></td><td>o dado em si</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções desta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.headers['content-type']</code></td><td>string</td><td>traz o <code>boundary</code> junto</td></tr>
+<tr><td><code>texto.split('--' + fronteira)</code></td><td>array</td><td>primeiro e último pedaços são vazios</td></tr>
+<tr><td><code>Buffer.byteLength(s)</code></td><td>número</td><td>bytes, não caracteres</td></tr>
+<tr><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td><code>undefined</code></td><td>não reclama se a pasta existe</td></tr>
+<tr><td><code>fs.writeFileSync(p, texto)</code></td><td><code>undefined</code></td><td>não cria a pasta de destino</td></tr>
+<tr><td><code>path.basename(nome)</code></td><td>string</td><td>corta qualquer <code>../</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>partes: 0</code></td><td>fronteira escrita no código</td><td>ler do <code>Content-Type</code></td></tr>
+<tr><td>o CSV grava uma linha em branco no fim</td><td>faltou aparar o <code>\r\n</code></td><td><code>replace(/\r\n$/, '')</code></td></tr>
+<tr><td><code>filename: null</code> na parte do arquivo</td><td>campo de texto, não arquivo</td><td>olhar <code>name</code> antes</td></tr>
+<tr><td><code>ENOENT … uploads/produtos.csv</code></td><td>a pasta não existe</td><td><code>mkdirSync(…, { recursive: true })</code></td></tr>
+<tr><td>o arquivo foi parar fora da pasta</td><td>nome do cliente sem <code>basename</code></td><td><code>path.basename</code></td></tr>
+<tr><td><code>TypeError: Cannot read properties of null</code></td><td>nenhuma parte tinha <code>filename</code></td><td>responder <code>400</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para tirar as barras de um nome vindo do cliente:
+<code>const nome = path.<input data-answer="basename">(enviado.arquivo);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método do <code>fs</code> cria a pasta sem reclamar se ela já existe?
+<code>fs.<input data-answer="mkdirSync|mkdir">('uploads', { recursive: true });</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Onde o servidor descobre a fronteira do corpo?</p>
+<label><input type="radio" name="q1"> Na primeira linha do corpo do pedido</label>
+<label><input type="radio" name="q1"> No parâmetro <code>boundary</code> do <code>Content-Type</code></label>
+<label><input type="radio" name="q1"> No <code>Content-Length</code></label>
+<label><input type="radio" name="q1"> No nome do arquivo, dentro do <code>filename</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O cliente manda um <code>.png</code> de 4 MB e o servidor só aceita CSV até 1 MB. Quais
+status respondem melhor a esse pedido?</p>
+<label><input type="radio" name="q2"> <code>200</code>, ignorando o arquivo</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque o servidor não sabe o que fazer</label>
+<label><input type="radio" name="q2"> <code>415</code> para o tipo e <code>413</code> para o tamanho</label>
+<label><input type="radio" name="q2"> <code>404</code>, porque o arquivo não existe no servidor</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que o conteúdo da parte é aparado com <code>replace(/\r\n$/, '')</code>?</p>
+<label><input type="radio" name="q3"> Porque a quebra antes da divisória não faz parte do arquivo</label>
+<label><input type="radio" name="q3"> Porque o Node não aceita <code>\r</code> em strings</label>
+<label><input type="radio" name="q3"> Porque o CSV precisa terminar com uma linha vazia</label>
+<label><input type="radio" name="q3"> Porque assim o arquivo fica menor em disco</label>
+</div>
+
+<h2>Missão final: o nome que vem do cliente</h2>
+<p>A última peça é a que separa um upload que funciona de um servidor com problema de segurança. O programa
+abaixo grava o arquivo com o nome que o cliente mandou, do jeito que veio. Faça o arquivo cair sempre dentro
+de <code>uploads/</code>, mesmo quando o nome tiver barras.</p>
+<div class="trynode" data-modo="js" data-goal="texto:gravado: uploads/produtos.csv;;nao:..">
+<p class="try-task"><strong>Missão:</strong> o cliente mandou <code>filename="../../produtos.csv"</code>.
+Grave em <code>uploads/</code> e imprima <code>gravado: uploads/produtos.csv</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FRONTEIRA = '----LojaDaAna';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="../../produtos.csv"\r\n\r\n' +
+  'nome,preco,estoque\nCaneca,29.9,12\n' +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const enviado = partes(req.body, FRONTEIRA).find((p) =&gt; p.arquivo);
+  fs.mkdirSync('uploads', { recursive: true });
+  const destino = path.join('uploads', enviado.arquivo);
+  fs.writeFileSync(destino, enviado.conteudo);
+  console.log('gravado: ' + destino);
+  res.statusCode = 201;
+  res.end('recebido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+</pre>
+<pre class="out">
+gravado: ../produtos.csv
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FRONTEIRA = '----LojaDaAna';
+const corpo = '--' + FRONTEIRA + '\r\n' +
+  'Content-Disposition: form-data; name="arquivo"; filename="../../produtos.csv"\r\n\r\n' +
+  'nome,preco,estoque\nCaneca,29.9,12\n' +
+  '--' + FRONTEIRA + '--\r\n';
+
+function partes(texto, fronteira) {
+  return texto.split('--' + fronteira).slice(1, -1)
+    .map((pedaco) =&gt; pedaco.replace(/^\r\n/, '').replace(/\r\n$/, ''))
+    .map((pedaco) =&gt; {
+      const [cabecalho, conteudo] = pedaco.split('\r\n\r\n');
+      const nome = /name="([^"]*)"/.exec(cabecalho);
+      const arquivo = /filename="([^"]*)"/.exec(cabecalho);
+      return { campo: nome ? nome[1] : null, arquivo: arquivo ? arquivo[1] : null, conteudo };
+    });
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const enviado = partes(req.body, FRONTEIRA).find((p) =&gt; p.arquivo);
+  fs.mkdirSync('uploads', { recursive: true });
+  const destino = path.join('uploads', path.basename(enviado.arquivo));
+  fs.writeFileSync(destino, enviado.conteudo);
+  console.log('gravado: ' + destino);
+  res.statusCode = 201;
+  res.end('recebido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/upload', {
+    method: 'POST',
+    headers: { 'content-type': 'multipart/form-data; boundary=' + FRONTEIRA },
+    body: corpo
+  });
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um upload chega em <code>multipart/form-data</code>: uma caixa com partes separadas por uma fronteira.</li>
+  <li>A fronteira não está escrita no código — ela vem no parâmetro <code>boundary</code> do <code>Content-Type</code>, e muda a cada pedido.</li>
+  <li>Cada parte tem etiqueta (<code>Content-Disposition</code>, com <code>name</code> e <code>filename</code>) e conteúdo, separados por uma linha em branco: <code>filename: null</code> é campo de texto, <code>filename</code> preenchido é arquivo.</li>
+  <li>O conteúdo termina em <code>\r\n</code>: sem aparar, o arquivo ganha dois bytes invisíveis e a última linha quebra.</li>
+  <li>Grave com <code>mkdirSync(…, { recursive: true })</code> + <code>writeFileSync</code>, e passe o nome por <code>path.basename</code>.</li>
+  <li>Recuse cedo: <code>415</code> para tipo não suportado, <code>413</code> para tamanho acima do limite.</li>
+  <li>No Node puro o corpo chega em pedaços (<code>data</code>/<code>end</code>); o <code>req.body</code> do laboratório é um atalho que só existe aqui.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status e cabeçalhos | Guia Node.js</title>
+<meta name="description" content="Status e cabeçalhos no Node.js: statusCode, res.writeHead, 404, 201, 302 com Location, cache-control e os cabeçalhos do pedido — com a resposta HTTP crua de cada caso.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Status e <span class="hl">cabeçalhos</span></h1>
+<p class="intro">O monitor que a Ana instalou no site dizia “tudo ok” enquanto a página de produtos abria
+um aviso de “não encontrado”. O motivo: o servidor respondia <code>200</code> para tudo, inclusive para o
+que não existia. No mesmo dia, um cliente reclamou que a promoção antiga continuava aparecendo depois de a
+nova entrar no ar — o navegador tinha guardado a página porque ninguém disse a ele por quanto tempo
+confiar. Nesta aula você vai aprender as duas partes da resposta que ficam antes do corpo — o
+<strong>status</strong> e os <strong>cabeçalhos</strong> — e a ler a transcrição crua para conferir cada
+uma.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>200</code> em tudo engana o monitor, o robô de busca e o aplicativo.</li>
+  <li><code>res.statusCode</code> e os códigos que a loja usa no dia a dia.</li>
+  <li><code>res.writeHead(codigo, cabecalhos)</code> para status e cabeçalhos de uma vez.</li>
+  <li>O <code>302</code> com <code>Location</code>: como mandar o cliente para outro endereço.</li>
+  <li>Os cabeçalhos do pedido (<code>req.headers</code>) e os da resposta (<code>res.setHeader</code>).</li>
+  <li><code>Cache-Control</code> e o navegador que guarda a página velha.</li>
+  <li>Os erros reais: <code>Location</code> sem status, nome de cabeçalho com underscore e 302 sem destino.</li>
+</ul>
+</div>
+
+<h2>A ideia: o carimbo na porta e a etiqueta na caixa</h2>
+<p>Quando a Ana despacha um pedido, o carteiro não entrega qualquer caixa: ele olha o <strong>carimbo da
+porta</strong> primeiro. “Entregue”, “destinatário ausente”, “endereço mudou” — o carimbo diz o que
+aconteceu antes de alguém abrir a caixa. Na resposta HTTP, esse carimbo é o <strong>status</strong>: três
+dígitos que resumem o resultado do pedido. <code>200</code> é “aqui está”; <code>404</code> é “não existe
+aqui”; <code>302</code> é “mudou de endereço, tente ali”.</p>
+<p>A <strong>etiqueta</strong> é outra coisa: são os cabeçalhos, pares de nome e valor que viajam junto com
+o corpo e dizem como tratá-lo. O <code>Content-Type</code> é a etiqueta que já apareceu nas aulas
+anteriores — o que é este corpo. O <code>Cache-Control</code> é a etiqueta de validade — por quanto tempo
+confiar nisto. O <code>Location</code> é a etiqueta de “novo endereço”. Nenhuma delas aparece na tela do
+cliente; todas mudam o que acontece com a página.</p>
+<p>Status e cabeçalho são a parte da resposta que quase todo mundo ignora até precisar. E, quando precisa, a
+diferença entre um site que o monitor vigia e um site que ninguém sabe que está quebrado é exatamente o
+número que vai na primeira linha.</p>
+
+<h2>1. O problema: <code>200</code> para tudo</h2>
+<p>O servidor da Ana avisava “não achei”, mas o status continuava o automático:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('não achei ' + req.url);
+}).listen(3000);
+
+$ node tudo200.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 12
+
+não achei /</pre>
+<p><code>HTTP/1.1 200 OK</code> com a frase <code>não achei /</code> dentro. Para quem lê a página, a
+mensagem é clara. Para quem lê a <em>resposta</em> — o monitor de disponibilidade, o robô de busca, o
+aplicativo —, está tudo bem: a página existe e respondeu. É a diferença entre o que o corpo diz e o que o
+status diz, e as duas coisas precisam concordar.</p>
+<p>A correção é uma linha, colocada antes do corpo:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.statusCode = 404;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('não achei ' + req.url);
+}).listen(3000);
+
+$ node status404.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 404 Not Found
+Content-Type: text/plain; charset=utf-8
+Content-Length: 12
+
+não achei /</pre>
+<p><code>404 Not Found</code> na primeira linha. O corpo é o mesmo, o cabeçalho é o mesmo, e o significado
+mudou por completo: agora o monitor avisa, o robô remove a página do índice e o aplicativo sabe que aquele
+endereço não serve.</p>
+
+<h2>2. Os códigos que a loja usa</h2>
+<p>Não é preciso decorar a lista inteira: os códigos se organizam em famílias, e a loja da Ana usa uma
+dúzia. A família é o primeiro dígito — <code>2xx</code> deu certo, <code>3xx</code> vá para outro lugar,
+<code>4xx</code> o pedido está errado, <code>5xx</code> o servidor falhou.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os códigos que aparecem nesta aula</caption>
+<thead>
+<tr><th>Código</th><th>Nome</th><th>Quando a loja usa</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>OK</td><td>a página ou o dado existe e está no corpo</td></tr>
+<tr><td><code>201</code></td><td>Created</td><td>o cliente cadastrou algo e o recurso nasceu</td></tr>
+<tr><td><code>204</code></td><td>No Content</td><td>deu certo e não há corpo para devolver</td></tr>
+<tr><td><code>302</code></td><td>Found</td><td>a página mudou de endereço (com <code>Location</code>)</td></tr>
+<tr><td><code>400</code></td><td>Bad Request</td><td>o cliente mandou algo que o servidor não entende</td></tr>
+<tr><td><code>403</code></td><td>Forbidden</td><td>a página existe, mas não é para este cliente</td></tr>
+<tr><td><code>404</code></td><td>Not Found</td><td>o caminho não existe</td></tr>
+<tr><td><code>405</code></td><td>Method Not Allowed</td><td>o caminho existe, o método não</td></tr>
+<tr><td><code>500</code></td><td>Internal Server Error</td><td>o seu código falhou ao responder</td></tr>
+</tbody>
+</table>
+</div>
+<p>Quem escolhe <code>404</code> ou <code>405</code> é a rota, e a decisão mora em
+<a href="rotas.html">Rotas</a>. O status é um número, não texto: <code>res.statusCode = 404</code>, sem aspas. O texto
+(<code>Not Found</code>) vem da tabela do próprio Node e é escrito na resposta automaticamente — e é por
+isso que a transcrição mostra <code>404 Not Found</code> mesmo que você nunca tenha digitado “Not
+Found”.</p>
+
+<h2>3. <code>writeHead</code>: status e cabeçalhos de uma vez</h2>
+<p>Quando a resposta tem vários cabeçalhos, dá para escrever tudo junto, antes do corpo:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.writeHead(201, 'Created', {
+    'content-type': 'application/json; charset=utf-8',
+    'x-loja': 'ana',
+    'cache-control': 'no-store'
+  });
+  res.end(JSON.stringify({ criado: true }));
+}).listen(3000);
+
+$ node criado.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+X-Loja: ana
+Cache-Control: no-store
+Content-Length: 15
+
+{"criado":true}</pre>
+<p><code>201 Created</code>, três cabeçalhos na ordem em que foram escritos e o corpo JSON no fim. O
+segundo argumento de <code>writeHead</code> pode ser o texto do status (<code>'Created'</code>) ou o objeto
+de cabeçalhos — e a forma completa é <code>writeHead(codigo, texto, cabecalhos)</code>. No exemplo os dois
+aparecem, na ordem certa.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>res.writeHead(201, 'Created', { … })</code></dt>
+  <dd>Escreve a linha de status e os cabeçalhos de uma vez. A partir daí a resposta está “comprometida”:
+  <code>setHeader</code> não é mais o caminho.</dd>
+  <dt data-n="2"><code>'x-loja': 'ana'</code></dt>
+  <dd>Cabeçalho próprio, com prefixo <code>X-</code>. Serve para o cliente identificar de onde veio a
+  resposta; não é padrão da web, é combinado seu. O Node escreveu <code>X-Loja</code> com maiúscula na
+  transcrição — o nome não diferencia maiúscula, o valor sim.</dd>
+  <dt data-n="3"><code>'cache-control': 'no-store'</code></dt>
+  <dd>Instrução de cache: <em>não guarde esta resposta</em>. É o que se usa em dado que muda a cada
+  segundo — saldo, estoque, carrinho.</dd>
+</dl>
+<p>A diferença prática entre <code>writeHead</code> e <code>setHeader</code> é de estilo e de ordem: com
+<code>setHeader</code>, você define status e cabeçalhos aos poucos e o Node escreve tudo no primeiro
+<code>write</code>/<code>end</code>; com <code>writeHead</code>, você fecha a decisão de uma vez. Para
+resposta simples, os dois dão o mesmo resultado na transcrição.</p>
+
+<h2>4. O <code>302</code> e o <code>Location</code></h2>
+<p>Redirecionar é responder “não está mais aqui, tente ali”. O status é <code>302</code> (temporário) ou
+<code>301</code> (permanente), e o destino vai no cabeçalho <code>Location</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url === '/promo') {
+    res.writeHead(302, { location: '/produtos' });
+    res.end();
+    return;
+  }
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/promo');
+  console.log('status:', r.status, r.statusText);
+  console.log('location:', r.headers.get('location'));
+  console.log('corpo:', JSON.stringify(await r.text()));
+  servidor.close();
+});
+
+$ node redirecionar.js
+status: 302 Found
+location: /produtos
+corpo: ""</pre>
+<p><code>302 Found</code>, <code>location: /produtos</code> e corpo vazio. O <code>fetch</code> do exemplo
+<strong>não</strong> segue o redirecionamento sozinho — ele mostra o que o servidor respondeu. O navegador
+segue: ele lê o <code>Location</code> e faz um segundo pedido, que é o que o cliente vê como a página
+nova.</p>
+<p>O corpo de um redirecionamento pode ser vazio; se você escrever algo, é o que aparece para quem não
+segue redirecionamento (um cliente de API, por exemplo). Escrever uma frase curta custa pouco e evita uma
+tela em branco:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.writeHead(302, { location: '/produtos' });
+  res.end('a promoção mudou para /produtos');
+}).listen(3000);
+
+$ node redirecionarComCorpo.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 302 Found
+Location: /produtos
+Content-Length: 33
+
+a promoção mudou para /produtos</pre>
+
+<h2>5. Os cabeçalhos que o cliente manda</h2>
+<p>Os cabeçalhos viajam nos dois sentidos. O cliente manda os dele no pedido, e o servidor os lê em
+<code>req.headers</code> — um objeto com os nomes em minúscula:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(req.headers));
+}).listen(3000);
+
+$ node cabecalhosDoPedido.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 20
+
+{"host":"loja.test"}</pre>
+<p>Só <code>host</code> porque a caixa do laboratório manda só ele. No navegador de verdade vêm
+<code>user-agent</code>, <code>accept</code>, <code>accept-language</code> e, quando há formulário,
+<code>content-type</code> e <code>content-length</code>. Dois usos comuns na loja: escolher o idioma pelo
+<code>accept-language</code> e recusar um envio que não seja <code>application/json</code> pelo
+<code>content-type</code>.</p>
+<p>Nunca escreva <code>req.headers.Host</code>. O Node entrega as chaves em minúscula, e a busca com
+maiúscula devolve <code>undefined</code> sem avisar — o mesmo defeito silencioso da aula de
+<a href="os-info.html">Informações do sistema</a>.</p>
+
+<h2>6. <code>Cache-Control</code>: a página velha que não sai</h2>
+<p>O cliente da Ana viu a promoção antiga porque o navegador guardou a resposta. Quem decide por quanto
+tempo ele pode guardar é o servidor, no cabeçalho:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.statusCode = 200;
+  res.setHeader('cache-control', 'max-age=60');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('promoção de novembro');
+}).listen(3000);
+
+$ node comCache.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Cache-Control: max-age=60
+Content-Type: text/plain; charset=utf-8
+Content-Length: 22
+
+promoção de novembro</pre>
+<p><code>Cache-Control: max-age=60</code> quer dizer “use esta resposta por 60 segundos sem perguntar de
+novo”. Passado o minuto, o navegador pede outra vez. Para conteúdo que muda a cada visita, o valor é
+<code>no-store</code>; para página estática que muda uma vez por dia, <code>max-age</code> alto economiza
+banda e deixa a loja rápida.</p>
+<p>Do lado do cliente, o cabeçalho aparece na resposta — e a ausência dele também conta:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log('status:', r.status, r.statusText);
+  console.log('ok:', r.ok);
+  console.log('cache-control:', r.headers.get('cache-control'));
+  servidor.close();
+});
+
+$ node semCache.js
+status: 200 OK
+ok: true
+cache-control: null</pre>
+<p><code>cache-control: null</code> significa que o servidor não disse nada. Aí cada navegador decide
+sozinho, e é assim que a Ana fica sem saber por que a página nova não aparece para uma cliente e aparece
+para outra. Dizer sempre é mais barato do que investigar depois.</p>
+
+<div class="trynode" data-modo="http" data-goal="status:201;;texto:X-Loja: ana">
+<p class="try-task"><strong>Missão:</strong> o cadastro de produto deve responder <strong>201</strong> e
+identificar a loja no cabeçalho <code>X-Loja</code>, com o valor <code>ana</code>, mantendo o corpo JSON.</p>
+<pre class="net">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ criado: true }));
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 15
+
+{&quot;criado&quot;:true}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.statusCode = 201;
+  res.setHeader('x-loja', 'ana');
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ criado: true }));
+}).listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="texto:Cache-Control: max-age=60">
+<p class="try-task"><strong>Missão:</strong> a página da promoção muda uma vez por hora. Faça o servidor
+avisar o navegador que pode guardar a resposta por 60 segundos.</p>
+<pre class="net">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('promoção de novembro');
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 22
+
+promoção de novembro
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('cache-control', 'max-age=60');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('promoção de novembro');
+}).listen(3000);
+</pre>
+</div>
+
+<h2>Formas diferentes de montar a resposta</h2>
+<p>O mesmo <code>201</code> com os mesmos cabeçalhos pode ser escrito de três jeitos. A resposta na rede é
+idêntica; a diferença é onde a decisão fica.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três jeitos, uma resposta</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td>aos poucos</td><td><code>res.statusCode = 201; res.setHeader('x-loja', 'ana')</code></td><td>resposta montada em partes, ou cabeçalho definido em outro lugar</td></tr>
+<tr><td>de uma vez, com texto</td><td><code>res.writeHead(201, 'Created', { … })</code></td><td>quando o texto do status importa para o cliente</td></tr>
+<tr><td>de uma vez, sem texto</td><td><code>res.writeHead(201, { … })</code></td><td>o caso comum: o Node escreve <code>Created</code> por você</td></tr>
+</tbody>
+</table>
+</div>
+<p>O que não muda: cabeçalho é sempre par nome/valor, nome em minúscula por dentro, e status é número
+inteiro de três dígitos.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>Location</code> sem status de redirecionamento</strong>
+<p>A Ana queria mandar o cliente para a página nova, mas esqueceu o <code>302</code>:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('location', '/produtos');
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('a promoção mudou de lugar');
+}).listen(3000);
+
+$ node semStatus.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Location: /produtos
+Content-Type: text/plain; charset=utf-8
+Content-Length: 27
+
+a promoção mudou de lugar</pre>
+<p>O <code>Location</code> está lá e o status é <code>200 OK</code>: para o navegador, isso não é
+redirecionamento, é uma página normal com um cabeçalho decorativo. Redirecionar é sempre
+<strong>status + Location</strong>, os dois juntos.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o cabeçalho com underscore</strong>
+<p><code>content_type</code> em vez de <code>content-type</code> não dá erro — dá um cabeçalho que ninguém
+lê:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content_type', 'text/html; charset=utf-8');
+  res.end('&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+}).listen(3000);
+
+$ node underscore.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content_type: text/html; charset=utf-8
+Content-Length: 20
+
+&lt;h1&gt;Loja da Ana&lt;/h1&gt;</pre>
+<p>O cliente recebeu a página, mas o cabeçalho que ele entende não veio; o que veio foi
+<code>Content_type</code>, um nome inventado. O navegador, sem <code>content-type</code>, adivinha pelo
+conteúdo — e às vezes adivinha errado. Cabeçalho é contrato: hífen, minúscula, nome exato.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: 302 sem destino</strong>
+<p>O status de redirecionamento sem <code>Location</code> é uma resposta sem saída:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.writeHead(302);
+  res.end();
+}).listen(3000);
+
+$ node semDestino.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 302 Found
+Content-Length: 0</pre>
+<p><code>302 Found</code>, <code>Content-Length: 0</code> e nenhuma informação de para onde ir. No
+navegador, a mensagem é <code>ERR_INVALID_REDIRECT</code> ou “a página não está redirecionando
+adequadamente”. O cliente não tem para onde ir e fica onde está — pior do que se o servidor tivesse
+respondido <code>404</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: 200 com texto de erro</strong>
+<p>O caso da seção 1, que é o mais caro dos quatro: o site funciona, o cliente vê o aviso, e o monitor
+continua verde. Se a página não existe, o status precisa dizer isso — senão nenhuma ferramenta de
+observação consegue ver o problema.</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('não achei ' + req.url);
+}).listen(3000);
+
+$ node avisoVerde.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 12
+
+não achei /</pre>
+<p>A regra que evita o cenário: <strong>todo caminho de resposta define o status</strong>, inclusive o
+caminho feliz. Deixar o <code>200</code> automático é aceitável só quando o caminho é de fato “deu tudo
+certo”.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Cache-Control</code> que nunca existiu</strong>
+<p>A promoção trocou e a cliente continuou vendo a antiga. O servidor não mandava cache nenhum, então o
+navegador aplicou a política dele — e o pior é que a política dele pode ser guardar por horas. O conserto
+não é pedir ao cliente que limpe o cache: é o servidor dizer <code>no-store</code> no que muda e
+<code>max-age</code> no que pode ser guardado.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cabeçalhos que a loja usa</caption>
+<thead>
+<tr><th>Cabeçalho</th><th>Exemplo</th><th>Para que serve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>content-type</code></td><td><code>application/json; charset=utf-8</code></td><td>o que é o corpo</td></tr>
+<tr><td><code>content-length</code></td><td><code>22</code></td><td>tamanho em bytes; o Node calcula</td></tr>
+<tr><td><code>location</code></td><td><code>/produtos</code></td><td>destino do redirecionamento</td></tr>
+<tr><td><code>cache-control</code></td><td><code>max-age=60</code>, <code>no-store</code></td><td>por quanto tempo o cliente pode guardar</td></tr>
+<tr><td><code>x-loja</code></td><td><code>ana</code></td><td>marca própria da aplicação</td></tr>
+<tr><td><code>host</code> (do pedido)</td><td><code>loja.test</code></td><td>qual domínio o cliente pediu</td></tr>
+<tr><td><code>accept</code> (do pedido)</td><td><code>text/html</code></td><td>o que o cliente aceita receber</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem escreve o quê</caption>
+<thead>
+<tr><th>Chamada</th><th>Escreve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>res.statusCode = 404</code></td><td>a linha de status</td><td>número, nunca texto</td></tr>
+<tr><td><code>res.setHeader(nome, valor)</code></td><td>um cabeçalho</td><td>antes de escrever o corpo</td></tr>
+<tr><td><code>res.getHeader(nome)</code></td><td>lê o que já foi definido</td><td>útil em teste e depuração</td></tr>
+<tr><td><code>res.removeHeader(nome)</code></td><td>apaga um cabeçalho</td><td>antes do primeiro <code>write</code></td></tr>
+<tr><td><code>res.writeHead(codigo, cabecalhos)</code></td><td>status + cabeçalhos</td><td>fecha a decisão de uma vez</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>monitor “tudo ok” com página de erro</td><td>status <code>200</code> automático</td><td><code>res.statusCode = 404</code></td></tr>
+<tr><td>redirecionamento não acontece</td><td>status <code>200</code> com <code>Location</code></td><td><code>302</code> junto do <code>Location</code></td></tr>
+<tr><td><code>ERR_INVALID_REDIRECT</code></td><td><code>302</code> sem <code>Location</code></td><td>mandar o destino</td></tr>
+<tr><td>cliente não entende o corpo</td><td><code>content_type</code> com underscore</td><td><code>content-type</code></td></tr>
+<tr><td>página antiga teimosa</td><td>sem <code>Cache-Control</code></td><td><code>no-store</code> ou <code>max-age</code></td></tr>
+<tr><td>status “404” com aspas</td><td>status tratado como texto</td><td>atribuir o número</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para a página que não existe:
+<code>res.<input data-answer="statusCode"> = 404;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o destino do redirecionamento:
+<code>res.setHeader('<input data-answer="location|Location">', '/produtos');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Um caminho que não existe deve responder com qual status?</p>
+<label><input type="radio" name="q1"> <code>200</code></label>
+<label><input type="radio" name="q1"> <code>302</code></label>
+<label><input type="radio" name="q1"> <code>404</code></label>
+<label><input type="radio" name="q1"> <code>500</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O que faz o navegador seguir para outro endereço?</p>
+<label><input type="radio" name="q2"> Só o cabeçalho <code>Location</code></label>
+<label><input type="radio" name="q2"> Um status <code>3xx</code> com <code>Location</code></label>
+<label><input type="radio" name="q2"> Um corpo com a palavra “redirecionar”</label>
+<label><input type="radio" name="q2"> O cabeçalho <code>content-type</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. A promoção mudou e alguns clientes veem a antiga. Qual é o caminho?</p>
+<label><input type="radio" name="q3"> O servidor mandar <code>Cache-Control: no-store</code> no que muda</label>
+<label><input type="radio" name="q3"> O cliente limpar o cache todo dia</label>
+<label><input type="radio" name="q3"> Trocar o <code>content-type</code> para <code>text/html</code></label>
+<label><input type="radio" name="q3"> Responder <code>404</code> para a promoção nova</label>
+</div>
+
+<h2>Missão final: a promoção mudou de endereço</h2>
+<p>A promoção saiu de <code>/</code> e foi para <code>/produtos</code>. Quem abrir o endereço antigo
+precisa ser levado até o novo, sem ver uma página em branco. A caixa responde <code>200</code> com uma
+frase. Sua tarefa: responder <code>302</code> apontando para <code>/produtos</code>.</p>
+<div class="trynode" data-modo="http" data-goal="status:302;;texto:Location: /produtos">
+<p class="try-task"><strong>Missão:</strong> use <code>res.writeHead(302, { location: '/produtos' })</code>
+e feche a resposta — o corpo pode ficar vazio ou ter uma frase curta.</p>
+<pre class="net">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('a promoção mudou de lugar');
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 27
+
+a promoção mudou de lugar
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.writeHead(302, { location: '/produtos' });
+  res.end('a promoção mudou de lugar');
+}).listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O status é a primeira linha da resposta e diz o que aconteceu; o corpo não substitui essa informação.</li>
+  <li><code>res.statusCode</code> recebe número, não texto; <code>200</code> é o padrão e precisa ser mudado quando o caso não é “deu certo”.</li>
+  <li><code>404</code> é caminho inexistente, <code>405</code> é método errado, <code>403</code> é acesso negado e <code>500</code> é falha do seu código.</li>
+  <li><code>res.writeHead(codigo, cabecalhos)</code> escreve status e cabeçalhos de uma vez; <code>setHeader</code> faz o mesmo aos poucos.</li>
+  <li>Redirecionar é sempre status <code>3xx</code> <em>mais</em> <code>Location</code>: um sem o outro não leva ninguém a lugar nenhum.</li>
+  <li>Os cabeçalhos do pedido chegam em <code>req.headers</code>, com os nomes em minúscula.</li>
+  <li><code>Cache-Control</code> decide por quanto tempo o cliente guarda a resposta: <code>no-store</code> para o que muda, <code>max-age</code> para o que pode esperar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

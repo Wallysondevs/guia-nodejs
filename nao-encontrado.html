@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O 404 | Guia Node.js</title>
+<meta name="description" content="O 404 certo no Node.js: status que conta a verdade, página de erro útil, JSON para a API, a diferença entre 404, 403 e 400 e o que nunca vazar — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O <span class="hl">404</span></h1>
+<p class="intro">A Ana mudou o endereço da página de produtos e esqueceu de avisar. Nos dias seguintes,
+três clientes reclamaram de uma página em branco com a frase “Página não encontrada” — e o robô do Google
+anunciou que a loja tinha <em>novo conteúdo</em>, porque a resposta chegava com status <code>200</code>. Na
+busca, a página errada aparecia como se fosse boa. O servidor estava dizendo “deu tudo certo” enquanto
+entregava uma página de erro. Nesta aula a Ana aprende o que o <code>404</code> significa de verdade, como
+responder com uma página que ajuda o cliente a sair do lugar errado, o que a API deve devolver no lugar do
+HTML e o que <strong>nunca</strong> pode aparecer na mensagem de erro.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que “página não encontrada” com status <code>200</code> é pior do que um <code>404</code> honesto.</li>
+  <li>Como definir o status antes de escrever o corpo, com <code>res.statusCode</code> e <code>writeHead</code>.</li>
+  <li>A página 404 que ajuda: link para a home, busca e o endereço que o cliente tentou.</li>
+  <li>O mesmo erro em JSON quando quem pede é a API — e como descobrir quem pede.</li>
+  <li><code>404</code> × <code>403</code> × <code>400</code> × <code>405</code> × <code>410</code>: cada problema no seu código.</li>
+  <li>O que não vai na resposta: caminho do disco, pilha de erro, detalhe interno.</li>
+  <li>Por que redirecionar todo erro para a home esconde o problema em vez de resolvê-lo.</li>
+</ul>
+</div>
+
+<h2>A ideia: o corredor que não existe</h2>
+<p>Numa loja grande, o cliente pergunta pelo corredor 12. O funcionário tem três respostas possíveis, e
+cada uma quer dizer uma coisa. “O corredor 12 não existe” é a resposta honesta: o cliente sabe que
+precisa de outro caminho. “O corredor 12 é restrito a funcionários” é outra coisa: ele existe, mas não é
+para você. E “é ali, siga em frente” — dita com má vontade, apontando para o fundo da loja — é a resposta
+que faz o cliente andar em círculo e sair reclamando.</p>
+<p>O <code>404</code> é a primeira resposta. O <code>403</code> é a segunda. E o <code>200</code> com uma
+página dizendo “não encontrado” é a terceira: o servidor diz “está tudo certo” e entrega uma página de
+erro. Para uma pessoa isso é só confuso; para um robô de busca, é um convite para indexar aquele endereço
+como se fosse conteúdo da loja — e é assim que a Ana apareceu na busca com uma página em branco.</p>
+<p>A analogia acrescenta o último detalhe da aula: quando o funcionário explica que o corredor não
+existe, ele não entrega o mapa do depósito. A resposta de erro também tem de ser <em>útil para o
+cliente</em> e <em>inofensiva para a loja</em>: ajuda quem chegou errado, não conta onde ficam as chaves.</p>
+
+<h2>1. O problema: o <code>200</code> com a frase “não encontrada”</h2>
+<p>Este é o servidor da Ana. Ele tem três páginas num objeto e, para qualquer outro caminho, responde a
+mensagem de erro — com o status automático, que é <code>200</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const PAGINAS = {
+  '/': '&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;',
+  '/produtos': '&lt;!doctype html&gt;&lt;h1&gt;Caneca, Camiseta, Chaveiro&lt;/h1&gt;',
+  '/sobre': '&lt;!doctype html&gt;&lt;h1&gt;Uma loja pequena, desde 2019&lt;/h1&gt;'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  const pagina = PAGINAS[req.url];
+  if (!pagina) {
+    res.end('&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;');
+    return;
+  }
+  res.end(pagina);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/produtos', '/produts']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '| ok:', r.ok, '|', (await r.text()).replace(/&lt;[^&gt;]*&gt;/g, ''));
+  }
+  servidor.close();
+});
+
+$ node buscaComErro.js
+/produtos → 200 | ok: true | Caneca, Camiseta, Chaveiro
+/produts → 200 | ok: true | Página não encontrada</pre>
+<p>Repare na segunda linha: <code>/produts</code> (sem o “o”) recebeu <code>200</code> e
+<code>ok: true</code>. Para qualquer programa que consome a loja — o robô de busca, o aplicativo do
+fornecedor, o monitoramento —, essa resposta é um <strong>sucesso</strong>. O erro só existe no texto que
+o humano lê; a máquina lê o número, e o número diz “está tudo bem”.</p>
+<p>É o famoso <em>soft 404</em>: erro de mentira com status de sucesso. O conserto é uma linha — dizer a
+verdade no status — e é o que a próxima seção faz.</p>
+
+<h2>2. O status que conta a verdade</h2>
+<p><code>res.statusCode = 404</code> antes do <code>res.end</code>, e o cliente passa a saber que o
+endereço não existe:</p>
+<pre class="term">const http = require('node:http');
+
+const PAGINAS = {
+  '/': '&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;',
+  '/produtos': '&lt;!doctype html&gt;&lt;h1&gt;Caneca, Camiseta, Chaveiro&lt;/h1&gt;'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  const pagina = PAGINAS[req.url];
+  if (!pagina) {
+    res.statusCode = 404;
+    res.end('&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;');
+    return;
+  }
+  res.end(pagina);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['/produtos', '/produts']) {
+    const r = await fetch('http://loja.test:3000' + alvo);
+    console.log(alvo, '→', r.status, '| ok:', r.ok, '|', (await r.text()).replace(/&lt;[^&gt;]*&gt;/g, ''));
+  }
+  servidor.close();
+});
+
+$ node com404.js
+/produtos → 200 | ok: true | Caneca, Camiseta, Chaveiro
+/produts → 404 | ok: false | Página não encontrada</pre>
+<p>Agora o programa que consome a loja sabe a diferença: <code>ok: false</code>, status <code>404</code>.
+O robô de busca deixa de tratar o endereço como conteúdo novo, o monitoramento acusa endereço quebrado e o
+aplicativo do fornecedor consegue mostrar “produto não encontrado” em vez de exibir a página de erro como
+se fosse a lista.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>res.statusCode = 404</code></dt>
+  <dd>Define o número que vai na primeira linha da resposta. Tem de vir <strong>antes</strong> do
+  <code>res.end</code>: depois que o corpo sai, o status já foi escrito no fio.</dd>
+  <dt data-n="2"><code>res.writeHead(404, { … })</code></dt>
+  <dd>Alternativa que define status e cabeçalhos de uma vez, no mesmo lugar. Útil quando a resposta tem
+  vários cabeçalhos e você quer vê-los juntos na leitura do código.</dd>
+  <dt data-n="3"><code>r.ok</code></dt>
+  <dd>Do lado do cliente, é <code>true</code> apenas para status entre 200 e 299. É o atalho que o
+  <code>fetch</code> oferece para você parar de comparar números à mão — e o que denuncia o soft 404.</dd>
+</dl>
+
+<div class="trynode" data-modo="http" data-goal="status:404;;texto:Página não encontrada">
+<p class="try-task"><strong>Missão:</strong> o servidor da caixa responde a frase “Página não encontrada”
+com status <code>200</code> para qualquer endereço. Faça o <code>GET /</code> — que não está na lista de
+páginas — chegar ao cliente com <code>404</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  if (req.url === '/produtos') {
+    res.end('&lt;!doctype html&gt;&lt;h1&gt;Caneca, Camiseta, Chaveiro&lt;/h1&gt;');
+    return;
+  }
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 47
+
+&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  if (req.url === '/produtos') {
+    res.end('&lt;!doctype html&gt;&lt;h1&gt;Caneca, Camiseta, Chaveiro&lt;/h1&gt;');
+    return;
+  }
+  res.statusCode = 404;
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>3. A página 404 que ajuda</h2>
+<p>Status certo é metade do trabalho; a outra é o corpo. Uma página 404 útil diz o que aconteceu, repete o
+endereço que o cliente tentou e oferece a saída. O jeito de manter isso num projeto é ter o arquivo
+<code>public/404.html</code> e servi-lo, como qualquer estático:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const RAIZ = path.join(__dirname, 'public');
+fs.mkdirSync(RAIZ, { recursive: true });
+fs.writeFileSync(path.join(RAIZ, '404.html'), '&lt;!doctype html&gt;\n&lt;h1&gt;Página não encontrada&lt;/h1&gt;\n&lt;p&gt;Volte para a &lt;a href="/"&gt;home da loja&lt;/a&gt;.&lt;/p&gt;\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url !== '/') {
+    res.statusCode = 404;
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    res.end(fs.readFileSync(path.join(RAIZ, '404.html')));
+    return;
+  }
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Loja da Ana&lt;/h1&gt;');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts');
+  const texto = await r.text();
+  console.log('/produts →', r.status, '|', r.headers.get('content-type'), '|', texto.length, 'bytes');
+  console.log(texto.split('\n')[1]);
+  servidor.close();
+});
+
+$ node pagina404.js
+/produts → 404 | text/html; charset=utf-8 | 97 bytes
+&lt;h1&gt;Página não encontrada&lt;/h1&gt;</pre>
+<p>O status é <code>404</code>, o <code>content-type</code> é o de HTML e o corpo tem 97 bytes — uma
+página pequena e completa, com o link de volta. Servir o arquivo em vez de escrever a string no código
+tem uma vantagem prática: quem cuida do site edita o HTML sem tocar no servidor.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fs.readFileSync(path.join(RAIZ, '404.html'))</code></dt>
+  <dd>Lê a página do disco a cada pedido. Para um arquivo de 100 bytes é o suficiente; num site movimentado,
+  leia uma vez na subida e guarde o <code>Buffer</code> em memória.</dd>
+  <dt data-n="2"><code>content-type: text/html</code></dt>
+  <dd>Sem ele, o navegador baixa a página como arquivo. O <code>404</code> também é uma resposta HTML
+  completa — status e corpo são coisas separadas.</dd>
+  <dt data-n="3"><code>o endereço tentado</code></dt>
+  <dd>A página pode mostrar <code>req.url</code> para o cliente ver o erro de digitação. Mostre o
+  <em>caminho pedido</em>, nunca onde o arquivo deveria estar no disco.</dd>
+</dl>
+
+<h2>4. A API também tem <code>404</code>: em JSON</h2>
+<p>Quem chama a API não quer HTML: quer um JSON que o programa saiba ler. O mesmo erro vira dois formatos,
+e quem escolhe é o cabeçalho <code>Accept</code> do cliente:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9 },
+  { id: 2, nome: 'Camiseta', preco: 59.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test');
+  const id = Number(url.pathname.split('/').pop());
+  const produto = produtos.find((p) =&gt; p.id === id);
+  const aceitaJson = (req.headers['accept'] || '').includes('application/json');
+
+  if (!produto) {
+    res.statusCode = 404;
+    if (aceitaJson) {
+      res.setHeader('content-type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ erro: 'produto ' + id + ' não existe' }));
+    } else {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end('&lt;!doctype html&gt;&lt;h1&gt;Produto não encontrado&lt;/h1&gt;');
+    }
+    return;
+  }
+
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produto));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const casos = [
+    ['/api/produtos/2', {}],
+    ['/api/produtos/99', { headers: { accept: 'application/json' } }],
+    ['/api/produtos/99', {}]
+  ];
+  for (const [alvo, opcoes] of casos) {
+    const r = await fetch('http://loja.test:3000' + alvo, opcoes);
+    console.log(alvo, opcoes.headers ? '(aceita JSON)' : '(navegador)', '→', r.status, '|', r.headers.get('content-type'), '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node 404api.js
+/api/produtos/2 (navegador) → 200 | application/json; charset=utf-8 | {"id":2,"nome":"Camiseta","preco":59.9}
+/api/produtos/99 (aceita JSON) → 404 | application/json; charset=utf-8 | {"erro":"produto 99 não existe"}
+/api/produtos/99 (navegador) → 404 | text/html; charset=utf-8 | &lt;!doctype html&gt;&lt;h1&gt;Produto não encontrado&lt;/h1&gt;</pre>
+<p>Três chamadas, três respostas coerentes. O <code>Accept</code> é o pedido do cliente: “me responda
+neste formato”. O navegador manda algo como
+<code>text/html,application/xhtml+xml</code>, e o programa que integra manda
+<code>application/json</code>. Se o seu servidor ignora o <code>Accept</code> e devolve HTML para todo
+mundo, o programador do outro lado vai ter de extrair o erro a partir de tags — e vai amaldiçoar a API.</p>
+
+<h2>5. Cada erro no seu lugar: <code>404</code>, <code>403</code>, <code>400</code></h2>
+<p>O <code>404</code> é só um dos códigos de “não deu”, e trocar um pelo outro muda o que o cliente
+entende. No exemplo abaixo, o produto existe mas é do admin: o certo é <code>403</code>, não
+<code>404</code>.</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ id: 1, nome: 'Caneca', dono: 'ana' }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const id = Number(req.url.split('/').pop());
+  const produto = produtos.find((p) =&gt; p.id === id);
+
+  if (!produto) {
+    res.statusCode = 404;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('produto ' + id + ' não existe');
+    return;
+  }
+  if (req.headers['x-chave'] !== 'loja') {
+    res.statusCode = 403;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('esse produto é do admin');
+    return;
+  }
+  res.end(produto.nome);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const casos = [
+    ['/produtos/1', {}],
+    ['/produtos/1', { headers: { 'x-chave': 'loja' } }],
+    ['/produtos/9', { headers: { 'x-chave': 'loja' } }]
+  ];
+  for (const [alvo, opcoes] of casos) {
+    const r = await fetch('http://loja.test:3000' + alvo, opcoes);
+    console.log(alvo, opcoes.headers ? '(com chave)' : '(sem chave)', '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node comChave.js
+/produtos/1 (sem chave) → 403 | esse produto é do admin
+/produtos/1 (com chave) → 200 | Caneca
+/produtos/9 (com chave) → 404 | produto 9 não existe</pre>
+<p>A ordem importa: primeiro “existe?”, depois “pode?”. Assim o cliente que errou o número recebe
+<code>404</code> (não existe) e o que tem o número certo mas não tem a chave recebe <code>403</code>
+(existe, mas não é para você). É tentador responder <code>404</code> nos dois casos para “esconder” o que
+existe; para dados privados isso é legítimo, mas então seja consistente e documente.</p>
+
+<h2>6. O que nunca vai na mensagem de erro</h2>
+<p>A tentação é reaproveitar o erro do sistema na resposta. O resultado é entregar ao cliente o mapa do
+depósito:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  fs.readFile('public' + req.url, 'utf8', (erro, dados) =&gt; {
+    if (erro) {
+      res.statusCode = 404;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end('erro: ' + erro.message);
+      return;
+    }
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts.html');
+  console.log('/produts.html →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node vazaCaminho.js
+/produts.html → 404 | erro: ENOENT: no such file or directory, open 'public/produts.html'</pre>
+<p>A resposta conta a estrutura de pastas da loja para qualquer pessoa que digite um endereço errado. O
+conserto é separar as duas mensagens: uma para o cliente, curta e sem caminho; outra para o log do
+servidor, com todo o detalhe — que é onde ela é útil.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  fs.readFile('public' + req.url, 'utf8', (erro, dados) =&gt; {
+    if (erro) {
+      console.error('404 em', req.url, '-', erro.code);
+      res.statusCode = 404;
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      res.end('Página não encontrada');
+      return;
+    }
+    res.end(dados);
+  });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts.html');
+  console.log('/produts.html →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node semVazar.js
+404 em /produts.html - ENOENT
+/produts.html → 404 | Página não encontrada</pre>
+<p>O <code>console.error</code> escreve no terminal do servidor, e só quem tem acesso a ele vê o caminho.
+O cliente recebe uma frase genérica e o status certo. Essa é a regra: <strong>detalhe para o log, frase
+curta para a resposta</strong> — com o <code>erro.code</code> quando o que importa é o tipo da falha, não o
+texto dela.</p>
+
+<h2>Formas diferentes de responder “não achei”</h2>
+<p>Há quatro jeitos de dizer a mesma coisa, e a escolha depende de quem está do outro lado.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro respostas para o endereço que não existe</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>texto simples</td><td><code>res.statusCode = 404; res.end('não achei')</code></td><td>API interna, teste, curl</td></tr>
+<tr><td>HTML próprio</td><td><code>res.statusCode = 404; res.end(fs.readFileSync('404.html'))</code></td><td>site com pessoas navegando</td></tr>
+<tr><td>JSON de erro</td><td><code>res.end(JSON.stringify({ erro: '…' }))</code></td><td>API consumida por programa</td></tr>
+<tr><td>negociado</td><td><code>req.headers['accept']</code> decide entre os dois</td><td>o mesmo endereço serve site e API</td></tr>
+</tbody>
+</table>
+</div>
+<p>O que <strong>não</strong> é resposta de erro: <code>200</code> com a frase “não encontrado” (o soft 404
+da seção 1) e o redirecionamento para a home. O redirecionamento parece gentileza e é um problema: o robô
+registra que o endereço antigo existe e aponta para a home, o cliente nunca entende que errou o caminho, e
+o log do servidor fica sem registro do endereço quebrado. Se a página mudou de lugar de propósito, o
+código certo é <code>301</code> — “mudou de endereço, para sempre” —, não um <code>404</code> disfarçado.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>404</code> sem corpo</strong>
+<p>O status está certo e a tela fica em branco:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = 404;
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts');
+  const texto = await r.text();
+  console.log('/produts →', r.status, '|', texto.length, 'bytes de corpo');
+  servidor.close();
+});
+
+$ node vazio.js
+/produts → 404 | 0 bytes de corpo</pre>
+<p>Para o navegador, <code>404</code> com corpo vazio é uma página em branco. O cliente não sabe se errou
+o endereço, se o site caiu ou se a loja fechou. Um <code>404</code> precisa das duas coisas: o status certo
+e uma frase que explique — nem que seja “não encontrei esta página”.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o status definido depois da resposta</strong>
+<p>Aqui a intenção era <code>404</code>, mas o <code>writeHead(200)</code> já tinha saído:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end('&lt;!doctype html&gt;&lt;h1&gt;Página não encontrada&lt;/h1&gt;');
+  res.statusCode = 404;
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts');
+  console.log('/produts →', r.status, '|', (await r.text()).replace(/&lt;[^&gt;]*&gt;/g, ''));
+  servidor.close();
+});
+
+$ node tardeDemais.js
+/produts → 200 | Página não encontrada</pre>
+<p>De novo o soft 404, agora por ordem: status e cabeçalhos são enviados na hora em que o primeiro pedaço
+do corpo sai. Depois disso, mudar <code>statusCode</code> não tem efeito nenhum — e o servidor não reclama.
+O conserto é decidir o status antes de qualquer <code>write</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>403</code> respondido como <code>404</code></strong>
+<p>A loja escondeu que o produto 1 é do admin, mas o cliente com chave recebe a mesma resposta do cliente
+sem chave:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ id: 1, nome: 'Caneca', dono: 'ana' }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.headers['x-chave'] !== 'loja') {
+    res.statusCode = 404;
+    res.end('não achei');
+    return;
+  }
+  const id = Number(req.url.split('/').pop());
+  const produto = produtos.find((p) =&gt; p.id === id);
+  if (!produto) {
+    res.statusCode = 404;
+    res.end('não achei');
+    return;
+  }
+  res.end(produto.nome);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos/1');
+  console.log('/produtos/1 (sem chave) →', r.status, '|', await r.text());
+  const r2 = await fetch('http://loja.test:3000/produtos/1', { headers: { 'x-chave': 'loja' } });
+  console.log('/produtos/1 (com chave) →', r2.status, '|', await r2.text());
+  servidor.close();
+});
+
+$ node tudo404.js
+/produtos/1 (sem chave) → 404 | não achei
+/produtos/1 (com chave) → 200 | Caneca</pre>
+<p>O cliente sem chave recebeu <code>404</code>, que quer dizer “esse produto não existe” — e o
+produto existe. Quem for depurar vai procurar defeito no cadastro do produto, não na chave de acesso, e
+vai perder a tarde. Esconder <code>403</code> atrás de <code>404</code> é uma escolha defensável para
+dados privados, mas precisa ser <em>consciente</em>: o código diz uma coisa e o problema é outra.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o redirecionamento que esconde o endereço quebrado</strong>
+<p>Em vez de <code>404</code>, o servidor joga todo mundo na home:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.url !== '/') {
+    res.writeHead(302, { location: '/' });
+    res.end();
+    return;
+  }
+  res.end('home');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produts', { redirect: 'manual' });
+  console.log('/produts →', r.status, '| location:', r.headers.get('location'));
+  servidor.close();
+});
+
+$ node redirecionaTudo.js
+/produts → 302 | location: /</pre>
+<p>O cliente vê a home e conclui que o site está bem; o robô de busca registra o endereço como existente;
+o log não mostra nenhum <code>404</code> — e a Ana nunca descobre quantos links estão quebrados. Se o
+endereço mudou de propósito, use <code>301</code> para o novo endereço, um por um. Se não existe,
+<code>404</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os códigos de “não deu”, e quando cada um serve</caption>
+<thead>
+<tr><th>Código</th><th>Significa</th><th>Exemplo na loja</th></tr>
+</thead>
+<tbody>
+<tr><td><code>400</code></td><td>o pedido veio malformado</td><td>JSON quebrado no <code>POST</code></td></tr>
+<tr><td><code>403</code></td><td>existe, mas você não pode</td><td>produto do admin sem a chave</td></tr>
+<tr><td><code>404</code></td><td>o endereço não existe</td><td><code>/produts</code> com erro de digitação</td></tr>
+<tr><td><code>405</code></td><td>o endereço existe, o verbo não</td><td><code>DELETE /produtos</code> de leitura</td></tr>
+<tr><td><code>410</code></td><td>existia e foi removido de propósito</td><td>campanha antiga que acabou</td></tr>
+<tr><td><code>500</code></td><td>o servidor falhou</td><td><code>throw</code> inesperado no handler</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Montando a resposta <code>404</code></caption>
+<thead>
+<tr><th>Parte</th><th>Valor</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td>status</td><td><code>404</code></td><td>soft 404: o cliente acha que deu certo</td></tr>
+<tr><td><code>content-type</code></td><td><code>text/html</code> ou <code>application/json</code></td><td>o navegador baixa o arquivo em vez de mostrar</td></tr>
+<tr><td>corpo</td><td>frase curta + caminho de volta</td><td>tela em branco</td></tr>
+<tr><td>log no servidor</td><td><code>console.error</code> com o código e o caminho</td><td>ninguém descobre o link quebrado</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>robô indexa a página de erro</td><td>resposta com status <code>200</code></td><td><code>res.statusCode = 404</code> antes do <code>end</code></td></tr>
+<tr><td>página 404 em branco</td><td>corpo vazio</td><td>frase + link de volta</td></tr>
+<tr><td>status continua <code>200</code></td><td><code>writeHead</code> ou <code>end</code> antes de mudar</td><td>definir o status primeiro</td></tr>
+<tr><td>API recebe HTML de erro</td><td><code>Accept</code> ignorado</td><td>responder JSON para quem pede JSON</td></tr>
+<tr><td>mensagem cita pasta e arquivo</td><td><code>erro.message</code> na resposta</td><td>detalhe no log, frase curta ao cliente</td></tr>
+<tr><td>todo endereço errado vai para a home</td><td><code>302</code> em vez de <code>404</code></td><td><code>404</code> para erro, <code>301</code> para mudança real</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o status de “esse endereço não existe”:
+<code>res.statusCode = <input data-answer="404"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a leitura do que o cliente aceita:
+<code>const aceitaJson = req.headers['<input data-answer="accept">'].includes('application/json');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O servidor responde “Página não encontrada” com status <code>200</code>. Qual é o problema?</p>
+<label><input type="radio" name="q1"> Nenhum: o cliente lê a frase</label>
+<label><input type="radio" name="q1"> O navegador não mostra páginas com 200</label>
+<label><input type="radio" name="q1"> Programas e robôs tratam a resposta como sucesso e indexam o endereço</label>
+<label><input type="radio" name="q1"> O <code>content-type</code> fica errado</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">2. O produto existe, mas o cliente não tem a chave de acesso. Qual é o status?</p>
+<label><input type="radio" name="q2"> <code>403</code>, porque existe e não é permitido</label>
+<label><input type="radio" name="q2"> <code>404</code>, porque o cliente não pode ver</label>
+<label><input type="radio" name="q2"> <code>400</code>, porque a chave veio errada</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque deu erro no servidor</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que <strong>não</strong> pode aparecer no corpo da resposta de erro?</p>
+<label><input type="radio" name="q3"> O caminho tentado pelo cliente</label>
+<label><input type="radio" name="q3"> O caminho do arquivo no disco e detalhes internos</label>
+<label><input type="radio" name="q3"> Um link para a home</label>
+<label><input type="radio" name="q3"> A frase “produto não encontrado”</label>
+</div>
+
+<h2>Missão final: o <code>404</code> da API</h2>
+<p>A API da loja devolve <code>null</code> com status <code>200</code> quando o produto não existe — o
+aplicativo do fornecedor mostra “carregando” para sempre. Sua tarefa: responder <code>404</code> com um
+JSON de erro.</p>
+<div class="trynode" data-modo="js" data-goal="texto:404;;texto:{&quot;erro&quot;:&quot;produto 99 não existe&quot;}">
+<p class="try-task"><strong>Missão:</strong> quando o <code>find</code> não achar o produto, defina
+<code>404</code> e responda
+<code>{"erro":"produto 99 não existe"}</code>, mantendo o <code>content-type</code> de JSON.</p>
+<pre class="net">
+const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9 },
+  { id: 2, nome: 'Camiseta', preco: 59.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const id = Number(req.url.split('/').pop());
+  const produto = produtos.find((p) =&gt; p.id === id);
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produto || null));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/api/produtos/99');
+  console.log('/api/produtos/99 →', r.status, '|', r.headers.get('content-type'), '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/api/produtos/99 → 200 | application/json; charset=utf-8 | null
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9 },
+  { id: 2, nome: 'Camiseta', preco: 59.9 }
+];
+
+const servidor = http.createServer((req, res) =&gt; {
+  const id = Number(req.url.split('/').pop());
+  const produto = produtos.find((p) =&gt; p.id === id);
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  if (!produto) {
+    res.statusCode = 404;
+    res.end(JSON.stringify({ erro: 'produto ' + id + ' não existe' }));
+    return;
+  }
+
+  res.end(JSON.stringify(produto));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/api/produtos/99');
+  console.log('/api/produtos/99 →', r.status, '|', r.headers.get('content-type'), '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>“Página não encontrada” com status <code>200</code> é soft 404: o cliente e o robô de busca tratam como sucesso.</li>
+  <li>O status se define antes do corpo, com <code>res.statusCode</code> ou <code>res.writeHead</code>; depois do <code>end</code> não muda mais.</li>
+  <li>Um <code>404</code> completo tem status, <code>content-type</code> e um corpo curto com caminho de volta.</li>
+  <li>Quem pede JSON (<code>Accept: application/json</code>) recebe JSON no erro, não HTML.</li>
+  <li><code>404</code> é “não existe”; <code>403</code> é “existe e você não pode”; <code>400</code> é “pedido malformado”; <code>405</code> é “verbo errado”.</li>
+  <li>A resposta de erro não cita caminho de disco nem pilha: o detalhe vai para o log do servidor.</li>
+  <li>Redirecionar todo erro para a home esconde o link quebrado; <code>301</code> é para mudança de endereço, <code>404</code> é para endereço que não existe.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

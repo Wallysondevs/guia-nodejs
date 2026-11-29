@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camadas | Guia Node.js</title>
+<meta name="description" content="Camadas no Node.js: separar rotas, serviço e repositório, testar a regra sem HTTP, propagar erro com status e evitar regra duplicada entre rotas.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Camadas</span></h1>
+<p class="intro">O <code>app.js</code> da loja da Ana chegou a novecentas linhas e continuava crescendo. Cada
+rota fazia tudo: lia o pedido, conferia o produto, calculava o desconto, gravava e respondia. Quando a regra
+de desconto mudou, ela foi alterada em três rotas — e em duas delas com um sinal trocado, porque ninguém
+lembrava que a terceira cópia existia. A vitrine passou a vender a caneca por R$ 28,40 e o carrinho por
+R$ 26,91, com o mesmo produto e o mesmo desconto de 20%. Nesta aula você separa o que a rota faz do que a
+regra sabe e do que o banco guarda — três camadas com nomes, limites e testes.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que uma rota que sabe tudo não dá para testar nem para mudar.</li>
+  <li>Repositório: a camada que só sabe guardar e buscar.</li>
+  <li>Serviço: as regras da loja, sem <code>req</code> e sem <code>res</code>.</li>
+  <li>Rota: traduzir HTTP em chamada de serviço e erro em código de status.</li>
+  <li>Testar a regra com <code>assert</code>, sem abrir servidor.</li>
+  <li>Montar as três camadas na partida, ligando uma na outra.</li>
+  <li>Os erros: regra duplicada, serviço que conhece <code>req</code> e ausência que vira 200.</li>
+</ul>
+</div>
+
+<h2>A ideia: as três estações da loja</h2>
+<p>Pense no balcão da loja. O atendente recebe a pessoa, entende o que ela quer e responde — mas não é ele quem
+confere a etiqueta no depósito nem quem decide a política de desconto. São três papéis: o <strong>atendente</strong>
+fala com o cliente, o <strong>caixa</strong> aplica as regras da casa e o <strong>estoque</strong> guarda e
+entrega o produto. Se o atendente começar a calcular desconto de cabeça, cada atendente vai calcular de um
+jeito — e é exatamente isso que acontece num arquivo onde cada rota tem a sua cópia da regra.</p>
+<p>O ganho de separar não é organização por gosto: é poder testar o caixa sem cliente na frente. “Desconto
+acima de 50% é recusado” é uma frase sobre o caixa, e dá para conferir isso em milissegundos com um teste de
+mesa, sem HTTP, sem porta, sem rede. Quando a regra está espalhada nas rotas, o único jeito de conferi-la é
+fazer uma requisição — e aí você depende de o servidor estar no ar para descobrir um erro de aritmética.</p>
+
+<h2>1. O problema: a rota que sabe demais</h2>
+<p>Comece com o formato antigo, o que a Ana tinha. Uma função de rota com tabela de preço, regra de desconto,
+tratamento de ausência e formatação, tudo junto:</p>
+<pre class="term">function rotaDesconto(pedido) {
+  const tabela = { caneca: 29.9, prato: 45.0 };
+  const preco = tabela[pedido.produto];
+  if (!preco) return { status: 404, corpo: 'nao encontrado' };
+  const desconto = pedido.percentual &gt; 20 ? 0.1 : 0.05;
+  return { status: 200, corpo: (preco * (1 - desconto)).toFixed(2) };
+}
+
+console.log(JSON.stringify(rotaDesconto({ produto: 'caneca', percentual: 10 })));
+console.log(JSON.stringify(rotaDesconto({ produto: 'prato', percentual: 30 })));
+console.log(JSON.stringify(rotaDesconto({ produto: 'xícara', percentual: 10 })));
+
+$ node rota.js
+{"status":200,"corpo":"28.40"}
+{"status":200,"corpo":"40.50"}
+{"status":404,"corpo":"nao encontrado"}</pre>
+<p>Funciona. E tem quatro problemas plantados, todos invisíveis aqui. A regra do desconto mora dentro da
+função que responde HTTP. A tabela de preços mora na rota, então não há como consultá-la de outro lugar. O
+erro é uma string, não um dado com código. E a função devolve um objeto que finge ser uma resposta — o que
+serve para este exemplo, mas não para o servidor de verdade.</p>
+<p>No dia seguinte, a mesma regra precisou existir na rota do carrinho. Copiada, ela ficou com
+<code>&gt;=</code> no lugar de <code>&gt;</code>. É esse tipo de diferença que a separação em camadas impede:
+não por disciplina de quem escreve, mas porque a regra passa a existir em um lugar só.</p>
+
+<h2>2. O repositório: só guarda e busca</h2>
+<p>A camada de baixo não decide nada. Ela sabe onde os dados estão e como chegar neles — e hoje podem estar
+num <code>Map</code>, amanhã num banco. O nome disso é <strong>repositório</strong>:</p>
+<pre class="term">function criarRepositorio() {
+  const produtos = new Map([
+    [1, { id: 1, nome: 'Caneca', preco: 29.9 }],
+    [2, { id: 2, nome: 'Prato', preco: 45.0 }],
+  ]);
+  return {
+    porId(id) { return produtos.get(Number(id)); },
+    listar() { return [...produtos.values()]; },
+    salvar(produto) { produtos.set(produto.id, produto); return produto; },
+  };
+}
+
+const repositorio = criarRepositorio();
+console.log('quantos: ' + repositorio.listar().length);
+console.log('por id: ' + repositorio.porId(2).nome);
+console.log('inexistente: ' + repositorio.porId(9));
+
+$ node repositorio.js
+quantos: 2
+por id: Prato
+inexistente: undefined</pre>
+<p>Três decisões que fazem diferença. A primeira: a função devolve um objeto com métodos, não expõe o
+<code>Map</code> — quem está de fora não pode chamar <code>.clear()</code> nem mexer na estrutura. A segunda:
+<code>porId</code> converte o id para número, porque id que vem de URL é texto. A terceira: não encontrado
+devolve <code>undefined</code>, sem lançar erro.</p>
+<p>Esse último ponto costuma gerar discussão. Devolver <code>undefined</code> é o comportamento honesto do
+repositório: ele respondeu a pergunta (“existe?”) e a resposta é “não”. Transformar isso em erro 404 é decisão
+de regra, e regra mora na camada de cima. Um repositório que lança <code>404</code> está falando HTTP — e
+HTTP não é assunto dele.</p>
+
+<h2>3. O serviço: as regras da loja</h2>
+<p>A camada do meio é a dona das decisões: desconto válido, produto precisa existir, preço não pode ser
+negativo. Ela recebe o repositório de fora e não sabe que existe HTTP:</p>
+<pre class="term">const assert = require('node:assert');
+
+function criarRepositorio() {
+  const produtos = new Map([
+    [1, { id: 1, nome: 'Caneca', preco: 29.9 }],
+    [2, { id: 2, nome: 'Prato', preco: 45.0 }],
+  ]);
+  return {
+    porId(id) { return produtos.get(Number(id)); },
+    listar() { return [...produtos.values()]; },
+    salvar(p) { produtos.set(p.id, p); return p; },
+  };
+}
+
+function criarServico(repositorio) {
+  return {
+    listar() { return repositorio.listar(); },
+    buscar(id) {
+      const p = repositorio.porId(id);
+      if (!p) throw Object.assign(new Error('produto nao encontrado'), { status: 404 });
+      return p;
+    },
+    precoComDesconto(id, percentual) {
+      if (!(percentual &gt;= 0 &amp;&amp; percentual &lt;= 50)) {
+        throw Object.assign(new Error('desconto invalido'), { status: 400 });
+      }
+      const p = this.buscar(id);
+      return Number((p.preco * (1 - percentual / 100)).toFixed(2));
+    },
+  };
+}
+
+const servico = criarServico(criarRepositorio());
+assert.strictEqual(servico.precoComDesconto(1, 10), 26.91);
+assert.strictEqual(servico.precoComDesconto(2, 0), 45);
+assert.throws(() =&gt; servico.precoComDesconto(9, 10), /nao encontrado/);
+assert.throws(() =&gt; servico.precoComDesconto(1, 80), /desconto invalido/);
+console.log('regras do servico: ok');
+console.log('desconto de 10% na caneca: R$ ' + servico.precoComDesconto(1, 10));
+
+$ node servico.js
+regras do servico: ok
+desconto de 10% na caneca: R$ 26.91</pre>
+<p>Quatro <code>assert</code> rodaram e nenhum servidor abriu. Esse é o prêmio da camada: o teste da regra não
+precisa de porta, de <code>fetch</code> nem de espera. <a href="testes.html">Testes</a> cobre o assunto a fundo;
+<a href="assert.html">Assert</a> tem o detalhe de cada comparação.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>criarServico(repositorio)</code></dt>
+  <dd>O repositório entra por parâmetro. Isso permite passar o de memória no teste e o de banco em produção,
+  sem mudar uma linha da regra.</dd>
+  <dt data-n="2"><code>buscar(id)</code></dt>
+  <dd>Converte ausência em erro de negócio: <code>produto nao encontrado</code> com <code>status 404</code>.
+  Quem traduz isso em resposta é a camada de cima.</dd>
+  <dt data-n="3"><code>{ status: 404 }</code></dt>
+  <dd>O erro carrega o código junto da mensagem. Assim a rota não precisa adivinhar: lê
+  <code>erro.status</code> e responde.</dd>
+  <dt data-n="4"><code>this.buscar(id)</code></dt>
+  <dd>O serviço usa as próprias regras em vez de repetir a consulta — uma decisão, um lugar. Sem
+  <code>req</code>, sem <code>res</code>, sem <code>JSON.stringify</code> em nenhum ponto.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:erro: desconto invalido">
+<p class="try-task"><strong>Missão:</strong> o serviço abaixo aceita qualquer percentual e calcula até um
+desconto de 80%. Ponha a validação de faixa (0 a 50) no serviço, para a saída ser
+<code>erro: desconto invalido</code> e depois <code>total: 26.91</code>.</p>
+<pre class="net">
+function criarServico() {
+  return {
+    total(preco, percentual) {
+      return Number((preco * (1 - percentual / 100)).toFixed(2));
+    },
+  };
+}
+
+const servico = criarServico();
+for (const p of [80, 10]) {
+  try { console.log('total: ' + servico.total(29.9, p)); }
+  catch (e) { console.log('erro: ' + e.message); }
+}
+</pre>
+<pre class="out">
+total: 5.98
+total: 26.91
+</pre>
+<pre class="solucao">
+function criarServico() {
+  return {
+    total(preco, percentual) {
+      if (!(percentual &gt;= 0 &amp;&amp; percentual &lt;= 50)) throw new Error('desconto invalido');
+      return Number((preco * (1 - percentual / 100)).toFixed(2));
+    },
+  };
+}
+
+const servico = criarServico();
+for (const p of [80, 10]) {
+  try { console.log('total: ' + servico.total(29.9, p)); }
+  catch (e) { console.log('erro: ' + e.message); }
+}
+</pre>
+</div>
+
+<h2>4. A rota: traduzir HTTP</h2>
+<p>A camada de cima faz três coisas e só três: lê o que chegou, chama o serviço, escreve a resposta. Ela não
+calcula nada:</p>
+<pre class="term">function criarRepositorio() {
+  return { porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca', preco: 29.9 } })[id] };
+}
+
+function criarServico(repositorio) {
+  return {
+    buscar(id) {
+      const p = repositorio.porId(id);
+      if (!p) throw Object.assign(new Error('produto nao encontrado'), { status: 404 });
+      return p;
+    },
+  };
+}
+
+function criarRotas(servico) {
+  return function atender(req, res) {
+    const id = req.url.split('/')[2];
+    try {
+      const produto = servico.buscar(id);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(produto));
+    } catch (erro) {
+      res.writeHead(erro.status || 500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ erro: erro.message }));
+    }
+  };
+}
+
+function pedidoFalso(url) {
+  const res = { status: 0, corpo: '', writeHead(s) { this.status = s; }, end(c) { this.corpo = c; } };
+  criarRotas(criarServico(criarRepositorio()))({ url }, res);
+  return res;
+}
+
+const ok = pedidoFalso('/produtos/1');
+console.log(ok.status + ' ' + ok.corpo);
+const naoAchou = pedidoFalso('/produtos/9');
+console.log(naoAchou.status + ' ' + naoAchou.corpo);
+console.log('nenhum servidor foi aberto');
+
+$ node rotas.js
+200 {"id":1,"nome":"Caneca","preco":29.9}
+404 {"erro":"produto nao encontrado"}
+nenhum servidor foi aberto</pre>
+<p>A rota é testável do mesmo jeito que o serviço, porque o <code>req</code> e o <code>res</code> aqui são
+objetos de mentira com o mínimo necessário: uma <code>url</code>, um <code>writeHead</code> que guarda o status
+e um <code>end</code> que guarda o corpo. Nenhuma porta foi aberta, e o teste roda em milissegundos.</p>
+<p>Repare no <code>erro.status || 500</code>: o serviço decidiu que produto ausente é 404 e desconto inválido é
+400; a rota só transporta a decisão. Erro sem <code>status</code> é bug de programação e vira 500 — o que
+também é uma decisão, tomada uma vez, em um lugar.</p>
+
+<h2>5. Juntando as três na partida</h2>
+<p>Em produção, alguém precisa ligar as camadas. Isso acontece uma vez, no arquivo que sobe o servidor, e o
+resto do código só recebe o que já está montado:</p>
+<pre class="term">const http = require('node:http');
+
+function criarRepositorio() {
+  const produtos = new Map([
+    [1, { id: 1, nome: 'Caneca', preco: 29.9 }],
+    [2, { id: 2, nome: 'Prato', preco: 45 }],
+  ]);
+  return { porId: (id) =&gt; produtos.get(Number(id)), listar: () =&gt; [...produtos.values()] };
+}
+
+function criarServico(repositorio) {
+  function buscar(id) {
+    const p = repositorio.porId(id);
+    if (!p) throw Object.assign(new Error('produto nao encontrado'), { status: 404 });
+    return p;
+  }
+  return { listar: () =&gt; repositorio.listar(), buscar };
+}
+
+function criarRotas(servico) {
+  return (req, res) =&gt; {
+    const partes = req.url.split('/').filter(Boolean);
+    try {
+      const dados = partes.length === 1 ? servico.listar() : servico.buscar(partes[1]);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(dados));
+    } catch (erro) {
+      res.writeHead(erro.status || 500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ erro: erro.message }));
+    }
+  };
+}
+
+const rotas = criarRotas(criarServico(criarRepositorio()));
+const servidor = http.createServer(rotas);
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos/2', '/produtos/9']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho + ' -&gt; ' + r.status + ' ' + (await r.text()));
+  }
+  servidor.close();
+});
+
+$ node app.js
+/produtos -> 200 [{"id":1,"nome":"Caneca","preco":29.9},{"id":2,"nome":"Prato","preco":45}]
+/produtos/2 -> 200 {"id":2,"nome":"Prato","preco":45}
+/produtos/9 -> 404 {"erro":"produto nao encontrado"}</pre>
+<p>Três camadas, um servidor, três respostas coerentes. A linha da montagem é a única que conhece as três
+peças ao mesmo tempo; as outras conhecem só a de baixo. Essa direção única — rota chama serviço, serviço chama
+repositório — é o que mantém o desenho legível depois de cem rotas.</p>
+<p>Se amanhã o banco entrar no lugar do <code>Map</code>, muda o <code>criarRepositorio</code> e nada mais. Se
+a regra de desconto mudar, muda o serviço e as três rotas passam a concordar. Esse é o teste real de uma
+camada: mudar uma coisa e o resto continuar compilando.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a regra copiada em duas rotas</strong>
+<p>A mesma regra com um sinal trocado produz dois preços para o mesmo produto:</p>
+<pre class="term">const TABELA = { caneca: 29.9, prato: 45.0 };
+
+function rotaVitrine(produto, percentual) {
+  const preco = TABELA[produto];
+  const desconto = percentual &gt; 20 ? 0.10 : 0.05;      // regra copiada aqui
+  return (preco * (1 - desconto)).toFixed(2);
+}
+
+function rotaCarrinho(produto, percentual) {
+  const preco = TABELA[produto];
+  const desconto = percentual &gt;= 20 ? 0.10 : 0.05;     // cópia com &gt;= em vez de &gt;
+  return (preco * (1 - desconto)).toFixed(2);
+}
+
+console.log('vitrine com 20%: ' + rotaVitrine('caneca', 20));
+console.log('carrinho com 20%: ' + rotaCarrinho('caneca', 20));
+
+$ node duplicada.js
+vitrine com 20%: 28.40
+carrinho com 20%: 26.91</pre>
+<p>Um real e quarenta e nove de diferença no mesmo produto, e nenhum erro no log. Com a regra no serviço, a
+diferença não teria como existir: as duas rotas chamariam o mesmo método.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o serviço que conhece <code>req</code></strong>
+<p>Se o serviço lê <code>req.headers</code>, ele deixa de ser testável sozinho — e o teste passa a precisar
+fingir HTTP:</p>
+<pre class="term">function criarServico(repositorio) {
+  return {
+    listar(req) {
+      const loja = req.headers['x-loja'];       // o serviço sabe o que é um req
+      return repositorio.listar().filter((p) =&gt; p.loja === loja);
+    },
+  };
+}
+
+const repositorio = { listar: () =&gt; [{ id: 1, nome: 'Caneca', loja: 'centro' }] };
+const servico = criarServico(repositorio);
+
+console.log('com req de verdade: ' + servico.listar({ headers: { 'x-loja': 'centro' } }).length);
+try {
+  console.log('sem req: ' + servico.listar().length);
+} catch (e) {
+  console.log('sem req: ' + e.message);
+}
+
+$ node acoplado.js
+com req de verdade: 1
+sem req: Cannot read properties of undefined (reading 'headers')</pre>
+<p>O serviço virou uma função que só funciona se alguém montar um objeto parecido com <code>req</code>. A
+correção é a rota extrair o valor e passar o dado: <code>servico.listar(loja)</code>. O serviço volta a
+trabalhar com string, e o teste volta a ser uma linha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: ausência que vira 200</strong>
+<p>Sem a checagem no serviço, o repositório devolve <code>undefined</code> e a rota responde sucesso com corpo
+vazio:</p>
+<pre class="term">const repositorio = { porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca' } })[id] };
+const servico = { buscar: (id) =&gt; repositorio.porId(id) };      // sem checar
+
+const res = { status: 0, corpo: '', writeHead(s) { this.status = s; }, end(c) { this.corpo = c; } };
+res.writeHead(200);
+res.end(JSON.stringify(servico.buscar(9)));
+console.log('status: ' + res.status);
+console.log('corpo: ' + JSON.stringify(res.corpo));
+
+$ node ausente.js
+status: 200
+corpo: undefined</pre>
+<p>Um <code>200</code> com corpo vazio faz o cliente achar que o produto existe e está sem dados — pior que um
+erro, porque não gera alerta. A regra “produto precisa existir” pertence ao serviço, e ela precisa lançar
+<code>404</code>: a ausência é uma resposta, não um vazio.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a camada de baixo chamando a de cima</strong>
+<p>Quando o repositório precisa do serviço para formatar a resposta, ou o serviço importa a rota para montar o
+erro, as três camadas viram uma só — e voltam os problemas do começo. A regra é direção única: rota conhece
+serviço, serviço conhece repositório, e ninguém olha para cima. Se a camada de baixo precisar de algo de cima,
+o desenho está errado: o dado deveria ter sido passado por parâmetro, como o repositório é passado ao serviço.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada camada pode saber</caption>
+<thead>
+<tr><th>Camada</th><th>Sabe</th><th>Não sabe</th><th>Teste</th></tr>
+</thead>
+<tbody>
+<tr><td>rota</td><td><code>req</code>, <code>res</code>, status</td><td>regra de desconto</td><td>com <code>req</code>/<code>res</code> falsos</td></tr>
+<tr><td>serviço</td><td>regras da loja, erros com status</td><td><code>req</code>, <code>res</code>, SQL</td><td><code>assert</code> direto</td></tr>
+<tr><td>repositório</td><td>onde os dados estão</td><td>HTTP, regra de negócio</td><td>com dados de memória</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>dois preços para o mesmo produto</td><td>regra copiada em mais de uma rota</td><td>regra no serviço</td></tr>
+<tr><td>teste da regra precisa de servidor</td><td>regra mora na rota</td><td>mover para o serviço</td></tr>
+<tr><td>serviço só funciona com <code>req</code> montado</td><td>acoplamento com HTTP</td><td>receber o dado, não o pedido</td></tr>
+<tr><td><code>200</code> com corpo vazio</td><td>ausência não tratada</td><td>lançar <code>404</code> no serviço</td></tr>
+<tr><td>erro sempre <code>500</code></td><td>erro sem código de negócio</td><td>anexar <code>status</code> ao erro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde fica cada coisa</caption>
+<thead>
+<tr><th>Pergunta</th><th>Camada</th></tr>
+</thead>
+<tbody>
+<tr><td>qual é o preço do produto 2?</td><td>repositório</td></tr>
+<tr><td>posso dar 80% de desconto?</td><td>serviço</td></tr>
+<tr><td>qual status devolver quando não existe?</td><td>serviço decide, rota escreve</td></tr>
+<tr><td>o corpo é JSON ou texto?</td><td>rota</td></tr>
+<tr><td>como o banco conecta?</td><td>montagem, na partida</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a linha que liga as três camadas na partida:
+<code>const rotas = criarRotas(<input data-answer="criarServico(criarRepositorio())|criarServico">);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual propriedade do erro a rota lê para escolher o status?
+<code>erro.<input data-answer="status"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Quem deve decidir que produto inexistente é <code>404</code>?</p>
+<label><input type="radio" name="q1"> O repositório, que não achou o registro</label>
+<label><input type="radio" name="q1"> O banco de dados</label>
+<label><input type="radio" name="q1"> O serviço, que conhece a regra e anexa o status ao erro</label>
+<label><input type="radio" name="q1"> O <code>fetch</code> do cliente</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Por que o serviço não deve receber <code>req</code>?</p>
+<label><input type="radio" name="q2"> Porque <code>req</code> é grande demais</label>
+<label><input type="radio" name="q2"> Porque amarra a regra ao HTTP e obriga o teste a fingir um pedido</label>
+<label><input type="radio" name="q2"> Porque o Node proíbe passar <code>req</code> adiante</label>
+<label><input type="radio" name="q2"> Porque <code>req</code> não tem os headers</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que o repositório devolve quando não encontra?</p>
+<label><input type="radio" name="q3"> <code>undefined</code>: a ausência é dado, não erro</label>
+<label><input type="radio" name="q3"> Um erro <code>404</code> pronto</label>
+<label><input type="radio" name="q3"> Uma resposta HTTP vazia</label>
+<label><input type="radio" name="q3"> <code>null</code> com <code>status</code></label>
+</div>
+
+<h2>Missão final: transformar vazio em <code>404</code></h2>
+<p>O programa abaixo responde <code>200</code> com corpo vazio quando o produto não existe. Faça a busca lançar
+um erro com <code>status 404</code> e a resposta virar <code>status: 404</code> com a mensagem.</p>
+<div class="trynode" data-modo="js" data-goal="texto:status: 404">
+<p class="try-task"><strong>Missão:</strong> trate a ausência no serviço e faça a segunda linha da saída ser
+<code>status: 404 corpo: {"erro":"produto nao encontrado"}</code>.</p>
+<pre class="net">
+const repositorio = { porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca' } })[id] };
+
+function buscar(id) {
+  return repositorio.porId(id);
+}
+
+function responder(id) {
+  return { status: 200, corpo: JSON.stringify(buscar(id)) };
+}
+
+for (const id of [1, 9]) {
+  const r = responder(id);
+  console.log('status: ' + r.status + ' corpo: ' + r.corpo);
+}
+</pre>
+<pre class="out">
+status: 200 corpo: {"id":1,"nome":"Caneca"}
+status: 200 corpo: undefined
+</pre>
+<pre class="solucao">
+const repositorio = { porId: (id) =&gt; ({ 1: { id: 1, nome: 'Caneca' } })[id] };
+
+function buscar(id) {
+  const p = repositorio.porId(id);
+  if (!p) throw Object.assign(new Error('produto nao encontrado'), { status: 404 });
+  return p;
+}
+
+function responder(id) {
+  try {
+    return { status: 200, corpo: JSON.stringify(buscar(id)) };
+  } catch (e) {
+    return { status: e.status || 500, corpo: JSON.stringify({ erro: e.message }) };
+  }
+}
+
+for (const id of [1, 9]) {
+  const r = responder(id);
+  console.log('status: ' + r.status + ' corpo: ' + r.corpo);
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Rota que calcula regra não se testa e não se muda: cada cópia vira uma regra diferente.</li>
+  <li>Repositório guarda e busca, devolve <code>undefined</code> quando não acha e não fala HTTP.</li>
+  <li>Serviço aplica as regras, recebe o repositório por parâmetro e anexa <code>status</code> aos erros.</li>
+  <li>Rota traduz: lê <code>req</code>, chama serviço, escreve status e corpo; erro sem status é 500.</li>
+  <li>Com <code>req</code> e <code>res</code> falsos, a rota também é testável sem abrir porta.</li>
+  <li>A montagem acontece uma vez, na partida: <code>criarRotas(criarServico(criarRepositorio()))</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,509 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream de leitura | Guia Node.js</title>
+<meta name="description" content="Stream de leitura no Node.js com a saída real: createReadStream, os eventos data, end, close e error, pedaços de 64 KB, Buffer.concat e o acento partido entre pedaços.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Stream de <span class="hl">leitura</span></h1>
+<p class="intro">O catálogo da Ana começou com três produtos e hoje tem cinco mil linhas. O programa que
+somava os preços lia o arquivo inteiro com <code>readFileSync</code> e funcionava — até o dia em que o
+arquivo deixou de caber confortavelmente na memória, e o servidor começou a engasgar. O conserto não foi
+comprar máquina: foi parar de carregar tudo. Nesta aula você vai ler um arquivo aos pedaços com
+<code>createReadStream</code>, entender de onde vêm os 64 KB de cada pedaço e por que quase todo texto
+"corrompido" que aparece por aí é um acento cortado no meio.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>readFile</code> carrega o arquivo todo e um stream não.</li>
+  <li><code>createReadStream</code> e o evento <code>data</code>, com pedaços de 64 KB.</li>
+  <li>O evento <code>end</code>: onde ficam as contas que só fazem sentido no fim.</li>
+  <li>Juntar os pedaços com <code>Buffer.concat</code> e conferir o total.</li>
+  <li>Processar linha a linha sem guardar o arquivo na memória.</li>
+  <li>O acento partido entre dois pedaços — e a ordem certa de converter.</li>
+  <li>Os eventos <code>close</code> e <code>error</code>, e o que acontece quando ninguém escuta.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira do supermercado</h2>
+<p>Ler um arquivo com <code>readFile</code> é como pedir ao fornecedor que traga o caminhão inteiro para
+dentro da loja: só começa a descarregar quando tudo chegou, e o pátio precisa caber o caminhão. Ler com
+stream é a <strong>esteira</strong>: as caixas vão passando uma a uma, e quem está no caixa trabalha enquanto
+as próximas ainda estão no caminhão. A loja nunca guarda o caminhão todo — guarda a caixa que está na frente
+dela.</p>
+<p>O tamanho da caixa não é escolha sua: o Node entrega os pedaços em blocos de <strong>64 KB</strong>
+(65.536 bytes), o valor padrão do <code>highWaterMark</code>. Um arquivo de 88 KB chega em dois pedaços: um
+cheio e um com o resto. Um de 1 KB chega em um pedaço só. Você nunca pede o tamanho na mão; só recebe o que
+chegou e trata.</p>
+<p>E aqui está a parte que separa quem leu de quem só copiou: <strong>os pedaços não respeitam a estrutura do
+texto</strong>. Eles cortam onde o disco manda, e o corte pode cair no meio de uma palavra, de uma linha ou de
+uma letra acentuada (que ocupa dois bytes). Por isso a regra da aula: conte dentro do pedaço, mas
+<strong>julgue no fim</strong> — e converta para texto só depois de juntar, quando o texto precisa estar
+inteiro.</p>
+
+<h2>1. O problema: o arquivo inteiro na memória</h2>
+<p>O programa gera o catálogo de teste — cinco mil linhas — e lê com <code>readFileSync</code>. As duas medidas
+saem do próprio arquivo:</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const texto = fs.readFileSync('dados/catalogo.csv', 'utf8');
+console.log('arquivo: ' + fs.statSync('dados/catalogo.csv').size + ' bytes');
+console.log('texto na memória: ' + texto.length + ' caracteres');
+
+$ node app.js
+arquivo: 88907 bytes
+texto na memória: 88907 caracteres</pre>
+<p>88.907 caracteres na memória de uma vez, mais o Buffer intermediário que o <code>readFileSync</code> cria
+antes de converter. Em 88 KB ninguém sente. Multiplique por um log de 2 GB e o processo morre com
+<code>JavaScript heap out of memory</code> — e morre depois de ter trabalhado bastante, porque a leitura só
+termina quando o arquivo inteiro chegou.</p>
+<p>A pergunta que decide o resto: você precisa do arquivo <em>inteiro</em> ao mesmo tempo? Para somar preços,
+contar linhas ou procurar um pedido, não. Para aplicar um <code>JSON.parse</code>, sim — e aí o problema é o
+formato, não a leitura. Stream serve para o primeiro caso.</p>
+
+<h2>2. <code>createReadStream</code>: os pedaços chegando</h2>
+<p>O stream é um objeto que emite eventos. A cada pedaço que chega, ele emite <code>data</code> com um
+<code>Buffer</code>; no fim, emite <code>end</code>. O programa abaixo só imprime o tamanho de cada pedaço:</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; console.log('pedaço de ' + pedaco.length + ' bytes'));
+s.on('end', () =&gt; console.log('acabou'));
+
+$ node app.js
+pedaço de 65536 bytes
+pedaço de 23371 bytes
+acabou</pre>
+<p>Dois pedaços, 65.536 e 23.371 bytes — a soma dá os 88.907 do arquivo. O primeiro é o bloco cheio de 64 KB;
+o segundo é o que sobrou. Se o arquivo tivesse 200 KB, seriam quatro pedaços: três de 64 KB e um com o
+resto.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fs.createReadStream(caminho)</code></dt>
+  <dd>Cria o stream e começa a abrir o arquivo. Devolve um objeto que emite eventos; não devolve o conteúdo.
+  Aceita opções úteis, como <code>{ encoding: 'utf8' }</code> e <code>{ highWaterMark: 1024 }</code>.</dd>
+  <dt data-n="2"><code>.on('data', fn)</code></dt>
+  <dd>Registra a função que roda a cada pedaço. O primeiro argumento é sempre um <code>Buffer</code> — a
+  menos que você tenha pedido <code>encoding</code>. É o evento que liga a torneira: sem ouvinte de
+  <code>data</code>, o arquivo não é lido.</dd>
+  <dt data-n="3"><code>pedaco.length</code></dt>
+  <dd>Bytes do pedaço, não caracteres do texto. É o número que você soma para saber quanto já veio.</dd>
+  <dt data-n="4"><code>.on('end', fn)</code></dt>
+  <dd>Roda uma vez, quando não há mais nada a ler. É o lugar do total, do resumo, da média — de tudo o que só
+  faz sentido com o arquivo completo.</dd>
+</dl>
+
+<h2>3. O fim: <code>end</code> e a conta final</h2>
+<p>Contar dentro do <code>data</code> e imprimir lá dentro dá números parciais, porque o <code>data</code>
+roda uma vez por pedaço. O total é assunto do <code>end</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const pedacos = [];
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; pedacos.push(pedaco));
+s.on('end', () =&gt; {
+  const tudo = Buffer.concat(pedacos);
+  console.log('total: ' + tudo.length + ' bytes em ' + pedacos.length + ' pedaços');
+  console.log('linhas: ' + tudo.toString().trim().split('\n').length);
+});
+
+$ node app.js
+total: 88907 bytes em 2 pedaços
+linhas: 5001</pre>
+<p>Juntar os pedaços com <code>Buffer.concat</code> devolve o arquivo inteiro — o que parece anular a
+vantagem do stream, e anula mesmo se você fizer isso com 2 GB. Aqui vale porque o programa precisa do texto
+completo; a conta de linhas é só a desculpa. Repare nas 5.001 linhas: são os 5.000 produtos mais o
+cabeçalho <code>produto;preco</code>, que não é um produto.</p>
+<p>Se você não precisa do arquivo inteiro de uma vez, não junte: some, conte, filtre e jogue o pedaço fora.
+É a próxima seção.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:total: 88907 bytes em 2 pedaços;;nao:parcial">
+<p class="try-task"><strong>Missão:</strong> o programa imprime um parcial a cada pedaço. Guarde os pedaços em
+um array e, no evento <code>end</code>, junte com <code>Buffer.concat</code> e imprima uma linha só:
+<code>total: 88907 bytes em 2 pedaços</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+let total = 0;
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; {
+  total += pedaco.length;
+  console.log('parcial: ' + total + ' bytes');
+});
+</pre>
+<pre class="out">
+parcial: 65536 bytes
+parcial: 88907 bytes
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const pedacos = [];
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; pedacos.push(pedaco));
+s.on('end', () =&gt; {
+  const tudo = Buffer.concat(pedacos);
+  console.log('total: ' + tudo.length + ' bytes em ' + pedacos.length + ' pedaços');
+});
+</pre>
+</div>
+
+<h2>4. Contar sem guardar: o pedaço que serve e vai embora</h2>
+<p>O catálogo da Ana tem uma linha por produto, e o programa precisa do total em reais. Ele não guarda pedaço
+nenhum: converte, separa as linhas, soma e descarta.</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+let linhas = 0, soma = 0, resto = '';
+
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; {
+  const partes = (resto + pedaco.toString()).split('\n');
+  resto = partes.pop();
+  for (const linha of partes) {
+    const preco = Number(linha.split(';')[1]);
+    if (Number.isNaN(preco)) continue;
+    linhas++;
+    soma += preco;
+  }
+});
+s.on('end', () =&gt; {
+  console.log('linhas: ' + linhas);
+  console.log('soma: R$ ' + soma.toFixed(2));
+});
+
+$ node app.js
+linhas: 5000
+soma: R$ 99500.00</pre>
+<p>O <code>resto</code> é a peça que ninguém imagina no começo: o pedaço pode terminar no meio de uma linha, e
+uma linha pela metade não pode ser contada. A solução é guardar a última parte — que pode estar incompleta — e
+colá-la no pedaço seguinte. O <code>pop()</code> tira exatamente essa última, e a próxima volta começa com
+ela.</p>
+<p>O <code>Number.isNaN</code> descarta o cabeçalho: <code>Number('preco')</code> é <code>NaN</code>, e
+<code>NaN</code> contaminaria a soma inteira. Cinco mil linhas, R$ 99.500,00 — sem o arquivo inteiro na
+memória em momento nenhum.</p>
+
+<h2>5. O acento partido entre dois pedaços</h2>
+<p>Aqui está o defeito que dá fama injusta ao Node. O programa grava um arquivo em que o <code>é</code>
+começa exatamente no último byte do primeiro pedaço, e lê convertendo <strong>cada pedaço</strong> para texto
+antes de juntar:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('dados/aviso.txt', 'a'.repeat(65535) + 'é fim\n');
+
+const pedacos = [];
+const s = fs.createReadStream('dados/aviso.txt');
+s.on('data', (pedaco) =&gt; pedacos.push(pedaco));
+s.on('end', () =&gt; {
+  console.log('pedaço 1 termina com: ' + JSON.stringify(pedacos[0].subarray(-4).toString()));
+  console.log('pedaço 2 começa com: ' + JSON.stringify(pedacos[1].subarray(0, 4).toString()));
+  console.log('juntando antes: ' + JSON.stringify(Buffer.concat(pedacos).subarray(-9).toString()));
+});
+
+$ node app.js
+pedaço 1 termina com: "aaa�"
+pedaço 2 começa com: "� fi"
+juntando antes: "aaé fim\n"</pre>
+<p>O <code>é</code> ocupa dois bytes: <code>0xc3</code> e <code>0xa9</code>. O primeiro pedaço terminou com o
+<code>0xc3</code> e o segundo começou com o <code>0xa9</code>. Nenhum dos dois sozinho é uma letra válida, e o
+decodificador troca cada um por <code>�</code>. Juntando os <em>bytes</em> e convertendo no fim, o
+<code>é</code> aparece inteiro — porque aí os dois bytes estão juntos de novo.</p>
+<p>A regra, então: <strong>bytes até o fim, texto só depois</strong>. Se você precisa converter durante a
+leitura, use <code>{ encoding: 'utf8' }</code> na criação do stream: aí é o próprio stream que junta os bytes
+quebrados antes de te entregar a string, e o acento não parte. O que não funciona é converter um pedaço por
+vez com <code>toString()</code>.</p>
+<p>O <code>subarray(-4)</code> com número negativo conta do fim, como no <code>slice</code> de string: pega
+os quatro últimos bytes. Ele é útil para inspecionar a fronteira de um pedaço sem imprimir 64 KB.</p>
+
+<h2>6. O ciclo de vida: <code>data</code>, <code>end</code>, <code>close</code> e <code>error</code></h2>
+<p>Um stream de leitura passa por quatro eventos, e cada um tem o seu lugar. O programa registra os quatro no
+mesmo objeto:</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const s = fs.createReadStream('dados/catalogo.csv');
+let pedacos = 0;
+s.on('data', () =&gt; { pedacos++; });
+s.on('end', () =&gt; console.log('evento end depois de ' + pedacos + ' pedaços'));
+s.on('close', () =&gt; console.log('evento close: arquivo fechado'));
+s.on('error', (e) =&gt; console.log('evento error: ' + e.code));
+
+$ node app.js
+evento end depois de 2 pedaços
+evento close: arquivo fechado</pre>
+<p><code>data</code> chegou duas vezes, <code>end</code> fechou a leitura e <code>close</code> avisou que o
+descritor do arquivo foi liberado. O <code>error</code> não apareceu porque não houve erro — mas ele precisa
+estar registrado <em>sempre</em>. Evento <code>error</code> sem ouvinte não é ignorado: no Node ele derruba o
+processo, do mesmo jeito que um <code>throw</code>.</p>
+<p>Essa é a diferença de um stream para uma função: a função devolve o resultado, o stream <em>avisa</em>. Quem
+não registra o aviso não fica sabendo — e quem registra só o <code>data</code> perde o fim, o erro e o
+fechamento.</p>
+
+<h2>Formas diferentes de ler o mesmo arquivo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual leitura usar</caption>
+<thead>
+<tr><th>Forma</th><th>Memória</th><th>O programa espera?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>readFileSync</code></td><td>o arquivo todo</td><td>sim</td><td>arquivo pequeno, script de uma vez</td></tr>
+<tr><td><code>await readFile</code></td><td>o arquivo todo</td><td>não</td><td>arquivo pequeno, código <code>async</code></td></tr>
+<tr><td><code>createReadStream</code></td><td>64 KB por vez</td><td>não</td><td>arquivo grande, log, CSV, upload</td></tr>
+<tr><td>stream com <code>{ encoding }</code></td><td>64 KB por vez</td><td>não</td><td>texto em que o acento não pode partir</td></tr>
+</tbody>
+</table>
+</div>
+<p>No Node de verdade existem ainda o <code>readline</code> (leitura linha por linha, com
+<code>for await</code>) e o <code>pipeline</code>, que junta leitura, transformação e escrita em uma chamada
+só; os dois aparecem nas aulas de <a href="stream-escrita.html">Stream de escrita</a> e
+<a href="pipe.html">pipe</a>. Nesta caixa, o caminho é o <code>createReadStream</code> com eventos.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o arquivo não existe</strong>
+<p>Sem o <code>error</code> registrado, o programa não tem como saber que o arquivo faltou — e o erro chega
+como exceção, não como evento.</p>
+<pre class="term">const fs = require('node:fs');
+const s = fs.createReadStream('dados/vendas.csv');
+s.on('error', (e) =&gt; console.log('erro no stream: ' + e.code));
+s.on('data', () =&gt; console.log('pedaço'));
+
+$ node app.js
+Error: ENOENT: no such file or directory, open '/home/ana/loja/dados/vendas.csv'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:14)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Nesta caixa o <code>createReadStream</code> abre o arquivo na hora: quando ele não existe, o erro é lançado
+antes de qualquer evento, e o <code>.on('error')</code> nem chega a ser registrado. No Node de verdade o
+stream é devolvido na hora e o erro chega <em>depois</em>, pelo evento <code>error</code> — por isso o
+<code>.on('error')</code> é obrigatório nos dois mundos. Como consertar: registrar o
+<code>error</code> sempre e, quando o arquivo é opcional, conferir com
+<code>fs.existsSync</code> antes de abrir.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o total impresso dentro do <code>data</code></strong>
+<p>O resultado parece certo quando o arquivo cabe em um pedaço só — e errado no dia em que cresce.</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+let total = 0;
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; {
+  total += pedaco.length;
+  console.log('já li ' + total + ' bytes');
+});
+
+$ node app.js
+já li 65536 bytes
+já li 88907 bytes</pre>
+<p>Duas linhas em vez de uma, e a primeira está errada como resposta: 65.536 é só o primeiro pedaço. Como
+consertar: acumular no <code>data</code> e imprimir no <code>end</code>. A regra vale para média, contagem,
+maior valor — tudo o que depende do arquivo inteiro mora no <code>end</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o stream que ninguém lê</strong>
+<p>Criar o stream sem registrar <code>data</code> não dá erro e não lê nada. O programa termina como se
+estivesse tudo bem.</p>
+<pre class="term">const fs = require('node:fs');
+const s = fs.createReadStream('dados/produtos.json');
+console.log('stream criado');
+
+$ node app.js
+stream criado
+« nenhum pedaço foi lido: sem ouvinte de data, a torneira fica fechada</pre>
+<p>O stream nasce em modo pausado: ele só puxa dados quando alguém pede, e quem pede é o ouvinte de
+<code>data</code> (ou um <code>pipe</code>). Sem ouvinte, o programa termina em silêncio. Como consertar:
+registrar o <code>data</code> antes de qualquer coisa — a ordem das linhas importa, o ouvinte tem de existir
+antes de o primeiro pedaço chegar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a linha contada duas vezes</strong>
+<p>Um pedaço pode terminar no meio de uma linha. Contando linha por pedaço, a linha partida vira duas.</p>
+<pre class="term">const fs = require('node:fs');
+
+const csv = ['produto;preco'];
+for (let i = 1; i &lt;= 5000; i++) csv.push('Produto ' + i + ';19.9');
+fs.writeFileSync('dados/catalogo.csv', csv.join('\n') + '\n');
+
+const s = fs.createReadStream('dados/catalogo.csv');
+s.on('data', (pedaco) =&gt; {
+  const linhas = pedaco.toString().trim().split('\n');
+  console.log('pedaço com ' + linhas.length + ' linhas; última: ' + JSON.stringify(linhas[linhas.length - 1]));
+});
+
+$ node app.js
+pedaço com 3703 linhas; última: "Produto 370"
+pedaço com 1299 linhas; última: "Produto 5000;19.9"</pre>
+<p>A última "linha" do primeiro pedaço é <code>"Produto 370"</code>, cortada no meio: o pedaço seguinte começa
+com <code>"0;19.9"</code> e a contagem fecha uma linha a mais. Como consertar: guardar a última parte
+incompleta em uma variável e colar no pedaço seguinte — o <code>resto</code> da seção 4.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada peça faz</caption>
+<thead>
+<tr><th>Peça</th><th>O que é</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.createReadStream(p)</code></td><td>o stream</td><td>abre o arquivo e emite eventos</td></tr>
+<tr><td><code>data</code></td><td>um pedaço chegou</td><td>Buffer, ou string com <code>encoding</code>; 64 KB por padrão</td></tr>
+<tr><td><code>end</code></td><td>acabou</td><td>roda uma vez; lugar dos totais</td></tr>
+<tr><td><code>close</code></td><td>arquivo liberado</td><td>depois do <code>end</code></td></tr>
+<tr><td><code>error</code></td><td>algo falhou</td><td>sem ouvinte, derruba o processo</td></tr>
+<tr><td><code>{ encoding: 'utf8' }</code></td><td>pedaços como texto</td><td>o stream junta os bytes partidos antes de converter</td></tr>
+<tr><td><code>{ highWaterMark: 1024 }</code></td><td>tamanho do pedaço</td><td>1 KB em vez de 64 KB</td></tr>
+<tr><td><code>Buffer.concat(pedacos)</code></td><td>o arquivo inteiro</td><td>só quando o texto completo é necessário</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>�</code> no texto lido</td><td>pedaço convertido no meio de um acento</td><td><code>Buffer.concat</code> antes de <code>toString</code>, ou <code>encoding</code></td></tr>
+<tr><td>o total sai em duas linhas</td><td>impressão dentro do <code>data</code></td><td>imprimir no <code>end</code></td></tr>
+<tr><td>nada acontece</td><td>stream criado sem ouvinte de <code>data</code></td><td>registrar o ouvinte</td></tr>
+<tr><td>contagem de linhas maior que a real</td><td>linha partida entre pedaços</td><td>guardar o <code>resto</code></td></tr>
+<tr><td><code>ENOENT</code> ao criar o stream</td><td>caminho errado</td><td>conferir o caminho e tratar o erro</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual evento avisa que o arquivo terminou de ser lido?
+<code>s.on('<input data-answer="end">', ...)</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual evento entrega cada pedaço de 64 KB?
+<code>s.on('<input data-answer="data">', ...)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Um arquivo de 88.907 bytes lido com <code>createReadStream</code>, sem opções. Quantos
+eventos <code>data</code> acontecem?</p>
+<label><input type="radio" name="q1"> Um, com o arquivo inteiro</label>
+<label><input type="radio" name="q1"> Cinco, um por linha do começo</label>
+<label><input type="radio" name="q1"> Dois: um de 65.536 e um de 23.371 bytes</label>
+<label><input type="radio" name="q1"> Nenhum, porque falta o <code>end</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">2. Por que apareceu <code>�</code> no lugar de uma letra acentuada?</p>
+<label><input type="radio" name="q2"> Porque os dois bytes do acento foram convertidos em pedaços diferentes</label>
+<label><input type="radio" name="q2"> Porque o arquivo estava corrompido no disco</label>
+<label><input type="radio" name="q2"> Porque o Node não suporta acentos em UTF-8</label>
+<label><input type="radio" name="q2"> Porque faltou o evento <code>close</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O programa criou o stream e não imprimiu nada, sem erro. O que faltou?</p>
+<label><input type="radio" name="q3"> Um <code>try/catch</code> em volta do <code>createReadStream</code></label>
+<label><input type="radio" name="q3"> O ouvinte de <code>data</code>, que é quem liga a leitura</label>
+<label><input type="radio" name="q3"> Chamar <code>s.read()</code> manualmente</label>
+<label><input type="radio" name="q3"> Um <code>await</code> antes do <code>createReadStream</code></label>
+</div>
+
+<h2>Missão final: o acento que sobrevive</h2>
+<p>O arquivo abaixo tem um <code>é</code> exatamente na fronteira dos dois pedaços. O programa converte cada
+pedaço para texto antes de juntar, e o acento vira dois caracteres de substituição. Sua tarefa: juntar os
+<strong>bytes</strong> primeiro e converter o texto no fim, para a linha sair com
+<code>false</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:tem caractere de substituição: false;;nao:substituição: true">
+<p class="try-task"><strong>Missão:</strong> troque a conversão por pedaço por uma conversão só no fim:
+guarde os buffers em <code>pedacos</code>, faça <code>Buffer.concat(pedacos).toString()</code> e imprima
+<code>tem caractere de substituição: false</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.writeFileSync('dados/aviso.txt', 'a'.repeat(65535) + 'é fim\n');
+const partes = [];
+const s = fs.createReadStream('dados/aviso.txt');
+s.on('data', (pedaco) =&gt; partes.push(pedaco.toString()));
+s.on('end', () =&gt; {
+  const texto = partes.join('');
+  console.log('tem caractere de substituição: ' + texto.includes('\uFFFD'));
+});
+</pre>
+<pre class="out">
+tem caractere de substituição: true
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.writeFileSync('dados/aviso.txt', 'a'.repeat(65535) + 'é fim\n');
+const pedacos = [];
+const s = fs.createReadStream('dados/aviso.txt');
+s.on('data', (pedaco) =&gt; pedacos.push(pedaco));
+s.on('end', () =&gt; {
+  const texto = Buffer.concat(pedacos).toString();
+  console.log('tem caractere de substituição: ' + texto.includes('\uFFFD'));
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>readFile</code> carrega o arquivo inteiro; <code>createReadStream</code> entrega 64 KB por vez e serve para arquivo grande.</li>
+  <li>O evento <code>data</code> chega com um <code>Buffer</code> a cada pedaço; o <code>end</code> avisa que acabou.</li>
+  <li>Lugar de total, média e contagem é no <code>end</code>; imprimir dentro do <code>data</code> mostra resultado parcial.</li>
+  <li><code>Buffer.concat(pedacos)</code> reconstrói o arquivo quando o texto completo é necessário.</li>
+  <li>Para processar sem guardar nada, acumule no <code>data</code> e guarde a última linha incompleta no <code>resto</code>.</li>
+  <li>O acento partido aparece quando cada pedaço é convertido sozinho: junte os bytes antes de converter.</li>
+  <li>Stream sem ouvinte de <code>data</code> não lê nada, e <code>error</code> sem ouvinte derruba o processo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

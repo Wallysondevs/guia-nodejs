@@ -1,0 +1,562 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semver | Guia Node.js</title>
+<meta name="description" content="Semver no Node.js: major, minor e patch, comparar versões com números em vez de texto, as faixas ^ e ~, o caso 0.x, pré-release e o que o npm grava no package.json.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Semver</span>: a vida em três números</h1>
+<p class="intro">A Ana instalou o <code>picocolors</code> uma vez e o <code>package.json</code> ficou com
+<code>"picocolors": "^1.0.0"</code>. Semanas depois, o programa dela começou a se comportar diferente sem
+ninguém tocar em nada — o colega tinha rodado <code>npm install</code> e o npm trouxe a versão 1.4.2 no lugar da
+1.0.0. O acento circunflexo não era enfeite: era uma promessa de "qualquer versão dessa família serve". Nesta
+aula você vai entender os três números, aprender a compará-los como o npm compara e descobrir o que
+<code>^</code> e <code>~</code> aceitam — e o que eles deixam entrar sem pedir licença.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que significam <strong>major</strong>, <strong>minor</strong> e <strong>patch</strong> em <code>1.4.2</code>.</li>
+  <li>Como transformar uma versão em três números com uma expressão regular.</li>
+  <li>Por que comparar versão como texto dá errado, e como comparar direito.</li>
+  <li>O que <code>^1.2.3</code> aceita e o que <code>~1.2.3</code> aceita.</li>
+  <li>Por que <code>0.x</code> é tratado de forma mais fechada que <code>1.x</code>.</li>
+  <li>Onde o pré-release (<code>1.0.0-beta</code>) entra — e onde não entra.</li>
+  <li>O que o npm grava no <code>package.json</code> quando você instala.</li>
+</ul>
+</div>
+
+<h2>A ideia: o número da edição do livro</h2>
+<p>Um livro que vende bem ganha edições. A segunda edição corrige erros de digitação; a terceira acrescenta um
+capítulo; a quarta reescreve metade e muda a numeração das páginas. Quem compra "a 3ª edição" sabe o que espera;
+quem compra "a edição mais nova" aceita o risco. Versão de software é isso, com uma convenção que virou padrão:
+três números, e cada um conta um tipo de mudança.</p>
+<p>O primeiro número é o <strong>major</strong>: mudou quando a biblioteca quebra compatibilidade — o código que
+funcionava antes pode parar de funcionar. O segundo é o <strong>minor</strong>: mudou quando acrescentaram algo
+novo sem quebrar o que existia. O terceiro é o <strong>patch</strong>: mudou quando consertaram um defeito sem
+mudar nada de fora. <code>2.5.1</code> é a segunda família, com cinco funcionalidades novas desde o começo dela e
+um conserto desde a última.</p>
+<p>Com essa convenção, "aceitar qualquer 1.x" vira uma frase que dá para escrever num arquivo: <code>^1.0.0</code>.
+O problema é que essa frase é uma <em>promessa de terceiro</em>: o autor do pacote promete que 1.4.2 não quebra
+nada que a 1.0.0 fazia. Quando a promessa não é cumprida — e às vezes não é —, o programa quebra sozinho no dia
+em que alguém roda <code>npm install</code>. Por isso vale saber exatamente o que a faixa aceita.</p>
+
+<h2>1. O problema: a versão que veio sem ser pedida</h2>
+<p>O <code>package.json</code> da Ana dizia <code>^1.0.0</code> e continuou dizendo depois que a versão instalada
+mudou. O arquivo não é uma foto do que está instalado: é uma faixa do que é aceitável. Para ver as duas coisas
+lado a lado, o terminal é o melhor lugar:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0</pre>
+<p>Hoje a faixa e o instalado coincidem: pediu-se <code>^1.0.0</code> e veio 1.0.0, porque era a única versão
+que o registro tinha. Se existisse uma 1.4.2, o npm traria a 1.4.2 — e o <code>package.json</code> continuaria
+escrito <code>^1.0.0</code>. <strong>A faixa fica; a versão instalada anda.</strong> Entender essa separação é o
+que resolve o susto da Ana.</p>
+<p>Antes de discutir faixas, porém, é preciso saber ler o número. Uma versão é texto para quem olha e três
+inteiros para quem compara — e é essa diferença que o programa do próximo passo faz explicitamente.</p>
+
+<h2>2. <code>1.4.2</code> por dentro</h2>
+<p>A expressão regular separa os três números e a parte depois do hífen, que é o pré-release. Um programa curto
+mostra o resultado:</p>
+<pre class="term">function lerVersao(versao) {
+  const partes = String(versao).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!partes) return null;
+  return {
+    major: Number(partes[1]),
+    minor: Number(partes[2]),
+    patch: Number(partes[3]),
+    pre: partes[4] || ''
+  };
+}
+
+console.log(lerVersao('1.4.2'));
+console.log(lerVersao('0.2.0-beta.1'));
+console.log(lerVersao('2.0.0'));
+
+$ node ler.js
+{ major: 1, minor: 4, patch: 2, pre: '' }
+{ major: 0, minor: 2, patch: 0, pre: 'beta.1' }
+{ major: 2, minor: 0, patch: 0, pre: '' }</pre>
+<p>Três objetos, três versões. O <code>Number</code> é a parte que importa: sem ele, <code>'10'</code> e
+<code>'9'</code> seriam comparados como texto e <code>'10'</code> viria antes. Com número, 10 é maior que 9 —
+parece óbvio, e é a origem de metade dos bugs de versão.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>major</code></dt>
+  <dd>O primeiro número. Só muda quando a biblioteca quebra compatibilidade. É o número que você olha quando
+  quer saber se uma atualização é perigosa: <code>2.x</code> para <code>3.x</code> é sempre motivo de
+  leitura.</dd>
+  <dt data-n="2"><code>minor</code> e <code>patch</code></dt>
+  <dd>Funcionalidade nova e conserto. Nenhum dos dois deveria quebrar o que já funciona — é a promessa que
+  sustenta o <code>^</code>.</dd>
+  <dt data-n="3"><code>pre</code></dt>
+  <dd>O que vem depois do hífen: <code>beta.1</code>, <code>rc.2</code>. Pré-release é versão de teste, e por
+  padrão ela <strong>não</strong> entra em faixa nenhuma: <code>^1.0.0</code> não aceita
+  <code>2.0.0-beta</code>, e nem <code>1.1.0-beta</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:major 1, minor 4, patch 2">
+<p class="try-task"><strong>Missão:</strong> o programa imprime a versão inteira. Use a expressão regular para
+separar as partes e imprima <code>major 1, minor 4, patch 2</code>.</p>
+<pre class="net">
+const versao = '1.4.2';
+const partes = versao.match(/^(\d+)\.(\d+)\.(\d+)/);
+
+console.log(partes);
+</pre>
+<pre class="out">
+[ '1.4.2', '1', '4', '2' ]
+</pre>
+<pre class="solucao">
+const versao = '1.4.2';
+const partes = versao.match(/^(\d+)\.(\d+)\.(\d+)/);
+
+console.log('major ' + Number(partes[1]) + ', minor ' + Number(partes[2]) + ', patch ' + Number(partes[3]));
+</pre>
+</div>
+
+<h2>3. Comparar: por que texto não serve</h2>
+<pre class="term">const a = '1.9.0';
+const b = '1.10.0';
+
+console.log(a &gt; b);
+console.log('1.10.0' &gt; '1.9.0');
+
+$ node texto.js
+true
+false</pre>
+<p>Quem compara versão como texto erra na primeira dezena. <code>'1.9.0' &gt; '1.10.0'</code> é
+<code>true</code> em JavaScript, porque o nono caractere é <code>9</code> e o outro é <code>1</code>. O programa
+correto compara número por número, na ordem:</p>
+<pre class="term">function lerVersao(versao) {
+  const partes = String(versao).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!partes) return null;
+  return { major: Number(partes[1]), minor: Number(partes[2]), patch: Number(partes[3]), pre: partes[4] || '' };
+}
+
+function comparar(a, b) {
+  const A = lerVersao(a), B = lerVersao(b);
+  for (const campo of ['major', 'minor', 'patch']) {
+    if (A[campo] !== B[campo]) return A[campo] &lt; B[campo] ? -1 : 1;
+  }
+  if (A.pre === B.pre) return 0;
+  if (!A.pre) return 1;
+  if (!B.pre) return -1;
+  return A.pre &lt; B.pre ? -1 : 1;
+}
+
+const pares = [['1.2.3', '1.2.4'], ['1.9.0', '1.10.0'], ['1.0.0', '1.0.0-beta'], ['2.0.0', '10.0.0']];
+for (const [a, b] of pares) {
+  console.log(a + ' × ' + b + ' → ' + comparar(a, b));
+}
+
+$ node comparar.js
+1.2.3 × 1.2.4 → -1
+1.9.0 × 1.10.0 → -1
+1.0.0 × 1.0.0-beta → 1
+2.0.0 × 10.0.0 → -1</pre>
+<p>O retorno é o que o JavaScript usa em <code>sort</code>: <code>-1</code> quando o primeiro é menor,
+<code>1</code> quando é maior, <code>0</code> quando são iguais. O laço pelos três campos para no primeiro que
+diferir — é o mesmo jeito que se compara data por ano, mês e dia.</p>
+<p>A última linha do laço trata o pré-release: <code>1.0.0-beta</code> é <em>menor</em> que
+<code>1.0.0</code>. A versão de teste vem antes da versão final, sempre. É por isso que
+<code>1.0.0-beta</code> não pode ser "a mais nova": ela é a mais velha da família que vai estrear.</p>
+
+<h2>4. As faixas: o que <code>^</code> e <code>~</code> aceitam</h2>
+<p>Uma faixa é uma condição. <code>^1.2.3</code> quer dizer "de 1.2.3 até antes de 2.0.0";
+<code>~1.2.3</code> quer dizer "de 1.2.3 até antes de 1.3.0". Escrever essa condição em código é o que mostra,
+sem dúvida, o que entra e o que não entra:</p>
+<pre class="term">function lerVersao(versao) {
+  const partes = String(versao).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!partes) return null;
+  return { major: Number(partes[1]), minor: Number(partes[2]), patch: Number(partes[3]), pre: partes[4] || '' };
+}
+
+function comparar(a, b) {
+  const A = lerVersao(a), B = lerVersao(b);
+  for (const campo of ['major', 'minor', 'patch']) {
+    if (A[campo] !== B[campo]) return A[campo] &lt; B[campo] ? -1 : 1;
+  }
+  if (A.pre === B.pre) return 0;
+  if (!A.pre) return 1;
+  if (!B.pre) return -1;
+  return A.pre &lt; B.pre ? -1 : 1;
+}
+
+function satisfaz(versao, faixa) {
+  const alvo = lerVersao(versao);
+  if (faixa.charAt(0) === '^') {
+    const base = lerVersao(faixa.slice(1));
+    if (comparar(versao, faixa.slice(1)) &lt; 0) return false;
+    if (base.major &gt; 0) return alvo.major === base.major;
+    if (base.minor &gt; 0) return alvo.major === 0 &amp;&amp; alvo.minor === base.minor;
+    return comparar(versao, faixa.slice(1)) === 0;
+  }
+  if (faixa.charAt(0) === '~') {
+    const base = lerVersao(faixa.slice(1));
+    if (comparar(versao, faixa.slice(1)) &lt; 0) return false;
+    return alvo.major === base.major &amp;&amp; alvo.minor === base.minor;
+  }
+  return comparar(versao, faixa.replace(/^=/, '')) === 0;
+}
+
+const casos = [
+  ['1.2.4', '^1.2.3'], ['1.9.0', '^1.2.3'], ['2.0.0', '^1.2.3'], ['1.2.2', '^1.2.3'],
+  ['1.2.9', '~1.2.3'], ['1.3.0', '~1.2.3'], ['0.2.5', '^0.2.3'], ['0.3.0', '^0.2.3']
+];
+for (const [versao, faixa] of casos) {
+  console.log(versao + '  ' + faixa + '  ' + (satisfaz(versao, faixa) ? 'entra' : 'não entra'));
+}
+
+$ node faixas.js
+1.2.4  ^1.2.3  entra
+1.9.0  ^1.2.3  entra
+2.0.0  ^1.2.3  não entra
+1.2.2  ^1.2.3  não entra
+1.2.9  ~1.2.3  entra
+1.3.0  ~1.2.3  não entra
+0.2.5  ^0.2.3  entra
+0.3.0  ^0.2.3  não entra</pre>
+<p>Leia as linhas como frases. <code>1.2.4</code> entra em <code>^1.2.3</code> porque é maior que 1.2.3 e
+continua na família 1. <code>1.9.0</code> também entra — o <code>^</code> aceita qualquer minor da mesma major.
+<code>2.0.0</code> não entra, porque mudou a família. <code>1.2.2</code> não entra, porque é <em>menor</em> que
+o mínimo pedido: faixa tem piso e teto.</p>
+<p>O <code>~</code> é mais fechado: aceita 1.2.9, mas recusa 1.3.0. É a faixa de quem quer só os consertos, sem
+nenhuma funcionalidade nova. As duas últimas linhas mostram o caso que surpreende: em <code>0.x</code>, o
+<code>^</code> se comporta como se o <em>minor</em> fosse o major.</p>
+
+<h2>5. O caso <code>0.x</code> e o pré-release</h2>
+<p>Antes da 1.0.0, a biblioteca ainda não prometeu estabilidade — então a convenção protege quem usa. Duas regras
+que o programa acima já obedece:</p>
+<ul>
+  <li><code>^0.2.3</code> aceita <code>0.2.5</code>, mas não <code>0.3.0</code>: em <code>0.x</code>, o minor faz
+  o papel de major.</li>
+  <li><code>^0.0.3</code> aceita só <code>0.0.3</code> e mais nada: quando major e minor são zero, não sobra
+  faixa nenhuma para abrir.</li>
+</ul>
+<pre class="term">function faixaDoCaret(versao) {
+  const [major, minor] = versao.split('.').map(Number);
+  if (major &gt; 0) return '&gt;=' + versao + ' &lt;' + (major + 1) + '.0.0';
+  if (minor &gt; 0) return '&gt;=' + versao + ' &lt;0.' + (minor + 1) + '.0';
+  return '=' + versao;
+}
+
+console.log('^1.2.3 → ' + faixaDoCaret('1.2.3'));
+console.log('^0.2.3 → ' + faixaDoCaret('0.2.3'));
+console.log('^0.0.3 → ' + faixaDoCaret('0.0.3'));
+
+$ node caret.js
+^1.2.3 → &gt;=1.2.3 &lt;2.0.0
+^0.2.3 → &gt;=0.2.3 &lt;0.3.0
+^0.0.3 → =0.0.3</pre>
+<p>O pré-release é o outro caso especial, e ele aparece no dia a dia na forma de biblioteca que anuncia
+<code>2.0.0-beta.3</code>. Uma faixa <code>^1.0.0</code> não instala beta nenhuma, nem da família que está
+pedindo — para isso seria preciso escrever a faixa com o pré-release dentro, como
+<code>^2.0.0-beta.1</code>. É proteção, não esquecimento: quem quer testar versão de teste pede por ela.</p>
+<pre class="term">function lerVersao(versao) {
+  const partes = String(versao).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!partes) return null;
+  return { major: Number(partes[1]), minor: Number(partes[2]), patch: Number(partes[3]), pre: partes[4] || '' };
+}
+
+const versoes = ['1.4.2', 'v1.4', '1.4', '1.4.2.1'];
+
+for (const texto of versoes) {
+  console.log(texto.padEnd(8) + ' → ' + JSON.stringify(lerVersao(texto)));
+}
+
+$ node invalidas.js
+1.4.2    → {"major":1,"minor":4,"patch":2,"pre":""}
+v1.4     → null
+1.4      → null
+1.4.2.1  → null</pre>
+<p>A função devolve <code>null</code> para tudo que não são três números separados por ponto. Um
+<code>v</code> na frente, um pedaço faltando ou um pedaço a mais não são "quase semver": são texto que o npm
+recusa com <code>ETARGET</code>. Quando o <code>npm install</code> reclama de versão, o primeiro lugar para
+olhar é o <code>package.json</code> — e a pergunta é se aquele texto tem exatamente três números.</p>
+
+<h2>6. O que o npm grava no <code>package.json</code></h2>
+<p>Ao instalar, o npm escreve a faixa, não a versão exata. É uma decisão de projeto, e ela aparece no arquivo:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  }
+}</pre>
+<p>O <code>^1.0.0</code> é um convite: "da próxima vez que alguém rodar <code>npm install</code>, aceite
+qualquer 1.x". É por isso que dois computadores com o mesmo <code>package.json</code> podem acabar com versões
+diferentes instaladas — e é exatamente para isso que existe o arquivo de trava, assunto da aula <a
+href="dependencias.html">Dependências</a>.</p>
+<p>Se a Ana quisesse a versão exata, sem convite, o campo seria <code>"picocolors": "1.0.0"</code>, sem
+acento nenhum. E se quisesse só os consertos, <code>"~1.0.0"</code>. As três formas são válidas; a diferença é
+quanta coisa pode entrar sem você.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:a maior é 1.10.3">
+<p class="try-task"><strong>Missão:</strong> o programa compara as versões como texto e escolhe a errada. Use os
+três números para decidir e imprima <code>a maior é 1.10.3</code>.</p>
+<pre class="net">
+const a = '1.9.0';
+const b = '1.10.3';
+
+console.log('a maior é ' + (a &gt; b ? a : b));
+</pre>
+<pre class="out">
+a maior é 1.9.0
+</pre>
+<pre class="solucao">
+const a = '1.9.0';
+const b = '1.10.3';
+
+const numero = (versao) =&gt; versao.split('.').map(Number);
+
+function maior(x, y) {
+  const X = numero(x), Y = numero(y);
+  for (let i = 0; i &lt; 3; i++) {
+    if (X[i] !== Y[i]) return X[i] &gt; Y[i] ? x : y;
+  }
+  return x;
+}
+
+console.log('a maior é ' + maior(a, b));
+</pre>
+</div>
+
+<h2>Formas diferentes de escrever a mesma faixa</h2>
+<p>Seis jeitos de dizer "qual versão serve", do mais fechado ao mais aberto. A coluna da direita é o que cada um
+aceita quando o mínimo é <code>1.2.3</code>:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As faixas e o que elas abrem</caption>
+<thead>
+<tr><th>No <code>package.json</code></th><th>Quer dizer</th><th>Aceita</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>"1.2.3"</code></td><td>exatamente esta</td><td>1.2.3</td><td>você precisa de estabilidade total</td></tr>
+<tr><td><code>"~1.2.3"</code></td><td>consertos da mesma minor</td><td>1.2.3 até 1.2.x</td><td>aceita correção, não novidade</td></tr>
+<tr><td><code>"^1.2.3"</code></td><td>qualquer 1.x a partir de 1.2.3</td><td>1.2.3 até 1.x</td><td>o padrão do npm, com confiança no autor</td></tr>
+<tr><td><code>">=1.2.3 &lt;2.0.0"</code></td><td>uma faixa escrita à mão</td><td>o que você escreveu</td><td>caso especial, documentado</td></tr>
+<tr><td><code>"*"</code></td><td>qualquer versão</td><td>tudo</td><td>quase nunca: é convite para surpresa</td></tr>
+<tr><td><code>"latest"</code></td><td>a etiqueta mais nova do registro</td><td>a que estiver marcada</td><td>protótipo descartável</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha é uma troca entre <strong>receber conserto de graça</strong> e <strong>controlar o que muda</strong>.
+<code>^</code> é o equilíbrio que a maioria dos projetos adota; <code>1.2.3</code> é o que se usa quando o
+programa vai para produção e ninguém quer acordar com novidade.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>1.9.0</code> é "maior" que <code>1.10.3</code></strong>
+<p>Uma ordenação de versões colocou a 1.9.0 no fim da lista e a 1.10.3 no começo. O código usava
+<code>a &gt; b</code> com strings, e o nono caractere decidia. O conserto é o do passo 3: transformar em números
+e comparar campo por campo. É o mesmo defeito que aparece em ordenação de <code>1.2</code> e
+<code>1.10</code> em qualquer lista — e a causa é sempre a mesma.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a versão com <code>v</code> na frente</strong>
+<p>Um <code>package.json</code> editado à mão ganhou <code>"versao": "v1.4.2"</code> e o npm recusou com
+<code>ETARGET</code>. A tag do Git pode ter <code>v</code>; a versão do <code>package.json</code>, não.
+<code>lerVersao('v1.4')</code> devolve <code>null</code>, como você viu no passo 5 — a expressão regular só
+aceita dígito na primeira posição.</p>
+<pre class="term">function lerVersao(versao) {
+  const partes = String(versao).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!partes) return null;
+  return { major: Number(partes[1]), minor: Number(partes[2]), patch: Number(partes[3]), pre: partes[4] || '' };
+}
+
+console.log(lerVersao('v1.4.2'));
+console.log(lerVersao('1.4.2'));
+
+$ node comV.js
+null
+{ major: 1, minor: 4, patch: 2, pre: '' }</pre>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>npm install</code> trouxe uma versão que quebrou tudo</strong>
+<p>A faixa era <code>^1.2.0</code> e o autor publicou 1.3.0 com uma mudança que, na prática, quebrou o programa
+da Ana — a promessa de compatibilidade não foi cumprida. O <code>package.json</code> não tinha culpa: ele
+autorizou. O conserto é duplo: travar a versão (<code>"1.2.4"</code>) e guardar o arquivo de trava, para que a
+próxima instalação reproduza exatamente o que funcionava.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a beta que nunca chega</strong>
+<p>Uma pessoa escreveu <code>"ferramenta": "^2.0.0"</code> esperando receber a <code>2.0.0-beta.3</code> que o
+autor tinha anunciado. Não recebeu: pré-release não entra em faixa comum. O conserto é pedir a versão de teste
+pelo nome, <code>npm install ferramenta@2.0.0-beta.3</code>, com a certeza de que aquilo é teste.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>0.x</code> que virou <code>0.3</code> e quebrou</strong>
+<p>A faixa era <code>^0.2.3</code> e a pessoa esperava receber 0.3.0 "porque é só um minor". Não recebeu — e
+nesse caso a convenção salvou: em <code>0.x</code>, o minor é tratado como major justamente porque a biblioteca
+ainda não prometeu estabilidade. Quem quer a 0.3.0 escreve <code>^0.3.0</code> e assume a mudança.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Anatomia de <code>1.4.2-beta.1</code></caption>
+<thead>
+<tr><th>Parte</th><th>Valor</th><th>Muda quando</th></tr>
+</thead>
+<tbody>
+<tr><td>major</td><td><code>1</code></td><td>quebra compatibilidade</td></tr>
+<tr><td>minor</td><td><code>4</code></td><td>entra funcionalidade nova</td></tr>
+<tr><td>patch</td><td><code>2</code></td><td>sai conserto</td></tr>
+<tr><td>pré-release</td><td><code>beta.1</code></td><td>é versão de teste, anterior à final</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Decisões rápidas</caption>
+<thead>
+<tr><th>Pergunta</th><th>Resposta curta</th></tr>
+</thead>
+<tbody>
+<tr><td><code>^1.2.3</code> aceita <code>2.0.0</code>?</td><td>não: mudou a major</td></tr>
+<tr><td><code>~1.2.3</code> aceita <code>1.2.10</code>?</td><td>sim: mesmo minor</td></tr>
+<tr><td><code>~1.2.3</code> aceita <code>1.3.0</code>?</td><td>não: mudou o minor</td></tr>
+<tr><td><code>^0.2.3</code> aceita <code>0.3.0</code>?</td><td>não: em <code>0.x</code>, o minor manda</td></tr>
+<tr><td><code>1.0.0-beta</code> é maior que <code>1.0.0</code>?</td><td>não: é anterior à final</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>versão instalada diferente da pedida</td><td>faixa com <code>^</code> ou <code>~</code></td><td>travar em <code>"1.2.3"</code> e usar o arquivo de trava</td></tr>
+<tr><td><code>ETARGET</code> no <code>npm install</code></td><td>texto que não é semver válido</td><td>três números separados por ponto</td></tr>
+<tr><td>ordenação com 1.9 antes de 1.10</td><td>comparação como texto</td><td>converter com <code>Number</code></td></tr>
+<tr><td>a beta anunciada não instala</td><td>pré-release não entra em faixa comum</td><td>pedir a versão completa</td></tr>
+<tr><td>atualização de <code>0.x</code> quebrou</td><td>o minor em <code>0.x</code> é tratado como major</td><td>travar ou aceitar a 0.x certa</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Separe a versão em partes:
+<code>const partes = versao.match(/^(\d+)\.(\d+)\.(\d+)/)</code> — o major é <code>Number(partes[<input data-answer="1">])</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Trave a versão exata no <code>package.json</code>, sem faixa:
+<code>"picocolors": "<input data-answer="1.0.0">"</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Em <code>2.5.1</code>, o que o <code>5</code> representa?</p>
+<label><input type="radio" name="q1"> O número de consertos desde a 2.0.0</label>
+<label><input type="radio" name="q1"> A versão do Node que o pacote exige</label>
+<label><input type="radio" name="q1"> Uma funcionalidade nova, compatível com a 2.0.0</label>
+<label><input type="radio" name="q1"> O número do patch</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">2. Qual versão <code>^1.2.3</code> aceita?</p>
+<label><input type="radio" name="q1"> <code>1.9.0</code>, porque continua na major 1</label>
+<label><input type="radio" name="q1"> <code>2.0.0</code>, porque é maior que 1.2.3</label>
+<label><input type="radio" name="q1"> <code>1.2.2</code>, porque é próxima</label>
+<label><input type="radio" name="q1"> <code>2.0.0-beta</code>, porque é de teste</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Por que <code>'1.9.0' &gt; '1.10.0'</code> devolve <code>true</code>?</p>
+<label><input type="radio" name="q1"> Porque o JavaScript arredonda as versões</label>
+<label><input type="radio" name="q1"> Porque a comparação é feita caractere por caractere, como texto</label>
+<label><input type="radio" name="q1"> Porque 9 é maior que 10</label>
+<label><input type="radio" name="q1"> Porque <code>Number('1.9.0')</code> é maior</label>
+</div>
+
+<h2>Missão final: a faixa que aceita o conserto</h2>
+<p>O projeto tem o <code>picocolors</code> travado em <code>1.0.0</code> e a Ana quer receber apenas os consertos
+da mesma minor — sem aceitar a 1.1.0 que está para sair. Sua tarefa: escrever a faixa certa no
+<code>package.json</code> e provar, no programa, que <code>1.0.7</code> entra e <code>1.1.0</code> não entra.</p>
+<div class="trynode" data-modo="js" data-goal="texto:faixa ~1.0.0;;texto:1.0.7 entra;;texto:1.1.0 não entra">
+<p class="try-task"><strong>Missão:</strong> troque a faixa por <code>~1.0.0</code> e faça a saída mostrar
+<code>faixa ~1.0.0</code>, <code>1.0.7 entra</code> e <code>1.1.0 não entra</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const meta = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+meta.dependencies = { picocolors: '1.0.0' };
+fs.writeFileSync('package.json', JSON.stringify(meta, null, 2) + '\n');
+
+const faixa = JSON.parse(fs.readFileSync('package.json', 'utf8')).dependencies.picocolors;
+console.log('faixa ' + faixa);
+console.log('1.0.7 ' + (faixa.charAt(0) === '^' ? 'entra' : 'não entra'));
+console.log('1.1.0 ' + (faixa.charAt(0) === '^' ? 'entra' : 'não entra'));
+</pre>
+<pre class="out">
+faixa 1.0.0
+1.0.7 não entra
+1.1.0 não entra
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const meta = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+meta.dependencies = { picocolors: '~1.0.0' };
+fs.writeFileSync('package.json', JSON.stringify(meta, null, 2) + '\n');
+
+const faixa = JSON.parse(fs.readFileSync('package.json', 'utf8')).dependencies.picocolors;
+console.log('faixa ' + faixa);
+console.log('1.0.7 ' + (faixa.charAt(0) === '~' ? 'entra' : 'não entra'));
+console.log('1.1.0 ' + (faixa.charAt(0) === '~' ? 'não entra' : 'entra'));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma versão é <code>major.minor.patch</code>, e cada número conta um tipo de mudança: quebra, novidade, conserto.</li>
+  <li>Ler uma versão em código é separar três inteiros com expressão regular — e converter com <code>Number</code>, nunca comparar como texto.</li>
+  <li>Comparar é campo por campo, na ordem; o retorno é <code>-1</code>, <code>0</code> ou <code>1</code>, como o <code>sort</code> espera.</li>
+  <li><code>^1.2.3</code> aceita qualquer 1.x a partir de 1.2.3; <code>~1.2.3</code> aceita só a mesma minor.</li>
+  <li>Em <code>0.x</code> o minor faz papel de major, e <code>^0.0.3</code> não abre nada.</li>
+  <li>Pré-release não entra em faixa comum: <code>1.0.0-beta</code> é anterior a <code>1.0.0</code> e precisa ser pedida pelo nome.</li>
+  <li>O <code>package.json</code> guarda a faixa, não a versão instalada — por isso o arquivo de trava existe.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

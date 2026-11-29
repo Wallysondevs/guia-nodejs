@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Variáveis e tipos | Guia Node.js</title>
+<meta name="description" content="Variáveis e tipos no Node.js: const e let, typeof, string, number, boolean, undefined e null, a conversão com Number e os erros TypeError e ReferenceError da loja da Ana.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Variáveis e <span class="hl">tipos</span></h1>
+<p class="intro">O primeiro programa de verdade da Ana foi o do recibo, e nele o preço da caneca aparecia escrito à
+mão quatro vezes. Na semana em que o fornecedor subiu a caneca para R$ 31,90 ela mudou três das quatro — e o
+recibo passou a mostrar um total que não batia com a soma dos itens. O conserto é pequeno e resolve tudo de uma
+vez: dar um nome ao valor e usar o nome no lugar do número. Nesta aula a Ana aprende <code>const</code> e
+<code>let</code>, os tipos que o Node conhece e, principalmente, a ler as mensagens que aparecem quando o valor
+não é o que ela pensava que era.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Dar nome a um valor com <code>const</code> (o que não muda) e <code>let</code> (o que muda no caminho).</li>
+  <li>Por que <code>const preco = 29.9; preco = 31.9;</code> termina em <code>TypeError</code> — e o que fazer no lugar.</li>
+  <li>Os tipos <code>string</code>, <code>number</code>, <code>boolean</code>, <code>undefined</code> e <code>null</code>, e como perguntar o tipo com <code>typeof</code>.</li>
+  <li>As duas respostas do <code>typeof</code> que enganam: <code>null</code> diz <code>object</code>, e array também.</li>
+  <li>Por que <code>'29.9' + 10</code> vira <code>29.910</code>, e como converter com <code>Number</code>.</li>
+  <li>De onde vem o <code>undefined</code> que aparece na tela e por que ele contamina a conta com <code>NaN</code>.</li>
+  <li>Como ler <code>is not defined</code> e <code>Cannot access … before initialization</code> sem entrar em pânico.</li>
+</ul>
+</div>
+
+<h2>A ideia: a etiqueta na prateleira</h2>
+<p>Na loja da Ana, cada produto tem uma <strong>etiqueta</strong> na prateleira, e a etiqueta tem duas coisas: um
+nome e um valor. O nome é a palavra que a equipe usa — "caneca" — e o valor é o que o caixa lê. Quem organiza a
+loja nunca diz "o produto de vinte e nove e noventa"; diz "a caneca". A etiqueta é o que permite falar do valor
+sem repetir o valor.</p>
+<p>Variável é isso. <code>const caneca = 29.9</code> cola uma etiqueta chamada <code>caneca</code> num valor
+<code>29.9</code>, e daí em diante o programa usa o nome. A diferença entre <code>const</code> e <code>let</code>
+é o tipo de etiqueta: <code>const</code> é a etiqueta impressa na gráfica, que não aceita rasura — para mudar o
+preço, imprime-se outra; <code>let</code> é a etiqueta de quadro branco, feita para ser apagada e reescrita
+durante o expediente, como o total do carrinho que cresce a cada item.</p>
+<p>E há uma segunda camada, que é onde a loja se complica: <strong>o que está escrito na etiqueta</strong>. Pode
+ser um número (<code>29.9</code>, <code>12</code>), um texto (<code>'Caneca'</code>, <code>'CAN-001'</code>), um
+sim ou não (<code>true</code>, <code>false</code>) — e pode não estar escrito nada, de dois jeitos diferentes:
+<code>undefined</code>, quando ninguém preencheu, e <code>null</code>, quando alguém escreveu de propósito
+"nada aqui". O caixa só soma o que é número; quando a etiqueta diz <code>'29,90'</code> com vírgula, ele não
+soma, ele cola. Quase todo erro desta aula é um valor do tipo errado vestindo o nome certo.</p>
+
+<h2>1. O problema: o mesmo número em quatro lugares</h2>
+<p>O recibo da Ana era assim, com o preço digitado em cada linha:</p>
+<pre class="term">console.log('Caneca: R$ ' + 29.9);
+console.log('Camiseta: R$ ' + 59.9);
+console.log('Total do pedido: R$ ' + (29.9 + 29.9 + 29.9));
+
+$ node recibo.js
+Caneca: R$ 29.9
+Camiseta: R$ 59.9
+Total do pedido: R$ 89.69999999999999</pre>
+<p>O recibo está certo — até o preço mudar. O <code>29.9</code> aparece três vezes no código (e uma quarta na
+cabeça de quem lê), então toda mudança de preço vira uma caçada: para subir a caneca, a Ana precisa achar e trocar três
+números na última linha e mais um na primeira, e basta esquecer um dos quatro para o recibo passar a mentir. Repare também no total:
+<code>89.69999999999999</code>. Não é erro de digitação, é a conta de ponto flutuante do computador, que o
+<code>.toFixed(2)</code> resolve na hora de mostrar — o assunto volta em <em>Números e precisão</em>.</p>
+<p>A solução é ter <strong>uma</strong> fonte para o preço: um nome. O código passa a citar o nome, e o número
+existe num lugar só.</p>
+
+<h2>2. Dar um nome ao valor: <code>const</code></h2>
+<p>A mudança é pequena: em vez de repetir o número, a Ana dá um nome a ele e usa o nome em todo lugar.</p>
+<pre class="term">const caneca = 29.9;
+const camiseta = 59.9;
+
+console.log('Caneca: R$ ' + caneca);
+console.log('Camiseta: R$ ' + camiseta);
+console.log('Duas canecas: R$ ' + caneca * 2);
+
+$ node recibo.js
+Caneca: R$ 29.9
+Camiseta: R$ 59.9
+Duas canecas: R$ 59.8</pre>
+<p>O recibo saiu igual, e agora existe <strong>um</strong> lugar onde o preço mora. Na semana seguinte, com a
+caneca a R$ 31,90, a Ana mudou uma linha — <code>const caneca = 31.9;</code> — e os três lugares que usavam o
+preço mudaram junto. É essa a conta que a variável faz: troca <em>repetir</em> por <em>referenciar</em>. E repare
+na última linha: <code>caneca * 2</code> funciona porque o nome, na conta, vale o número que ele guarda.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>const</code></dt>
+  <dd>Declara uma constante: um nome que recebe valor uma vez e não recebe outro. É a escolha padrão no Node de
+  hoje — quem escreve <code>const</code> por hábito erra menos, porque o compilador avisa quando o valor tenta
+  mudar.</dd>
+  <dt data-n="2"><code>caneca</code></dt>
+  <dd>O nome. Vale para o programa inteiro, não tem espaço nem hífen, e o Node diferencia maiúsculas de
+  minúsculas: <code>Caneca</code> e <code>caneca</code> são dois nomes diferentes — origem de metade dos
+  <code>is not defined</code> que você vai ver.</dd>
+  <dt data-n="3"><code>= 29.9</code></dt>
+  <dd>O valor inicial. Esse <code>=</code> não é "igual" da matemática: é "guarda isto". Para comparar, o
+  JavaScript usa <code>===</code>, com três sinais.</dd>
+  <dt data-n="4"><code>;</code></dt>
+  <dd>Fim da instrução. O Node aceita sem, mas o guia usa sempre: com duas instruções na mesma linha, o
+  <code>;</code> é o que diz onde uma termina.</dd>
+</dl>
+
+<h2>3. Quando o valor muda: <code>let</code></h2>
+<p>Nem todo valor é etiqueta impressa. O total do carrinho começa em zero e vai crescendo a cada produto que
+entra — ele muda durante o programa, e é para isso que existe <code>let</code>.</p>
+<pre class="term">let total = 0;
+total = total + 29.9;
+total = total + 59.9;
+
+console.log('Total do carrinho: R$ ' + total);
+
+$ node carrinho.js
+Total do carrinho: R$ 89.8</pre>
+<p><code>total = total + 29.9</code> parece equação impossível, mas não é: leia da direita para a esquerda. O Node
+calcula <code>total + 29.9</code> (que é <code>0 + 29.9</code>), e guarda o resultado de volta em
+<code>total</code>. Na linha seguinte, <code>total</code> já vale 29,9, e a soma vira 89,8.</p>
+<p>Se a Ana tivesse declarado <code>const total = 0</code> e depois tentado <code>total = total + 29.9</code>, o
+programa pararia na segunda conta com <code>TypeError: Assignment to constant variable.</code> — a mensagem
+inteira, com a anatomia dela, está no primeiro cenário de <em>Quando dá errado</em>. A regra que evita o erro:
+<code>const</code> para o que é fato (o preço de tabela, a taxa de entrega, o nome da loja), <code>let</code> para
+o que é contagem (total, itens, tentativas). Na dúvida, comece com <code>const</code>: só troque por
+<code>let</code> quando o Node reclamar.</p>
+
+<h2>4. Os tipos que a loja usa: <code>typeof</code></h2>
+<p>Todo valor no JavaScript tem um tipo, e são poucos. <code>typeof</code> é o comando que pergunta "que tipo é
+isso?" — e é a primeira coisa a rodar quando um valor aparece diferente do que você esperava.</p>
+<pre class="term">const nome = 'Caneca';
+const preco = 29.9;
+const temEstoque = true;
+
+console.log(typeof nome);
+console.log(typeof preco);
+console.log(typeof temEstoque);
+console.log(typeof preco === 'number');
+
+$ node tipos.js
+string
+number
+boolean
+true</pre>
+<p><code>string</code> é texto, sempre entre aspas; <code>number</code> é número, com ponto decimal e nunca
+vírgula; <code>boolean</code> é <code>true</code> ou <code>false</code>. A quarta linha mostra o uso prático:
+<code>typeof preco === 'number'</code> devolve <code>true</code>, e essa comparação é o que decide se dá para
+somar um valor ou se ele precisa de conversão antes. Duas respostas do <code>typeof</code> surpreendem quem está
+começando, e as duas aparecem na loja:</p>
+<pre class="term">const cupom = null;
+let troco;
+const produto = { nome: 'Caneca' };
+const lista = ['Caneca'];
+
+console.log(typeof cupom);
+console.log(typeof troco);
+console.log(typeof produto);
+console.log(typeof lista);
+
+$ node tipos.js
+object
+undefined
+object
+object</pre>
+<p><code>null</code> responde <code>object</code> — um defeito do JavaScript de 1995 que ninguém conserta porque
+meio mundo depende dele. E array responde <code>object</code> também: para o <code>typeof</code>, uma lista é um
+objeto. Guarde as duas: quando a resposta é <code>object</code> e você esperava número, o problema é o valor, não
+o <code>typeof</code>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 89.70">
+<p class="try-task"><strong>Missão:</strong> o preço chegou do site como texto e o total saiu com dezessete
+casas. Conserte duas coisas: converta o preço para número e mostre o total com duas casas decimais, terminando
+em <code>Total: R$ 89.70</code>.</p>
+<pre class="net">
+const preco = '29.90';
+const quantidade = 3;
+
+console.log('Total: R$ ' + preco * quantidade);
+</pre>
+<pre class="out">
+Total: R$ 89.69999999999999
+</pre>
+<pre class="solucao">
+const preco = Number('29.90');
+const quantidade = 3;
+
+console.log('Total: R$ ' + (preco * quantidade).toFixed(2));
+</pre>
+</div>
+
+<h2>5. O <code>+</code> que cola em vez de somar</h2>
+<p>Aqui está o erro que não dá erro. Quando o preço vem de fora — de um formulário, de uma planilha, de um
+arquivo mal tipado —, ele chega como texto. E o <code>+</code> tem duas funções: somar números e colar textos. Se
+um dos lados é texto, ele cola.</p>
+<pre class="term">const preco = '29.9';
+
+console.log(preco + 10);
+console.log(Number(preco) + 10);
+console.log(Number('vinte e nove'));
+console.log(typeof Number(preco));
+
+$ node conversao.js
+29.910
+39.9
+NaN
+number</pre>
+<p><code>'29.9' + 10</code> deu <code>29.910</code>, não <code>39.9</code>: o Node transformou o 10 em texto e
+colou no fim. <code>Number(preco)</code> resolve porque diz explicitamente "leia isto como número", e
+<code>typeof Number(preco)</code> confirma o <code>number</code> no fim. Quando o texto não é número nenhum,
+<code>Number('vinte e nove')</code> não inventa: devolve <code>NaN</code>.</p>
+<p><code>NaN</code> quer dizer <em>not a number</em> e é, ironicamente, do tipo <code>number</code>: é a forma
+que o JavaScript tem de dizer "esta conta não deu número". Ele contamina — qualquer conta com <code>NaN</code>
+dá <code>NaN</code>, e o recibo vira <code>R$ NaN</code>. Para perguntar se um valor é esse caso, use
+<code>Number.isNaN(valor)</code>, nunca <code>valor === NaN</code>: essa comparação é sempre
+<code>false</code>, porque <code>NaN</code> não é igual nem a si mesmo.</p>
+
+<h2>6. De onde vem o <code>undefined</code></h2>
+<p><code>undefined</code> é o valor que o Node devolve quando ninguém pôs nada. Uma variável <code>let</code>
+declarada e não preenchida é <code>undefined</code>; uma propriedade que o objeto não tem também. O problema é
+que ele não interrompe o programa — ele segue com o buraco e a conta sai errada três linhas depois.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9 };
+
+console.log(produto.estoque);
+console.log(produto.preco * produto.estoque);
+console.log('Caneca em estoque: ' + produto.estoque);
+
+$ node estoque.js
+undefined
+NaN
+Caneca em estoque: undefined</pre>
+<p>O <code>console.log</code> não reclamou em nenhuma das três linhas. A primeira mostrou
+<code>undefined</code> porque <code>produto</code> não tem <code>estoque</code> — o objeto foi criado só com
+nome e preço. A segunda virou <code>NaN</code>, porque multiplicar <code>undefined</code> por número não dá
+número. A terceira imprimiu o texto <code>Caneca em estoque: undefined</code>, que é exatamente o que o cliente
+veria na tela. Não há erro de sintaxe em lugar nenhum: o defeito está no dado, e é por isso que checar antes vale
+a pena. <code>null</code> é o primo educado: também não tem valor, mas foi você quem escreveu "nada aqui", e
+<code>typeof null</code> responde <code>object</code> — a pegadinha da seção 4.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:estoque: 12">
+<p class="try-task"><strong>Missão:</strong> a Ana digitou a chave do estoque com uma letra faltando e a tela
+mostrou <code>undefined</code>. Ache a letra e imprima <code>estoque: 12</code>.</p>
+<pre class="net">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log('estoque: ' + produto.estque);
+</pre>
+<pre class="out">
+estoque: undefined
+</pre>
+<pre class="solucao">
+const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+console.log('estoque: ' + produto.estoque);
+</pre>
+</div>
+
+<h2>Formas diferentes de declarar e de converter</h2>
+<p>Existem quatro formas de criar uma variável no JavaScript, e várias de transformar texto em número. A escolha
+não é estilo: cada uma se comporta diferente quando o código cresce.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro declarações</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Comportamento</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const</code></td><td><code>const preco = 29.9;</code></td><td>não aceita novo valor; o conteúdo de um objeto ainda pode mudar</td><td>padrão para tudo que não muda</td></tr>
+<tr><td><code>let</code></td><td><code>let total = 0;</code></td><td>aceita novo valor a qualquer momento</td><td>contador, acumulador, valor que o laço atualiza</td></tr>
+<tr><td><code>var</code></td><td><code>var total = 0;</code></td><td>aceita novo valor e "sobe" para o topo da função antes de ser preenchida</td><td>código antigo; não use em código novo</td></tr>
+<tr><td>sem declaração</td><td><code>total = 0;</code></td><td>cria uma variável global, fora de qualquer controle</td><td>nunca</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>var</code> merece um exemplo, porque o defeito dele é silencioso: a variável existe <em>antes</em> da
+linha que a declara, valendo <code>undefined</code>.</p>
+<pre class="term">console.log(quantidade);
+var quantidade = 3;
+
+$ node var.js
+undefined   « a variável existe antes da linha que a declara</pre>
+<p>O programa não quebrou: imprimiu <code>undefined</code> e seguiu. Com <code>let</code> na mesma posição, o
+Node pararia com <code>ReferenceError: Cannot access 'quantidade' before initialization</code> — o cenário 5 de
+<em>Quando dá errado</em>. Errar cedo e barulhento é melhor do que acertar tarde e quieto, e é por isso que
+<code>let</code> e <code>const</code> substituíram <code>var</code>.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Converter texto em número</caption>
+<thead>
+<tr><th>Forma</th><th>Resultado com <code>'29.90'</code></th><th>Resultado com <code>'29,90'</code></th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Number(t)</code></td><td><code>29.9</code></td><td><code>NaN</code></td><td>o texto tem de ser número inteiro, senão é erro</td></tr>
+<tr><td><code>parseInt(t)</code></td><td><code>29</code></td><td><code>29</code></td><td>quantidade inteira, contagem</td></tr>
+<tr><td><code>parseFloat(t)</code></td><td><code>29.9</code></td><td><code>29</code></td><td>preço que pode ter centavos</td></tr>
+<tr><td><code>+t</code></td><td><code>29.9</code></td><td><code>NaN</code></td><td>atalho de <code>Number</code>; só com valor já confiável</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>Number</code> é o mais rigoroso, e é o que o guia usa: se o texto não for número, ele devolve
+<code>NaN</code> em vez de cortar o valor pela metade. <code>parseInt</code> para em qualquer coisa que não seja
+dígito — com <code>'29,90'</code> ele devolve <code>29</code> e você perde os centavos sem nenhum aviso.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário 1: a etiqueta impressa que a Ana tentou reescrever</strong>
+<p>Ela quis aumentar o preço no próprio programa e escreveu a nova atribuição embaixo do <code>const</code>:</p>
+<pre class="term">const preco = 29.9;
+preco = 31.9;
+console.log(preco);
+
+$ node aumento.js
+TypeError: Assignment to constant variable.
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:7)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem, em pedaços: <code>TypeError</code> é a categoria — o valor até é do tipo certo, a operação é que
+não é permitida; <code>Assignment to constant variable.</code> é a tradução, "atribuição a uma variável
+constante"; <code>/home/ana/loja/app.js:4:7</code> é arquivo, linha e coluna onde a atribuição aconteceu; as duas
+linhas seguintes, <code>at Object.&lt;anonymous&gt;</code> e <code>at Module._compile</code>, são as camadas do
+Node que rodaram o seu arquivo — de baixo para cima, "o Node compilou e executou; o erro está no seu código".</p>
+<p><strong>Como consertar:</strong> se o preço muda durante o programa, declare com <code>let</code>; se é preço
+de tabela, quem muda é a linha do <code>const</code> na edição, não o programa.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2: o nome que não existe</strong>
+<p>Uma letra repetida no meio da palavra, e o Node parou antes de calcular:</p>
+<pre class="term">const precoUnitario = 29.9;
+const quantidade = 3;
+
+console.log(precoUnitario * quantiadde);
+
+$ node total.js
+ReferenceError: quantiadde is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:29)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ReferenceError</code> é "nome que não existe neste ponto do programa"; <code>quantiadde is not
+defined</code> aponta o nome exato que ele procurou e não achou. Compare com <code>undefined</code>: lá o valor
+existe e vale nada, e o programa continua; aqui o nome não existe e o programa para. O
+<code>app.js:6:29</code> do fim da segunda linha é a coluna do erro — na prática, o lugar onde o nome foi
+usado.</p>
+<p><strong>Como consertar:</strong> confira letra por letra, maiúsculas incluídas. Se estiver certo, o nome foi
+declarado em outro escopo (dentro de uma função, por exemplo) e o programa não o vê dali.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3: o total que virou texto, sem erro nenhum</strong>
+<p>O pior dos três, porque a tela mostra um número e ninguém desconfia:</p>
+<pre class="term">const preco = '29.90';
+const frete = 5;
+
+console.log('Total: R$ ' + preco + frete);
+
+$ node frete.js
+Total: R$ 29.905</pre>
+<p>O esperado era <code>R$ 34.90</code> (29,90 + 5). Saiu <code>R$ 29.905</code>, que é o preço com o frete
+colado no fim — o <code>+</code> encontrou texto e colou. Não há mensagem de erro porque, para o JavaScript, colar
+texto é uma operação perfeitamente válida.</p>
+<p><strong>Como consertar:</strong> converta antes de somar e feche a conta entre parênteses:
+<code>'Total: R$ ' + (Number(preco) + frete).toFixed(2)</code>. Sem os parênteses, o <code>toFixed</code> vale só
+para o último pedaço.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 4: a vírgula que virou <code>NaN</code></strong>
+<p>A planilha do fornecedor escreve <code>29,90</code>, com vírgula, e o programa leu direto:</p>
+<pre class="term">const preco = Number('29,90');
+
+console.log(preco);
+console.log('Total: R$ ' + preco * 3);
+
+$ node planilha.js
+NaN
+Total: R$ NaN</pre>
+<p>O primeiro <code>NaN</code> já é o aviso: a conversão falhou. O segundo mostra o estrago — o texto
+<code>Total: R$ </code> colou num <code>NaN</code>. <code>Number</code> não aceita vírgula decimal porque, em
+JavaScript, a vírgula é separador de lista.</p>
+<p><strong>Como consertar:</strong> troque a vírgula por ponto antes de converter —
+<code>Number('29,90'.replace(',', '.'))</code> devolve <code>29.9</code>. E teste com
+<code>Number.isNaN</code> antes de mostrar o total.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 5: usar a variável antes de ela existir</strong>
+<p>A Ana queria mostrar o total no topo do recibo e calculou embaixo:</p>
+<pre class="term">console.log(precoTotal);
+const precoTotal = 29.9;
+
+$ node total.js
+ReferenceError: Cannot access 'precoTotal' before initialization
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Cannot access 'precoTotal' before initialization</code> — "não dá para acessar antes da inicialização".
+A variável existe (foi declarada na linha seguinte, com <code>const</code>), mas o Node não a deixa ser lida antes
+da linha que a preenche. Esse intervalo tem nome, <em>zona morta temporal</em>, e vale para
+<code>let</code> e <code>const</code>.</p>
+<p><strong>Como consertar:</strong> suba a declaração para antes do primeiro uso. Se a ordem natural é calcular
+embaixo, imprima embaixo também.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>typeof</code> responde</caption>
+<thead>
+<tr><th>Valor</th><th><code>typeof</code></th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td>texto</td><td><code>string</code></td><td><code>'Caneca'</code>, <code>'CAN-001'</code></td></tr>
+<tr><td>número</td><td><code>number</code></td><td><code>29.9</code>, <code>12</code>, <code>NaN</code></td></tr>
+<tr><td>sim ou não</td><td><code>boolean</code></td><td><code>true</code>, <code>false</code></td></tr>
+<tr><td>nada, porque ninguém pôs</td><td><code>undefined</code></td><td><code>let troco;</code></td></tr>
+<tr><td>nada, porque você pôs</td><td><code>object</code></td><td><code>null</code></td></tr>
+<tr><td>objeto</td><td><code>object</code></td><td><code>{ nome: 'Caneca' }</code></td></tr>
+<tr><td>lista</td><td><code>object</code></td><td><code>['Caneca', 'Camiseta']</code></td></tr>
+<tr><td>função</td><td><code>function</code></td><td><code>function somar(a, b) { … }</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TypeError: Assignment to constant variable.</code></td><td>tentou trocar o valor de um <code>const</code></td><td>declarar com <code>let</code>, ou usar outro nome</td></tr>
+<tr><td><code>ReferenceError: X is not defined</code></td><td>nome com letra trocada, ou fora do escopo</td><td>conferir letra por letra; maiúsculas contam</td></tr>
+<tr><td><code>R$ 29.905</code> no lugar de <code>R$ 34.90</code></td><td><code>+</code> colando texto em vez de somar</td><td><code>Number(...)</code> antes da conta</td></tr>
+<tr><td><code>NaN</code> no total</td><td>texto que não é número, ou <code>undefined</code> na conta</td><td>converter e testar com <code>Number.isNaN</code></td></tr>
+<tr><td><code>Cannot access 'X' before initialization</code></td><td>leitura antes da linha do <code>let</code>/<code>const</code></td><td>subir a declaração</td></tr>
+<tr><td><code>undefined</code> impresso no meio de um texto</td><td>propriedade com nome errado, ou variável vazia</td><td>conferir a chave e o <code>typeof</code> antes de usar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Missão final: o total do carrinho</h2>
+<p>Os preços chegaram do site como texto, num array. A caixa abaixo soma do jeito errado e o total vira uma
+colagem de preços. Sua tarefa: converter cada preço e imprimir o total com duas casas, terminando em
+<code>Total: R$ 129.70</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 129.70">
+<p class="try-task"><strong>Missão:</strong> mantenha o <code>let total</code> e o <code>for</code>, mas converta
+cada preço com <code>Number</code> e formate a saída com <code>toFixed(2)</code>.</p>
+<pre class="net">
+const precos = ['29.90', '59.90', '39.90'];
+let total = 0;
+
+for (const p of precos) {
+  total = total + p;
+}
+
+console.log('Total: R$ ' + total);
+</pre>
+<pre class="out">
+Total: R$ 029.9059.9039.90
+</pre>
+<pre class="solucao">
+const precos = ['29.90', '59.90', '39.90'];
+let total = 0;
+
+for (const p of precos) {
+  total = total + Number(p);
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para criar o acumulador que o laço vai atualizar:
+<code><input data-answer="let"> total = 0;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para perguntar o tipo de um valor:
+<code>console.log(<input data-answer="typeof"> preco);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que acontece ao rodar <code>const preco = 29.9; preco = 31.9;</code>?</p>
+<label><input type="radio" name="q3"> O preço passa a valer 31.9</label>
+<label><input type="radio" name="q3"> O programa para com <code>TypeError: Assignment to constant variable.</code></label>
+<label><input type="radio" name="q3"> O programa imprime <code>undefined</code> e segue</label>
+<label><input type="radio" name="q3"> O Node corrige o valor para 29.9 e avisa</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. Qual é o resultado de <code>'5' + 5</code>?</p>
+<label><input type="radio" name="q4"> <code>10</code>, porque o Node converte sozinho</label>
+<label><input type="radio" name="q4"> <code>NaN</code></label>
+<label><input type="radio" name="q4"> <code>'55'</code>, porque o <code>+</code> cola texto</label>
+<label><input type="radio" name="q4"> Um <code>TypeError</code>, porque os tipos são diferentes</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. De onde vem o <code>undefined</code> que aparece quando você imprime uma propriedade que o
+objeto não tem?</p>
+<label><input type="radio" name="q5"> De uma propriedade ausente: o acesso devolve <code>undefined</code> em vez de dar erro</label>
+<label><input type="radio" name="q5"> De um erro de sintaxe no objeto</label>
+<label><input type="radio" name="q5"> De o Node ter apagado a propriedade</label>
+<label><input type="radio" name="q5"> De a propriedade valer <code>null</code></label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>const</code> declara um nome que não recebe outro valor; <code>let</code> declara um nome que muda durante o programa.</li>
+  <li>Variável troca repetição por referência: o preço existe num lugar só, e quem usa cita o nome.</li>
+  <li><code>typeof</code> responde o tipo do valor — <code>string</code>, <code>number</code>, <code>boolean</code>, <code>undefined</code>, <code>object</code> — e <code>null</code> e array respondem <code>object</code>.</li>
+  <li>O <code>+</code> soma números e cola textos: com um lado em texto, ele cola, e o resultado não dá erro nenhum.</li>
+  <li><code>Number(texto)</code> é a conversão rigorosa: devolve <code>NaN</code> quando o texto não é número, em vez de cortar o valor pela metade.</li>
+  <li><code>undefined</code> é ausência que o Node produz e <code>null</code> é ausência que você escreve; os dois contaminam contas com <code>NaN</code>.</li>
+  <li>A mensagem de erro tem três informações úteis: o tipo, a tradução do problema e o arquivo com linha e coluna.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

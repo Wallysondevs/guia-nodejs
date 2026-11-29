@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fs — arquivos e pastas | Guia Node.js</title>
+<meta name="description" content="Referência do módulo fs no Node.js: ler e gravar arquivo, listar pasta, copiar, mover e apagar, com o resultado real do motor e o link da aula de cada função.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Módulo <span class="hl">fs</span>: arquivos e pastas</h1>
+<p class="intro">Esta é a página de consulta do <code>fs</code>, o módulo que a Ana usa para abrir
+<code>dados/produtos.json</code>, gravar a nota e listar a pasta. Cada tabela abaixo é um grupo de tarefa, e
+toda linha se lê do mesmo jeito: a coluna <strong>Função</strong> traz o nome, <strong>Faz</strong> diz em uma
+frase para que serve, <strong>Exemplo</strong> mostra a chamada com os arquivos dela, <strong>Resultado</strong>
+é o que o motor devolveu ao rodar exatamente aquele exemplo em <code>/home/ana/loja</code>, e
+<strong>Aula</strong> leva ao passo a passo. Os resultados foram copiados da caixa, não escritos à mão: quando
+aparece <code>undefined</code>, a função não devolve nada e o efeito é o arquivo; quando aparece
+<code>&lt;Buffer …&gt;</code>, são bytes e não texto.</p>
+
+<h2>1. Ler um arquivo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As formas de leitura</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.readFileSync(p, 'utf8')</code></td><td>lê o arquivo inteiro e devolve texto</td><td><code>fs.readFileSync('nota.txt', 'utf8')</code></td><td><code>'oi'</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.readFileSync(p)</code></td><td>sem o encoding, devolve bytes</td><td><code>fs.readFileSync('dados/produtos.json').subarray(0, 6)</code></td><td><code>&lt;Buffer 5b 0a 20 20 7b 0a&gt;</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.readFileSync(p, 'utf8').length</code></td><td>quantos caracteres vieram</td><td><code>fs.readFileSync('dados/produtos.json', 'utf8').length</code></td><td><code>248</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.readFile(p, 'utf8', cb)</code></td><td>a mesma leitura, com callback</td><td><code>fs.readFile(p, 'utf8', (erro, texto) =&gt; …)</code></td><td><code>erro</code> é <code>null</code>; <code>texto.length</code> é <code>248</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>await fs.promises.readFile(p, 'utf8')</code></td><td>a mesma leitura, com promessa</td><td><code>await fs.promises.readFile('dados/produtos.json', 'utf8')</code></td><td>texto de <code>248</code> caracteres</td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.createReadStream(p)</code></td><td>entrega o arquivo em pedaços, sem carregar tudo</td><td><code>fs.createReadStream('dados/produtos.json', { encoding: 'utf8' })</code></td><td>1 pedaço de <code>248</code> bytes</td><td><a href="stream-leitura.html">Stream de leitura</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha entre as três primeiras é sobre <em>esperar</em>: <code>readFileSync</code> trava o programa até
+o disco responder; <code>readFile</code> e <code>fs.promises.readFile</code> devolvem na hora e chamam você
+depois. O <code>createReadStream</code> não muda o resultado, muda o consumo: o arquivo entra aos pedaços, e
+é o que salva o processo quando o arquivo é grande.</p>
+<pre class="term">const fs = require('node:fs');
+
+console.log(fs.existsSync('dados/produtos.json'));
+console.log(fs.readFileSync('dados/produtos.json', 'utf8').length);
+console.log(fs.readdirSync('dados'));
+console.log(fs.statSync('dados/produtos.json').size);
+
+$ node info.js
+true
+248
+[ 'produtos.json' ]
+248</pre>
+<p>As quatro linhas medem a mesma coisa por ângulos diferentes: existe; o texto tem 248 caracteres; a pasta
+tem um arquivo; o arquivo tem 248 bytes. Neste caso os dois números batem porque o JSON da Ana não tem
+acento — com "São Paulo" dentro, o tamanho em bytes seria maior que o de caracteres.</p>
+
+<h2>2. Escrever e acrescentar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Gravar no disco</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.writeFileSync(p, texto)</code></td><td>cria o arquivo ou sobrescreve o que havia</td><td><code>fs.writeFileSync('nota.txt', 'oi')</code></td><td><code>undefined</code></td><td><a href="gravar-arquivo.html">Gravar um arquivo</a></td></tr>
+<tr><td><code>fs.appendFileSync(p, texto)</code></td><td>acrescenta no fim, sem apagar o que já estava</td><td><code>fs.appendFileSync('nota.txt', '!')</code></td><td><code>undefined</code>; o arquivo fica <code>'oi!'</code></td><td><a href="acrescentar.html">Acrescentar</a></td></tr>
+<tr><td><code>fs.writeFile(p, texto, cb)</code></td><td>a mesma escrita, com callback</td><td><code>fs.writeFile('cb.txt', 'ok', (erro) =&gt; …)</code></td><td><code>erro</code> é <code>null</code></td><td><a href="gravar-arquivo.html">Gravar um arquivo</a></td></tr>
+<tr><td><code>await fs.promises.writeFile(p, texto)</code></td><td>a mesma escrita, com promessa</td><td><code>await fs.promises.writeFile('nota.txt', 'oi')</code></td><td><code>undefined</code></td><td><a href="gravar-arquivo.html">Gravar um arquivo</a></td></tr>
+<tr><td><code>fs.createWriteStream(p)</code></td><td>escreve aos poucos e devolve um stream</td><td><code>w.write('primeira\n'); w.end('segunda\n');</code></td><td>arquivo com <code>'primeira\nsegunda\n'</code></td><td><a href="stream-escrita.html">Stream de escrita</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Nenhuma dessas funções devolve o texto gravado: o valor de retorno é <code>undefined</code>, e o resultado
+de verdade está no disco. Note também que <code>writeFileSync</code> <strong>não é append</strong> — a segunda
+chamada apaga a primeira. Quem quer somar linhas usa <code>appendFileSync</code>.</p>
+
+<h2>3. Pastas</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Criar, listar e remover diretório</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.mkdirSync(p)</code></td><td>cria uma pasta</td><td><code>fs.mkdirSync('saida')</code></td><td><code>undefined</code>; depois <code>existsSync('saida')</code> é <code>true</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td>cria a árvore inteira, e não reclama se já existe</td><td><code>fs.mkdirSync('a/b', { recursive: true })</code></td><td><code>undefined</code>; <code>existsSync('a/b')</code> é <code>true</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.readdirSync(p)</code></td><td>lista os nomes dos arquivos</td><td><code>fs.readdirSync('dados')</code></td><td><code>[ 'produtos.json' ]</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.readdirSync(p, { withFileTypes: true })</code></td><td>lista com o tipo de cada item</td><td><code>fs.readdirSync('dados', { withFileTypes: true })[0].isFile()</code></td><td><code>true</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.rmSync(p, { recursive: true })</code></td><td>apaga a pasta e tudo o que está dentro</td><td><code>fs.rmSync('saida', { recursive: true })</code></td><td><code>undefined</code>; <code>existsSync('saida')</code> é <code>false</code></td><td><a href="apagar-e-copiar.html">Apagar e copiar</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>4. Saber o que existe antes de abrir</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Perguntas sobre o disco</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.existsSync(p)</code></td><td>diz se o caminho existe, sem lançar erro</td><td><code>fs.existsSync('dados')</code></td><td><code>true</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.existsSync(p)</code></td><td>a mesma pergunta, com resposta negativa</td><td><code>fs.existsSync('dados/produtos.csv')</code></td><td><code>false</code></td><td><a href="ler-arquivo.html">Ler um arquivo</a></td></tr>
+<tr><td><code>fs.statSync(p).size</code></td><td>tamanho em bytes</td><td><code>fs.statSync('dados/produtos.json').size</code></td><td><code>248</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.statSync(p).isFile()</code></td><td>é arquivo?</td><td><code>fs.statSync('dados/produtos.json').isFile()</code></td><td><code>true</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+<tr><td><code>fs.statSync(p).isDirectory()</code></td><td>é pasta?</td><td><code>fs.statSync('dados').isDirectory()</code></td><td><code>true</code></td><td><a href="listar-pasta.html">Listar uma pasta</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>existsSync</code> é a única do módulo que transforma erro em <code>false</code>: todas as outras
+lançam quando o caminho não existe. Use-a para decidir o caminho, não para "garantir" a leitura — entre a
+pergunta e a abertura o arquivo pode sumir.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:produtos.json 248 bytes">
+<p class="try-task"><strong>Missão:</strong> o programa lista o que está em <code>dados</code> mas não diz o
+tamanho. Complete o laço para cada linha sair como <code>produtos.json 248 bytes</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const arquivos = fs.readdirSync('dados');
+for (const nome of arquivos) {
+  console.log(nome);
+}
+</pre>
+<pre class="out">
+produtos.json
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const arquivos = fs.readdirSync('dados');
+for (const nome of arquivos) {
+  const tamanho = fs.statSync('dados/' + nome).size;
+  console.log(nome + ' ' + tamanho + ' bytes');
+}
+</pre>
+</div>
+
+<h2>5. Copiar, mover e apagar arquivo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Operações de arquivo</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.copyFileSync(origem, destino)</code></td><td>copia o conteúdo para outro nome</td><td><code>fs.copyFileSync('nota.txt', 'copia.txt')</code></td><td><code>undefined</code>; a cópia tem <code>'oi!'</code></td><td><a href="apagar-e-copiar.html">Apagar e copiar</a></td></tr>
+<tr><td><code>fs.renameSync(atual, novo)</code></td><td>renomeia — e move, se a pasta mudar</td><td><code>fs.renameSync('copia.txt', 'renomeado.txt')</code></td><td><code>undefined</code>; <code>existsSync('renomeado.txt')</code> é <code>true</code></td><td><a href="apagar-e-copiar.html">Apagar e copiar</a></td></tr>
+<tr><td><code>fs.unlinkSync(p)</code></td><td>apaga um arquivo</td><td><code>fs.unlinkSync('renomeado.txt')</code></td><td><code>undefined</code></td><td><a href="apagar-e-copiar.html">Apagar e copiar</a></td></tr>
+<tr><td><code>await fs.promises.rm(p, { recursive: true })</code></td><td>apaga pasta com conteúdo, sem travar</td><td><code>await fs.promises.rm('dir1', { recursive: true })</code></td><td><code>undefined</code>; <code>existsSync('dir1')</code> é <code>false</code></td><td><a href="apagar-e-copiar.html">Apagar e copiar</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Repare na diferença dos nomes: <code>unlink</code> apaga <strong>arquivo</strong>;
+<code>rm</code> apaga arquivo ou pasta e aceita <code>recursive</code>. Trocar um pelo outro é um dos erros mais
+comuns de quem está começando.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('nota.txt', 'oi');
+fs.appendFileSync('nota.txt', '!');
+fs.copyFileSync('nota.txt', 'copia.txt');
+fs.unlinkSync('nota.txt');
+
+console.log(fs.readFileSync('copia.txt', 'utf8'));
+console.log(fs.existsSync('nota.txt'));
+
+$ node copia.js
+oi!
+false</pre>
+<p>A ordem explica o resultado: o arquivo nasceu com <code>oi</code>, ganhou <code>!</code>, foi copiado já
+completo e só então apagado. A cópia guardou o conteúdo; o original deixou de existir — e
+<code>existsSync</code> devolveu <code>false</code> sem lançar erro, porque perguntar "existe?" é uma
+pergunta legítima com resposta negativa.</p>
+
+<h2>Quando dá errado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT: no such file or directory, open 'produtos.json'</code></td><td>caminho relativo à pasta errada</td><td>montar com <code>path.join(__dirname, …)</code></td></tr>
+<tr><td><code>ENOENT: … scandir '/home/ana/loja/nao-existe'</code></td><td><code>readdirSync</code> numa pasta que não existe</td><td>conferir o nome ou criar com <code>mkdirSync</code></td></tr>
+<tr><td><code>EISDIR: illegal operation on a directory, read</code></td><td>passou a pasta em vez do arquivo</td><td>apontar para o arquivo dentro dela</td></tr>
+<tr><td><code>EISDIR: … open</code> ao gravar</td><td>tentou <code>writeFileSync</code> por cima de uma pasta</td><td>usar um nome de arquivo</td></tr>
+<tr><td><code>EEXIST: file already exists, mkdir …</code></td><td>a pasta já existia</td><td>passar <code>{ recursive: true }</code></td></tr>
+<tr><td><code>ENOTEMPTY: directory not empty, rm …</code></td><td><code>rmSync</code> sem <code>recursive</code> numa pasta com arquivos</td><td><code>rmSync(p, { recursive: true })</code></td></tr>
+<tr><td><code>&lt;Buffer 5b 0a …&gt;</code> na tela</td><td>faltou o <code>'utf8'</code> na leitura</td><td>passar o encoding ou usar <code>.toString('utf8')</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td><code>fs.promises</code> sem <code>await</code></td><td><code>await</code> dentro de <code>try/catch</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Toda função do <code>fs</code> existe em três formas: <code>…Sync</code>, callback (<code>…</code>) e promessa (<code>fs.promises.…</code>).</li>
+  <li>Sem o <code>'utf8'</code>, a leitura devolve <code>Buffer</code>; com ele, devolve texto.</li>
+  <li><code>writeFileSync</code> sobrescreve; <code>appendFileSync</code> acrescenta no fim.</li>
+  <li><code>unlinkSync</code> apaga arquivo; <code>rmSync</code> apaga arquivo ou pasta e aceita <code>{ recursive: true }</code>.</li>
+  <li><code>existsSync</code> responde <code>true</code>/<code>false</code>; as outras funções lançam erro com <code>code</code> (<code>ENOENT</code>, <code>EISDIR</code>, <code>EEXIST</code>, <code>ENOTEMPTY</code>).</li>
+  <li><code>statSync</code> dá <code>size</code>, <code>isFile()</code> e <code>isDirectory()</code> sem abrir o arquivo.</li>
+  <li>Arquivo grande se lê com <code>createReadStream</code>: o conteúdo chega aos pedaços, em vez de inteiro na memória.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Top-level await | Guia Node.js</title>
+<meta name="description" content="Top-level await no Node.js: o SyntaxError real da caixa, o conserto com async function main(), o que muda em .mjs e type: module, e o erro no topo que ninguém pega.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Top-level</span> await: o <code>await</code> solto no topo</h1>
+<p class="intro">A Ana copiou um exemplo de um blog e colou no <code>app.js</code>. O programa nem
+começou: o Node respondeu <code>SyntaxError: await is only valid in async functions and the top level bodies
+of modules</code> e parou tudo. Ela procurou vírgula faltando, parêntese sobrando, nada. O problema não era o
+<code>await</code> — era <em>onde</em> ele estava: no topo de um arquivo que o Node trata como script comum,
+onde ninguém pode parar no meio. Nesta aula você entende a mensagem, conserta do jeito que funciona em
+qualquer versão e conhece o recurso que o Node moderno ganhou para deixar o <code>await</code> morar no topo:
+o top-level await dos módulos.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>await</code> no topo de um <code>.js</code> dá erro de sintaxe.</li>
+  <li>O que cada pedaço da mensagem quer dizer.</li>
+  <li>O conserto universal: <code>async function main()</code> e a chamada no fim.</li>
+  <li>O que muda com <code>.mjs</code> e com <code>"type": "module"</code>.</li>
+  <li>Que o erro no topo não tem ninguém para pegá-lo — e o <code>.catch()</code> que resolve.</li>
+  <li>Por que <code>forEach</code> com <code>async</code> não espera, e o <code>Promise.all</code> que espera.</li>
+  <li>Quando o top-level await é má ideia: ele atrasa quem importa o módulo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a loja que só abre depois da entrega</h2>
+<p>Um script comum é uma loja que abre no horário, com ou sem mercadoria: se o caminhão atrasa, a loja abre
+vazia e alguém resolve depois — é o que o callback faz. Um módulo com top-level await é outra política: a
+loja <em>não abre</em> enquanto a entrega não chega. Quem chega para comprar espera na calçada. É mais
+simples de escrever e mais previsível de ler, mas tem um preço: a espera é de todo mundo.</p>
+<p>O nome diz exatamente o que é: <em>top-level</em>, no nível de cima do arquivo — fora de qualquer função —
+e <em>await</em>, esperando uma promessa. Nos módulos ESM isso é permitido, e a consequência é que o módulo
+inteiro vira uma promessa: quem faz <code>import</code> dele só recebe o conteúdo depois que a espera
+termina.</p>
+<p>Nos arquivos que o Node trata como CommonJS — o <code>.js</code> de um projeto sem
+<code>"type": "module"</code> — não existe "esperar no topo". O arquivo é executado de cima para baixo, sem
+pausa, e o <code>await</code> só pode existir dentro de uma função marcada <code>async</code>. É por isso que
+o erro é de <em>sintaxe</em> e aparece antes de qualquer linha rodar.</p>
+
+<h2>1. O problema: <code>await</code> no topo de um <code>.js</code></h2>
+<p>O programa da Ana, reduzido ao essencial. Note que não há erro de digitação: o <code>await</code> está
+sozinho numa linha do topo do arquivo.</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+const texto = await fs.readFile('dados/produtos.json', 'utf8');
+const lista = JSON.parse(texto);
+console.log(lista.length + ' produtos');
+
+$ node app.js
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A primeira linha é a mensagem; a segunda é de onde ela veio — do compilador de módulos do Node, não do seu
+código. O programa não imprimiu nada, porque <strong>nada rodou</strong>: erro de sintaxe acontece na leitura
+do arquivo, antes da execução. Nenhum <code>try/catch</code> pega esse erro, e nenhum <code>console.log</code>
+antes dele aparece.</p>
+<p>Vale guardar essa distinção, porque ela economiza muito tempo: erro de sintaxe é o arquivo não sendo
+aceito; erro de execução é o arquivo sendo aceito e falhando depois.</p>
+
+<h2>2. A mensagem, palavra por palavra</h2>
+<p>A frase é longa, mas é uma só ideia dividida em três pedaços. Lendo devagar, ela diz onde o
+<code>await</code> é permitido:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>await is only valid in</code></dt>
+  <dd>"O <code>await</code> só vale em…". A mensagem não está reclamando do <code>await</code> em si: ela
+  lista os dois lugares onde ele é aceito.</dd>
+  <dt data-n="2"><code>async functions</code></dt>
+  <dd>Dentro de uma função marcada <code>async</code>. É o caso mais comum e o conserto que funciona em
+  qualquer versão do Node.</dd>
+  <dt data-n="3"><code>the top level bodies of modules</code></dt>
+  <dd>No corpo de cima de um <em>módulo</em> — arquivo <code>.mjs</code> ou <code>.js</code> com
+  <code>"type": "module"</code> no <code>package.json</code>. O seu arquivo é um "script" CommonJS, então
+  este segundo lugar não vale para ele.</dd>
+</dl>
+<p>É por isso que a mesma linha dá erro num arquivo e funciona em outro <em>sem mudar uma letra</em>: o que
+muda é a classificação do arquivo.</p>
+
+<h2>3. O conserto que funciona em qualquer Node</h2>
+<p>Embrulhe o corpo numa função <code>async</code> e chame-a no fim. É a solução que a Ana adotou e que você
+vai encontrar em quase todo projeto CommonJS:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  const lista = JSON.parse(texto);
+  console.log(lista.length + ' produtos');
+}
+
+main();
+
+$ node app.js
+3 produtos</pre>
+<p><code>3 produtos</code>: o <code>await</code> agora está dentro de uma função <code>async</code>, que é o
+lugar permitido. A chamada <code>main()</code> no fim dispara a função; o programa termina quando não há mais
+nada pendente — e a leitura do arquivo, que é uma operação de sistema, segura o processo até terminar.</p>
+<p>O nome <code>main</code> não é do Node: é convenção, herdada de outras linguagens, e vale a pena segui-la.
+O que importa é que exista <em>uma</em> função assíncrona por programa, com um nome óbvio, chamada num lugar
+só.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos">
+<p class="try-task"><strong>Missão:</strong> o arquivo tem <code>await</code> no topo e não compila. Coloque
+as duas linhas dentro de uma <code>async function main()</code> e chame <code>main()</code> no fim, para que a
+saída seja <code>3 produtos</code>.</p>
+<pre class="net">
+const fs = require('node:fs/promises');
+
+const texto = await fs.readFile('dados/produtos.json', 'utf8');
+const lista = JSON.parse(texto);
+console.log(lista.length + ' produtos');
+</pre>
+<pre class="out">
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  const lista = JSON.parse(texto);
+  console.log(lista.length + ' produtos');
+}
+
+main();
+</pre>
+</div>
+
+<h2>4. O conserto do Node moderno: virar módulo</h2>
+<p>A segunda saída da mensagem é mais interessante: se o arquivo for um <em>módulo</em>, o <code>await</code>
+no topo passa a ser legal. Duas formas de virar módulo: renomear o arquivo para <code>.mjs</code>, ou pôr
+<code>"type": "module"</code> no <code>package.json</code> — a segunda vale para todos os <code>.js</code> da
+pasta.</p>
+<pre class="term">// espera.mjs
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+console.log('buscando');
+const preco = await Promise.resolve('R$ 12,90');
+await espera(10);
+console.log('preço: ' + preco);
+
+$ node espera.mjs
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+« no Node de verdade este arquivo roda: sai "buscando" e depois "preço: R$ 12,90"</pre>
+<p>Aqui é preciso ser honesto sobre a caixa desta aula: <strong>ela compila todo arquivo como CommonJS</strong>,
+inclusive <code>.mjs</code> e inclusive com <code>"type": "module"</code> no <code>package.json</code>. Por
+isso o erro acima aparece igualzinho, e é a saída real do motor. Num Node instalado na sua máquina, o mesmo
+arquivo <code>.mjs</code> roda e imprime as duas linhas — e essa é a única diferença entre os dois mundos.</p>
+<p>Repare no que o topo do arquivo ganhou: <code>console.log('buscando')</code> roda, depois o módulo
+<em>para</em> no <code>await</code>, a promessa resolve e ele continua. Sem <code>main</code>, sem
+<code>.then</code>, sem aninhamento — a leitura segue a ordem em que as coisas acontecem, que é a vantagem
+inteira do recurso.</p>
+
+<h2>5. O erro no topo não tem quem pegue</h2>
+<p>Este é o preço do <code>await</code> solto, e ele aparece nos dois mundos. Sem <code>try/catch</code>, quem
+rejeita no topo não tem chamador para tratar o erro:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.csv', 'utf8');
+  console.log('linhas: ' + texto.split('\n').length);
+}
+
+main();
+
+$ node app.js
+UnhandledPromiseRejection: Error: ENOENT: no such file or directory, open 'dados/produtos.csv'</pre>
+<p><code>UnhandledPromiseRejection</code>: a promessa rejeitou e ninguém estava esperando por ela com um
+<code>catch</code>. Nem a mensagem do arquivo faltando aparece — o processo morre com o erro cru. Com o
+<code>.catch()</code> na chamada, o mesmo defeito vira uma linha tratada:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  const texto = await fs.readFile('dados/produtos.csv', 'utf8');
+  console.log('linhas: ' + texto.split('\n').length);
+}
+
+main().catch((e) =&gt; {
+  console.log('faltou o arquivo: ' + e.code);
+});
+
+$ node app.js
+faltou o arquivo: ENOENT</pre>
+<p><code>faltou o arquivo: ENOENT</code>. A regra prática: toda chamada de <code>main()</code> merece um
+<code>.catch()</code> — é o único lugar do programa que não tem ninguém acima para tratar o erro. Nos módulos
+com top-level await, o problema não desaparece: a rejeição derruba o módulo e quem o importou, então o
+<code>try/catch</code> em volta do <code>await</code> continua sendo necessário.</p>
+
+<h2>Formas diferentes de esperar no topo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar</caption>
+<thead>
+<tr><th>Jeito</th><th>Onde roda</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>async function main() { … } main()</code></td><td>qualquer arquivo, qualquer versão</td><td>o padrão de script CommonJS</td></tr>
+<tr><td><code>main().catch(…)</code></td><td>qualquer arquivo</td><td>sempre que houver erro possível no topo</td></tr>
+<tr><td><code>await</code> no topo do <code>.mjs</code></td><td>só módulo ESM</td><td>script pequeno, sem reuso</td></tr>
+<tr><td><code>"type": "module"</code> + <code>await</code> no topo</td><td>projeto inteiro em ESM</td><td>projeto novo, já todo em módulos</td></tr>
+<tr><td><code>promessa.then(…)</code></td><td>qualquer arquivo</td><td>quando só há uma continuação e nenhum <code>await</code></td></tr>
+<tr><td><code>for await (… of …)</code></td><td>dentro de <code>async</code></td><td>percorrer stream ou lista de promessas em ordem</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>await</code> dentro de uma função comum</strong>
+<p>A mesma mensagem, outra causa: a função não é <code>async</code>. Quem lê "await is only valid in async
+functions" e vai direto ao ponto acerta na hora:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+function relatorio() {
+  const texto = await fs.readFile('dados/produtos.json', 'utf8');
+  return texto.length;
+}
+
+relatorio();
+
+$ node app.js
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Idêntica à do topo do arquivo, e igualmente fatal: erro de sintaxe, nada roda. Como consertar: acrescente
+<code>async</code> antes de <code>function</code> — <code>async function relatorio()</code> — e lembre que a
+função passa a devolver uma promessa, então quem a chama precisa de <code>await</code> ou
+<code>.then()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>forEach</code> com <code>async</code> não espera</strong>
+<p>O <code>await</code> está num lugar permitido — dentro de uma função <code>async</code> — e mesmo assim a
+ordem sai errada. O <code>forEach</code> não espera o retorno das funções que chama:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function main() {
+  const nomes = ['caneca', 'camiseta', 'chaveiro'];
+  nomes.forEach(async (n) =&gt; {
+    await espera(10);
+    console.log('pronto: ' + n);
+  });
+  console.log('fim do laço');
+}
+
+main();
+
+$ node app.js
+fim do laço
+pronto: caneca
+pronto: camiseta
+pronto: chaveiro</pre>
+<p><code>fim do laço</code> saiu antes de tudo. O <code>forEach</code> chamou as três funções e seguiu em
+frente; cada uma esperou seus 10 ms por conta própria. Como consertar: <code>map</code> para produzir as
+promessas e <code>Promise.all</code> para esperar todas — aí o <code>await</code> vale de verdade:</p>
+<pre class="term">async function main() {
+  const nomes = ['caneca', 'camiseta'];
+  await Promise.all(nomes.map(async (n) =&gt; {
+    await new Promise((ok) =&gt; setTimeout(ok, 10));
+    console.log('pronto: ' + n);
+  }));
+  console.log('fim');
+}
+main();
+
+$ node app.js
+pronto: caneca
+pronto: camiseta
+fim</pre>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>await</code> dentro de um <code>.then</code></strong>
+<p>O callback do <code>.then</code> não é <code>async</code>, então o <code>await</code> lá dentro é o mesmo
+erro de sintaxe — e o <code>.then</code> nem chega a ser registrado:</p>
+<pre class="term">Promise.resolve('R$ 12,90').then((preco) =&gt; {
+  const comImposto = await Promise.resolve(preco);
+  console.log('com imposto: ' + comImposto);
+});
+
+$ node app.js
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Como consertar: marque o callback com <code>async</code> — <code>.then(async (preco) =&gt; { … })</code> —
+ou, melhor, saia do <code>.then</code> e use <code>await</code> dentro de <code>main</code>. Misturar os dois
+estilos é a origem da maior parte dos erros desta aula.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde o <code>await</code> é permitido</caption>
+<thead>
+<tr><th>Lugar</th><th>Permitido?</th><th>Se não for</th></tr>
+</thead>
+<tbody>
+<tr><td>dentro de <code>async function</code></td><td>sim</td><td>—</td></tr>
+<tr><td>topo de um <code>.mjs</code></td><td>sim</td><td>—</td></tr>
+<tr><td>topo de <code>.js</code> com <code>"type": "module"</code></td><td>sim</td><td>—</td></tr>
+<tr><td>topo de <code>.js</code> CommonJS</td><td>não</td><td><code>SyntaxError</code> antes de rodar</td></tr>
+<tr><td>dentro de função comum</td><td>não</td><td><code>SyntaxError</code></td></tr>
+<tr><td>dentro de callback <code>.then</code> não-<code>async</code></td><td>não</td><td><code>SyntaxError</code></td></tr>
+<tr><td>dentro de callback de <code>forEach</code> marcado <code>async</code></td><td>sim, mas não espera</td><td>ordem errada, sem erro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>await is only valid…</code></td><td><code>await</code> no topo de um script CommonJS</td><td><code>async function main()</code></td></tr>
+<tr><td>a mesma mensagem numa função</td><td>falta <code>async</code> na declaração</td><td><code>async function</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td><code>main()</code> sem <code>.catch()</code></td><td><code>main().catch(…)</code></td></tr>
+<tr><td>o log do fim sai primeiro</td><td><code>forEach</code> com <code>async</code></td><td><code>Promise.all(map(…))</code></td></tr>
+<tr><td><code>await</code> funciona no blog e não aqui</td><td>o exemplo era <code>.mjs</code></td><td>renomear ou usar <code>main()</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual palavra falta para o <code>await</code> dentro de uma função ser aceito?
+<code><input data-answer="async"> function relatorio() { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método trata a rejeição de <code>main()</code> chamada no topo?
+<code>main().<input data-answer="catch(…)|catch">;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que <code>await</code> no topo de um <code>app.js</code> CommonJS não compila?</p>
+<label><input type="radio" name="q1"> Porque o Node não tem <code>await</code></label>
+<label><input type="radio" name="q1"> Porque num script comum o corpo do arquivo não é uma função <code>async</code></label>
+<label><input type="radio" name="q1"> Porque falta <code>require('node:await')</code></label>
+<label><input type="radio" name="q1"> Porque a promessa não foi resolvida ainda</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que acontece com <code>forEach(async (n) =&gt; { await … })</code>?</p>
+<label><input type="radio" name="q2"> Espera cada item e depois continua</label>
+<label><input type="radio" name="q2"> Dá <code>SyntaxError</code></label>
+<label><input type="radio" name="q2"> Dispara as funções e segue sem esperar</label>
+<label><input type="radio" name="q2"> Roda em paralelo e junta os resultados</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Por que <code>main()</code> no fim do arquivo precisa de <code>.catch()</code>?</p>
+<label><input type="radio" name="q3"> Porque ninguém acima dela trata a rejeição</label>
+<label><input type="radio" name="q3"> Porque <code>async</code> sempre exige <code>catch</code></label>
+<label><input type="radio" name="q3"> Porque o Node não mostra erros de promessa</label>
+<label><input type="radio" name="q3"> Porque o processo não termina sem isso</label>
+</div>
+
+<h2>Missão final: esperar de verdade</h2>
+<p>O <code>await</code> está no lugar certo — dentro de <code>main</code>, que é <code>async</code> — e o
+resultado sai errado do mesmo jeito: o contador imprime zero e os três "pronto" aparecem depois. O
+<code>forEach</code> chamou as funções e seguiu em frente sem esperar nenhuma delas:</p>
+<div class="trynode" data-modo="js" data-goal="texto:processados: 3">
+<p class="try-task"><strong>Missão:</strong> troque o <code>forEach</code> por <code>await
+Promise.all(nomes.map(async (n) =&gt; { … }))</code>. O laço só termina quando as três promessas resolverem, e
+a última linha tem de imprimir <code>processados: 3</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function main() {
+  const nomes = ['caneca', 'camiseta', 'chaveiro'];
+  let processados = 0;
+  nomes.forEach(async (n) =&gt; {
+    await espera(10);
+    processados++;
+    console.log('pronto: ' + n);
+  });
+  console.log('processados: ' + processados);
+}
+main();
+</pre>
+<pre class="out">
+processados: 0
+pronto: caneca
+pronto: camiseta
+pronto: chaveiro
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function main() {
+  const nomes = ['caneca', 'camiseta', 'chaveiro'];
+  let processados = 0;
+  await Promise.all(nomes.map(async (n) =&gt; {
+    await espera(10);
+    processados++;
+    console.log('pronto: ' + n);
+  }));
+  console.log('processados: ' + processados);
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>await</code> só é aceito dentro de <code>async function</code> ou no topo de um módulo ESM; fora
+  disso, é <code>SyntaxError</code> antes de qualquer linha rodar.</li>
+  <li>A mensagem lista os dois lugares permitidos; ler "async functions" e "top level bodies of modules"
+  resolve o caso em segundos.</li>
+  <li>O conserto universal é embrulhar o corpo numa <code>async function main()</code> e chamá-la no fim.</li>
+  <li><code>.mjs</code> ou <code>"type": "module"</code> tornam o arquivo um módulo, e aí o <code>await</code>
+  fica no topo — mas a caixa desta aula compila tudo como CommonJS.</li>
+  <li><code>main()</code> sem <code>.catch()</code> vira <code>UnhandledPromiseRejection</code>: no topo não há
+  ninguém acima para tratar o erro.</li>
+  <li><code>forEach</code> com <code>async</code> dispara e não espera; <code>Promise.all(map(…))</code>
+  espera.</li>
+  <li>Top-level await atrasa quem importa o módulo: use no script de entrada, não numa biblioteca.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

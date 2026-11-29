@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pipe | Guia Node.js</title>
+<meta name="description" content="pipe no Node.js: ligar um stream de leitura a um de escrita numa linha, o finish do destino, o erro que o pipe não pega e o pipeline com um só callback.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">pipe</span>: o cano entre dois streams</h1>
+<p class="intro">A Ana precisava copiar <code>dados/vendas.csv</code> — o arquivo que o caixa gera toda
+semana — para uma pasta de backup. Ela escreveu a cópia com as próprias mãos: escutou o <code>data</code>
+da origem, chamou <code>write</code> no destino e, no <code>end</code>, chamou <code>end</code> no destino.
+Funcionou por três semanas. Na quarta, ela esqueceu a última linha, e o backup saiu pela metade sem
+nenhuma mensagem de erro — o pior tipo de defeito. O Node tem uma função que faz exatamente essa ligação e
+não esquece nada: o <code>pipe</code>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como copiar um arquivo à mão, com <code>data</code>, <code>write</code> e <code>end</code>, e por que isso se desmonta fácil.</li>
+  <li>O que <code>origem.pipe(destino)</code> liga, e o que ele devolve.</li>
+  <li>Por que o <code>pipe</code> volta na hora e o arquivo só fica pronto no <code>finish</code> do destino.</li>
+  <li>O erro que o <code>pipe</code> <strong>não</strong> pega: o <code>error</code> mora em cada stream, não no cano.</li>
+  <li>Como fechar a cadeia toda com <code>pipeline</code> e um único callback.</li>
+  <li>Os erros reais: origem que não abre, origem que é pasta, e o <code>finish</code> escutado no lado errado.</li>
+</ul>
+</div>
+
+<h2>A ideia: a mangueira ligada na outra mangueira</h2>
+<p>Na aula anterior, a Ana aprendeu a abrir uma torneira de escrita. Agora ela tem uma torneira que
+<em>jorra</em> (o arquivo de origem) e uma que <em>recebe</em> (o arquivo de destino), e precisa ligar uma na
+outra. Ligar com as mãos é possível: encher um copo na primeira e despejar na segunda, repetindo até
+acabar. É o que o laço de <code>data</code> faz — e funciona, desde que ninguém esqueça de despejar o
+último copo e de fechar a segunda torneira.</p>
+<p>O <code>pipe</code> é a conexão direta entre as duas: você encaixa a saída de uma na entrada da outra e
+o Node passa a cuidar do transporte. Enquanto houver água de um lado e espaço do outro, ele transfere; se o
+destino entupir, ele segura a origem (é a <a href="backpressure.html">backpressure</a>); quando a origem
+seca, ele fecha o destino sozinho.</p>
+<p>Mas atenção ao detalhe que a Ana descobriu na marra: o cano transporta água, não transporta
+<strong>problema</strong>. Se a origem quebrar no meio do caminho, o erro não desce pelo cano até o
+destino — ele aparece no lugar onde quebrou, e quem não estiver escutando ali não fica sabendo. Tratar
+erro em stream é escutar cada ponta, ou usar o <code>pipeline</code>, que faz isso por você.</p>
+
+<h2>1. O problema: copiar com as mãos</h2>
+<p>Este é o programa que a Ana escreveu. Ele gera um arquivo de vendas grande (5.000 linhas) e copia
+pedaço por pedaço.</p>
+<pre class="term">const fs = require('node:fs');
+
+let texto = '';
+for (let i = 1; i &lt;= 5000; i++) texto += 'venda ' + i + ';Caneca;29.90\n';
+fs.writeFileSync('dados/vendas.csv', texto);
+console.log('origem:', fs.statSync('dados/vendas.csv').size, 'bytes');
+
+const origem = fs.createReadStream('dados/vendas.csv');
+const destino = fs.createWriteStream('dados/copia.csv');
+let pedacos = 0;
+origem.on('data', (b) =&gt; {
+  pedacos++;
+  console.log('pedaço', pedacos, '=', b.length, 'bytes');
+  destino.write(b);
+});
+origem.on('end', () =&gt; destino.end());
+destino.on('finish', () =&gt; console.log('cópia:', fs.statSync('dados/copia.csv').size, 'bytes'));
+
+$ node copia.js
+origem: 118893 bytes
+pedaço 1 = 65536 bytes
+pedaço 2 = 53357 bytes
+cópia: 118893 bytes</pre>
+<p>Funciona, e a saída mostra a lição da aula de leitura: o arquivo não chega inteiro, chega em pedaços de
+até 64 KB. O <code>data</code> entrega cada pedaço, o <code>write</code> enfileira, o <code>end</code> da
+origem fecha o destino. Quatro peças móveis para uma operação que é sempre a mesma — e cada peça é uma
+chance de esquecer.</p>
+<p>Foi o que aconteceu: numa versão seguinte, o <code>origem.on('end')</code> ficou de fora. O
+<code>destino</code> recebeu os dois pedaços, mas nunca foi fechado, e o <code>finish</code> nunca chegou.
+A cópia ficou incompleta e o programa terminou sem erro nenhum.</p>
+
+<h2>2. <code>pipe</code>: a ligação numa linha</h2>
+<p>O mesmo trabalho, com o cano:</p>
+<pre class="term">const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/copia.json');
+const devolvido = origem.pipe(destino);
+console.log('pipe devolve o destino?', devolvido === destino);
+destino.on('finish', () =&gt; {
+  console.log('copiado:', fs.statSync('dados/copia.json').size, 'bytes');
+  console.log('igual?', fs.readFileSync('dados/copia.json', 'utf8') === fs.readFileSync('dados/produtos.json', 'utf8'));
+});
+console.log('depois do pipe');
+
+$ node pipe.js
+pipe devolve o destino? true
+depois do pipe
+copiado: 248 bytes
+igual? true</pre>
+<p>Uma chamada no lugar de quatro linhas, e a cópia saiu idêntica byte por byte. O <code>pipe</code> fez
+três coisas que o laço fazia: escutou o <code>data</code>, chamou <code>write</code> em cada pedaço e
+chamou <code>end</code> no destino quando a origem terminou. Só que ele não esquece — e ainda segura a
+origem quando o destino não acompanha.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>origem</code></dt>
+  <dd>O stream de leitura: qualquer coisa que emita <code>data</code> e <code>end</code>, como o
+  <code>fs.createReadStream</code> da aula <a href="stream-leitura.html">Stream de leitura</a>. É ele quem
+  puxa os bytes do disco.</dd>
+  <dt data-n="2"><code>.pipe(destino)</code></dt>
+  <dd>Liga a saída da origem na entrada do destino: registra o transporte dos pedaços e o fechamento no
+  fim. Não copia nada na hora — só monta o cano. Aceita qualquer stream de escrita: um arquivo, a
+  resposta de um servidor HTTP e o <a href="transform.html">Transform</a> do meio.</dd>
+  <dt data-n="3"><code>devolvido</code></dt>
+  <dd>O valor de retorno é o <strong>destino</strong>, não a origem. Isso permite encadear:
+  <code>origem.pipe(a).pipe(b)</code> devolve <code>b</code> — e é aí que a cadeia fica longa e o
+  tratamento de erro fica difícil, como a seção 4 mostra.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:248 bytes">
+<p class="try-task"><strong>Missão:</strong> o programa liga a origem ao destino com as mãos e esquece de
+fechar o destino — o <code>finish</code> nunca chega. Troque o laço de <code>data</code> por um
+<code>pipe</code> e imprima o tamanho da cópia no <code>finish</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/copia.json');
+console.log('começou');
+origem.on('data', (b) =&gt; destino.write(b));
+origem.on('end', () =&gt; console.log('leitura terminou'));
+destino.on('finish', () =&gt; console.log(fs.statSync('dados/copia.json').size, 'bytes'));
+</pre>
+<pre class="out">
+começou
+leitura terminou
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/copia.json');
+console.log('começou');
+origem.pipe(destino);
+destino.on('finish', () =&gt; console.log(fs.statSync('dados/copia.json').size, 'bytes'));
+</pre>
+</div>
+
+<h2>3. O cano volta na hora; o arquivo fica pronto no <code>finish</code></h2>
+<pre class="term">const fs = require('node:fs');
+
+let texto = '';
+for (let i = 1; i &lt;= 5000; i++) texto += 'venda ' + i + ';Caneca;29.90\n';
+fs.writeFileSync('dados/vendas.csv', texto);
+
+const origem = fs.createReadStream('dados/vendas.csv');
+const destino = fs.createWriteStream('dados/copia.csv');
+origem.pipe(destino);
+console.log('pedido de cópia feito');
+destino.on('finish', () =&gt; console.log('cópia:', fs.statSync('dados/copia.csv').size, 'bytes'));
+
+$ node backup.js
+pedido de cópia feito
+cópia: 118893 bytes</pre>
+<p>O <code>pipe</code> não espera a cópia: ele monta o cano e devolve o controle na mesma linha. Todo o
+transporte acontece depois, em pedaços de até 64 KB, e o programa só sabe que acabou quando o
+<code>finish</code> do <strong>destino</strong> chega. Se você imprimir o tamanho logo depois do
+<code>pipe</code>, o resultado é zero ou um erro de arquivo inexistente — o mesmo susto da
+<a href="stream-escrita.html">aula anterior</a>.</p>
+<p>E note onde o <code>finish</code> foi escutado: no <code>destino</code>. O stream de leitura não emite
+<code>finish</code>, ele emite <code>end</code>. Trocar um pelo outro é um dos erros mais comuns e está no
+primeiro cenário de "Quando dá errado".</p>
+
+<h2>4. O erro que o <code>pipe</code> não pega</h2>
+<p>Aqui está o buraco que derruba servidor em produção. Se a origem não abrir, o <code>pipe</code> não
+tem o que transportar — e a falha aparece sozinha, sem passar pelo cano:</p>
+<pre class="term">const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/sumiu.json');
+const destino = fs.createWriteStream('dados/copia.json');
+origem.pipe(destino);
+console.log('programa terminou');
+
+$ node semOrigem.js
+Error: ENOENT: no such file or directory, open '/home/ana/loja/dados/sumiu.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « o programa parou aqui: a linha seguinte não rodou</pre>
+<p>Leia a mensagem: <code>ENOENT</code> é "arquivo não encontrado", o caminho completo aparece entre
+aspas, e o <code>at Object.&lt;anonymous&gt;</code> aponta a linha que criou o stream. O
+<code>console.log</code> do fim nem imprimiu.</p>
+<p>O conserto tem duas partes. A primeira é <strong>escutar o erro nas duas pontas</strong> — um
+<code>error</code> na origem e outro no destino, porque são dois objetos e cada um falha por conta própria.
+A segunda é conferir a origem antes de abrir, quando o arquivo pode faltar de verdade:</p>
+<pre class="term">const fs = require('node:fs');
+
+function copiar(de, para) {
+  if (!fs.existsSync(de)) {
+    console.log('origem ausente:', de);
+    return;
+  }
+  const origem = fs.createReadStream(de);
+  const destino = fs.createWriteStream(para);
+  origem.on('error', (e) =&gt; console.log('erro na leitura:', e.code));
+  destino.on('error', (e) =&gt; console.log('erro na escrita:', e.code));
+  origem.pipe(destino);
+  destino.on('finish', () =&gt; console.log('copiado para', para));
+}
+
+copiar('dados/produtos.json', 'dados/copia.json');
+copiar('dados/sumiu.json', 'dados/copia2.json');
+
+$ node copiarComCuidado.js
+origem ausente: dados/sumiu.json
+copiado para dados/copia.json</pre>
+<p>Vale notar a ordem: o "ausente" apareceu antes do "copiado", porque a primeira cópia só termina depois,
+no <code>finish</code>. E os dois <code>on('error')</code> ficaram registrados antes do <code>pipe</code> —
+se o erro chegar e não houver ouvinte, o Node derruba o processo com o erro na tela.</p>
+
+<h2>5. <code>pipeline</code>: a cadeia inteira num callback</h2>
+<p>Encadear <code>pipe</code> em <code>pipe</code> multiplica as pontas: com três estágios são três
+streams para escutar, e desligar tudo quando um falha é trabalho manual. O <code>pipeline</code> faz a
+ligação e concentra o resultado num só lugar.</p>
+<pre class="term">const fs = require('node:fs');
+const { pipeline } = require('node:stream');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/copia.json');
+pipeline(origem, destino, (erro) =&gt; {
+  console.log(erro ? 'falhou: ' + erro.code : 'pipeline avisou que terminou');
+});
+destino.on('finish', () =&gt; console.log('no disco:', fs.statSync('dados/copia.json').size, 'bytes'));
+
+$ node cadeia.js
+pipeline avisou que terminou
+no disco: 248 bytes</pre>
+<p>A diferença em relação ao <code>pipe</code> não está no transporte, está na <strong>saída de
+emergência</strong>: o <code>pipeline</code> escuta o <code>error</code> de todos os estágios, chama o
+callback uma vez só (com o erro, se houver) e fecha o que ficou aberto. Com três estágios — leitura,
+transformação, escrita —, é a única forma que não vira uma escada de <code>on('error')</code>.</p>
+<p>O preço é o argumento a mais: o último parâmetro é sempre o callback, com o erro primeiro, como em todo
+o Node. E, se você não passar callback, o <code>pipeline</code> devolve uma promessa — o que combina com o
+<code>await</code> de <a href="try-catch.html">try/catch</a>.</p>
+
+<h2>Formas diferentes de copiar um arquivo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos, do mais braçal ao mais direto</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Passa pela memória?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>à mão</td><td><code>on('data')</code> + <code>write</code> + <code>end</code></td><td>um pedaço por vez</td><td>quase nunca: é o que o <code>pipe</code> já faz</td></tr>
+<tr><td><code>pipe</code></td><td><code>origem.pipe(destino)</code></td><td>um pedaço por vez</td><td>dois estágios, os dois confiáveis</td></tr>
+<tr><td><code>pipeline</code></td><td><code>pipeline(a, b, cb)</code></td><td>um pedaço por vez</td><td>três ou mais estágios, ou quando erro precisa de um só lugar</td></tr>
+<tr><td><code>copyFileSync</code></td><td><code>fs.copyFileSync(de, para)</code></td><td>não: quem copia é o sistema</td><td>cópia pura de arquivo, sem transformar nada</td></tr>
+</tbody>
+</table>
+</div>
+<p>Repare que a cópia pura nem precisa de stream: o <code>copyFileSync</code> pede ao sistema operacional
+que copie, e isso é mais rápido do que passar os bytes pelo JavaScript. O <code>pipe</code> entra quando
+alguma coisa acontece no meio — filtrar linhas, converter, contar —, e é aí que ele vale cada letra.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>finish</code> escutado na origem</strong>
+<p>O programa copiava e não imprimia nada no fim. O ouvinte estava no stream de leitura, que nunca emite
+<code>finish</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/copia.json');
+origem.pipe(destino);
+origem.on('finish', () =&gt; console.log('copiado'));
+console.log('fim do programa');
+
+$ node ladoErrado.js
+fim do programa</pre>
+<p>Quem termina de <em>ler</em> emite <code>end</code>; quem termina de <em>escrever</em> emite
+<code>finish</code>. Como consertar: mover o ouvinte para o <code>destino</code>. De quebra, o
+<code>end</code> da origem chega antes de o destino fechar o arquivo — por isso o lugar certo do "acabou"
+é o destino.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a origem é uma pasta</strong>
+<p>A Ana trocou o nome do arquivo pelo nome da pasta onde ele mora:</p>
+<pre class="term">const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados');
+origem.pipe(fs.createWriteStream('dados/copia.json'));
+
+$ node pasta.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « EISDIR: operação ilegal num diretório</pre>
+<p>A mensagem não traz caminho nenhum, o que atrapalha; o código <code>EISDIR</code> é a pista. Como
+consertar: apontar para o arquivo dentro da pasta (<code>dados/produtos.json</code>), não para a pasta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a cópia de zero byte que "deu certo"</strong>
+<p>A origem estava vazia (o caixa ainda não tinha gravado nada) e o programa disse "copiado". Não é erro:
+zero byte é um conteúdo válido, e o <code>finish</code> chega do mesmo jeito. Mas, num backup, uma cópia
+vazia é sinal de que algo deu errado antes:</p>
+<pre class="term">const fs = require('node:fs');
+fs.writeFileSync('dados/vazio.txt', '');
+
+const origem = fs.createReadStream('dados/vazio.txt');
+const destino = fs.createWriteStream('dados/copia.txt');
+origem.pipe(destino);
+destino.on('finish', () =&gt; console.log('cópia de', fs.statSync('dados/copia.txt').size, 'bytes'));
+
+$ node vazio.js
+cópia de 0 bytes</pre>
+<p>Como consertar: conferir o tamanho da origem antes e tratar zero byte como caso à parte — em backup,
+"copiei nada" quase sempre quer dizer "o arquivo ainda não existe".</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem emite o quê em cada ponta</caption>
+<thead>
+<tr><th>Ponta</th><th>Evento</th><th>Significa</th></tr>
+</thead>
+<tbody>
+<tr><td>origem</td><td><code>data</code></td><td>chegou um pedaço (<code>Buffer</code>, salvo se você pediu encoding)</td></tr>
+<tr><td>origem</td><td><code>end</code></td><td>não vem mais pedaço</td></tr>
+<tr><td>origem</td><td><code>error</code></td><td>a leitura falhou (arquivo sumiu, permissão, pasta)</td></tr>
+<tr><td>destino</td><td><code>finish</code></td><td>todos os pedaços foram entregues</td></tr>
+<tr><td>destino</td><td><code>close</code></td><td>o arquivo foi fechado (depois do <code>finish</code>)</td></tr>
+<tr><td>destino</td><td><code>error</code></td><td>a escrita falhou (disco cheio, permissão)</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>cópia pela metade, sem erro</td><td>ligação à mão sem <code>destino.end()</code></td><td>usar <code>origem.pipe(destino)</code></td></tr>
+<tr><td>nada impresso no fim</td><td><code>finish</code> escutado na origem</td><td>escutar <code>finish</code> no destino</td></tr>
+<tr><td><code>ENOENT … open '…'</code></td><td>a origem não existe ou o caminho está errado</td><td>conferir com <code>existsSync</code> e escutar <code>error</code></td></tr>
+<tr><td><code>EISDIR … read</code></td><td>a origem é uma pasta</td><td>apontar para o arquivo dentro dela</td></tr>
+<tr><td>processo morre com erro de stream</td><td>faltou ouvinte de <code>error</code></td><td><code>on('error')</code> nas duas pontas ou <code>pipeline</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para ligar a leitura à escrita:
+<code>origem.<input data-answer="pipe">(destino);</code> — e o evento que avisa o fim da escrita é
+<code>'<input data-answer="finish">'</code>.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função do módulo <code>stream</code> liga vários estágios e chama um único callback com o erro?
+<code>const { <input data-answer="pipeline"> } = require('node:stream');</code></div>
+</div>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que <code>origem.pipe(destino)</code> devolve?</p>
+<label><input type="radio" name="q1"> A origem, para permitir encadear</label>
+<label><input type="radio" name="q1"> O destino, para permitir encadear</label>
+<label><input type="radio" name="q1"> <code>true</code>, como o <code>write</code></label>
+<label><input type="radio" name="q1"> Uma promessa com o número de bytes copiados</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. A cópia não imprimiu nada no fim. O evento foi escutado na origem como
+<code>finish</code>. Por quê?</p>
+<label><input type="radio" name="q2"> Porque o <code>pipe</code> bloqueia o evento na origem</label>
+<label><input type="radio" name="q2"> Porque o arquivo era grande demais</label>
+<label><input type="radio" name="q2"> Porque a origem emite <code>end</code>, não <code>finish</code></label>
+<label><input type="radio" name="q2"> Porque faltou o <code>'utf8'</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. A origem falha no meio da cópia. O que o <code>pipe</code> sozinho faz com esse erro?</p>
+<label><input type="radio" name="q3"> Nada: o erro só aparece se cada ponta escutar <code>error</code></label>
+<label><input type="radio" name="q3"> Chama o callback com o erro</label>
+<label><input type="radio" name="q3"> Fecha o destino e imprime o erro</label>
+<label><input type="radio" name="q3"> Repete a cópia do começo</label>
+</div>
+
+<h2>Missão final: copiar quando o arquivo pode não estar lá</h2>
+<p>O backup da Ana roda de madrugada, e nem toda semana o caixa gera o arquivo. O programa precisa
+avisar <code>sem origem</code> em vez de estourar.</p>
+<div class="trynode" data-modo="js" data-goal="texto:sem origem">
+<p class="try-task"><strong>Missão:</strong> <code>dados/sumiu.json</code> não existe. Termine o
+programa para imprimir <code>sem origem</code> quando a origem faltar, sem deixar o erro derrubar o
+processo.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/sumiu.json');
+const destino = fs.createWriteStream('dados/copia.json');
+origem.pipe(destino);
+destino.on('finish', () =&gt; console.log('cópia pronta'));
+</pre>
+<pre class="out">
+Error: ENOENT: no such file or directory, open '/home/ana/loja/dados/sumiu.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:19)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+if (!fs.existsSync('dados/sumiu.json')) {
+  console.log('sem origem');
+} else {
+  const origem = fs.createReadStream('dados/sumiu.json');
+  const destino = fs.createWriteStream('dados/copia.json');
+  origem.pipe(destino);
+  destino.on('finish', () =&gt; console.log('cópia pronta'));
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>pipe</code> liga o <code>data</code> da origem ao <code>write</code> do destino e chama <code>end</code> no destino quando a origem termina.</li>
+  <li><code>origem.pipe(destino)</code> devolve o destino, e é isso que permite encadear <code>.pipe(...).pipe(...)</code>.</li>
+  <li>O <code>pipe</code> volta na hora: o arquivo só está pronto no evento <code>finish</code> do destino, nunca no <code>finish</code> da origem.</li>
+  <li>O <code>pipe</code> não transporta erros: cada stream emite o seu <code>error</code>, e sem ouvinte o processo morre.</li>
+  <li>O <code>pipeline</code> liga a cadeia inteira, escuta o erro de todos os estágios e chama um callback só.</li>
+  <li>Para copiar sem transformar nada, <code>fs.copyFileSync</code> é mais direto e não passa os bytes pelo JavaScript.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

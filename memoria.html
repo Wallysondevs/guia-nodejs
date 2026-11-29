@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memória | Guia Node.js</title>
+<meta name="description" content="Memória no Node.js: process.memoryUsage, heapUsed e rss, de bytes para MB, medir entre dois pontos, cache sem limite e o que acontece quando o processo cai.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Memória do <span class="hl">processo</span></h1>
+<p class="intro">O servidor da Ana funcionava bem de manhã e ficava lento no fim do dia. Ninguém sabia dizer
+quanto o programa usava de memória nem se aquele número estava crescendo — o log só tinha <code>pedido
+atendido</code>, quatrocentas vezes. Ela desconfiava de "vazamento", uma palavra que tinha ouvido e não sabia
+explicar. Nesta aula você vai aprender a medir a memória de um processo Node com <code>process.memoryUsage()</code>,
+a ler os quatro números que ele devolve, e a reconhecer o vazamento mais comum de todos: o lugar onde o
+programa guarda tudo e nunca esquece nada.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que <code>process.memoryUsage()</code> devolve e por que os números vêm em bytes.</li>
+  <li>A diferença entre <code>rss</code>, <code>heapTotal</code>, <code>heapUsed</code> e <code>external</code>.</li>
+  <li>Como transformar bytes em MB e calcular a porcentagem do heap em uso.</li>
+  <li>Por que a função devolve uma <em>foto</em> e o que isso muda na hora de medir.</li>
+  <li>Um vazamento simples: o cache e o histórico que só crescem.</li>
+  <li>Como medir entre dois pontos e comparar duas leituras.</li>
+  <li>O que acontece quando o processo passa do limite e cai de uma vez.</li>
+</ul>
+</div>
+
+<h2>A ideia: a despensa da loja</h2>
+<p>A Ana tem uma despensa nos fundos. Ela não sabe quantos metros quadrados tem, mas sabe quando está cheia:
+não cabe mais caixa. O problema é que "cheia" chega de repente — a pessoa continua empilhando, empilhando, e um
+dia a porta não fecha mais. Quem mede a despensa de vez em quando vê a caixa entrando e percebe antes.</p>
+<p>A memória de um processo é essa despensa. O programa guarda objetos, textos e listas; o Node reserva espaço
+no heap e o sistema operacional empresta páginas de memória. Enquanto o programa guarda e devolve, a despensa
+fica estável. Quando ele guarda e nunca devolve — um cache que ninguém limpa, um histórico que só recebe
+<code>push</code> —, a despensa enche. A diferença em relação à despensa de verdade é que o computador não
+avisa que está cheio: ele deixa empilhar até não caber mais e então derruba o processo inteiro.</p>
+<p>Medir memória, então, é o equivalente a abrir a porta da despensa de vez em quando e olhar. Não é para
+descobrir o número exato — ele muda a cada instante —, é para ver a <strong>direção</strong>: está parado,
+está oscilando ou está subindo sem parar? Esta aula é sobre como olhar, e sobre o que fazer quando a resposta é
+"está subindo".</p>
+
+<h2>1. O problema: o programa que ninguém pesou</h2>
+<p>Um programa Node já tem, embutido, um medidor de memória. Ele mora em <code>process.memoryUsage()</code> e
+devolve sempre a mesma forma:</p>
+<pre class="term">const m = process.memoryUsage();
+console.log(m);
+console.log(typeof m.heapUsed, m.heapUsed);
+
+$ node pesar.js
+{ rss: 50331648, heapTotal: 9437184, heapUsed: 6291456, external: 2097152 }
+number 6291456</pre>
+<p>Quatro números, todos em <strong>bytes</strong>. É a primeira coisa que atrapalha: <code>6291456</code> não
+diz nada a ninguém, e a Ana não ia comparar esse número com o de ontem de cabeça. Bytes são a unidade certa
+para o computador e a errada para o log.</p>
+<p>Antes de converter, vale entender de onde vem cada número — e por que são quatro, e não um. O Node não tem
+"uma" memória: ele tem a memória do heap do JavaScript, a memória fora do heap (buffers) e a memória que o
+processo ocupa no sistema operacional, que inclui as duas anteriores mais o próprio Node. Cada número mede uma
+dessas coisas.</p>
+
+<h2>2. De bytes para MB, e a porcentagem que importa</h2>
+<p>A conta é sempre a mesma: dividir por 1024 duas vezes (bytes → KB → MB) e arredondar na hora de mostrar. Num
+programa que mede, isso vira uma função de três linhas:</p>
+<pre class="term">const m = process.memoryUsage();
+
+console.log('heapUsed:', (m.heapUsed / 1048576).toFixed(1), 'MB');
+console.log('heapTotal:', (m.heapTotal / 1048576).toFixed(1), 'MB');
+console.log('rss:', (m.rss / 1048576).toFixed(1), 'MB');
+console.log('external:', (m.external / 1048576).toFixed(1), 'MB');
+console.log('heap aproveitado:', ((m.heapUsed / m.heapTotal) * 100).toFixed(1) + '%');
+
+$ node emMB.js
+heapUsed: 6.0 MB
+heapTotal: 9.0 MB
+rss: 48.0 MB
+external: 2.0 MB
+heap aproveitado: 66.7%</pre>
+<p><code>1048576</code> é 1024 × 1024, o número de bytes num megabyte. O <code>toFixed(1)</code> corta a
+dízima que ninguém precisa ler. E a última linha é a conta que vale mais que as outras: <code>heapUsed</code>
+dividido por <code>heapTotal</code> diz quanto do espaço já reservado o programa está usando — 66,7% de 9 MB.
+Quando essa fração encosta em 100%, o Node reserva mais espaço; quando não consegue, o processo cai.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>heapUsed</code></dt>
+  <dd>Quantos bytes de objetos JavaScript o programa está usando <em>agora</em>. É o número que interessa para
+  achar vazamento: é ele que fica parado num programa saudável e sobe sem parar num programa que guarda
+  demais.</dd>
+  <dt data-n="2"><code>heapTotal</code></dt>
+  <dd>Quanto o Node já reservou para o heap. Cresce em degraus: o Node pede mais espaço ao sistema quando o
+  <code>heapUsed</code> aperta, e não devolve na hora em que o programa libera. Heap total alto com heap usado
+  baixo não é vazamento — é folga.</dd>
+  <dt data-n="3"><code>rss</code></dt>
+  <dd>A memória que o processo inteiro ocupa no sistema (<em>resident set size</em>): heap, buffers, código
+  compilado, tudo. É o número que aparece no <code>top</code> e o que o servidor cobra. Sempre maior que
+  <code>heapTotal</code>, porque inclui o que está fora do heap.</dd>
+  <dt data-n="4"><code>external</code></dt>
+  <dd>Memória de objetos que o JavaScript usa mas que não vivem no heap: <code>Buffer</code>, strings muito
+  grandes, dados de <code>stream</code>. Um programa que lê arquivo em pedaços vê este número subir, não o
+  <code>heapUsed</code>.</dd>
+</dl>
+<p>Uma observação honesta sobre esta caixa: ela devolve <strong>sempre os mesmos quatro números</strong>, porque
+o laboratório simula o processo e não tem um heap de verdade para encher. No Node da sua máquina eles mudam a
+cada leitura. O que se aprende aqui é a <em>ler</em> o objeto e a montar a medição — a interpretação vale nos
+dois lugares.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:6.0 MB de 9.0 MB (66.7%)">
+<p class="try-task"><strong>Missão:</strong> o programa imprime bytes crus, que não dizem nada. Termine a
+última linha no formato <code>heapUsed de heapTotal (porcentagem)</code>, com uma casa decimal:
+<code>6.0 MB de 9.0 MB (66.7%)</code>.</p>
+<pre class="net">
+const m = process.memoryUsage();
+
+const usado = m.heapUsed / 1048576;
+const total = m.heapTotal / 1048576;
+console.log(usado, total);
+</pre>
+<pre class="out">
+6 9
+</pre>
+<pre class="solucao">
+const m = process.memoryUsage();
+
+const usado = m.heapUsed / 1048576;
+const total = m.heapTotal / 1048576;
+const porcento = ((m.heapUsed / m.heapTotal) * 100).toFixed(1);
+console.log(usado.toFixed(1) + ' MB de ' + total.toFixed(1) + ' MB (' + porcento + '%)');
+</pre>
+</div>
+
+<h2>3. Uma foto, não um filme</h2>
+<p><code>memoryUsage()</code> devolve um objeto novo a cada chamada, com os números daquele instante. Guardar o
+objeto e olhar depois não atualiza nada — e é aí que muita medição sai errada:</p>
+<pre class="term">const foto = process.memoryUsage();
+
+console.log('é o mesmo objeto?', foto === process.memoryUsage());
+console.log('heapUsed da foto:', foto.heapUsed);
+
+foto.heapUsed = 0;
+console.log('depois de mexer na foto:', foto.heapUsed);
+console.log('o processo continua com:', process.memoryUsage().heapUsed);
+
+$ node foto.js
+é o mesmo objeto? false
+heapUsed da foto: 6291456
+depois de mexer na foto: 0
+o processo continua com: 6291456</pre>
+<p>Três lições em quatro linhas. A comparação com <code>===</code> dá <code>false</code>: são dois objetos
+diferentes, duas fotos. Mexer no campo da foto não muda o processo — o objeto é seu, os números são um retrato
+do passado. E <code>process.memoryUsage()</code> precisa ser chamada de novo sempre que você quiser o número
+de agora.</p>
+<p>Por isso a medição útil é entre dois pontos, com a leitura feita na hora:</p>
+<pre class="term">function medir(rotulo, fn) {
+  const antes = process.memoryUsage().heapUsed;
+  fn();
+  const depois = process.memoryUsage().heapUsed;
+  const delta = (depois - antes) / 1048576;
+  console.log(rotulo + ': ' + delta.toFixed(2) + ' MB (heapUsed ' + (depois / 1048576).toFixed(1) + ' MB)');
+}
+
+medir('nada', () => {});
+
+medir('200 mil pedidos', () => {
+  const lista = [];
+  for (let i = 0; i &lt; 200000; i++) lista.push({ id: i, total: 9.9 });
+});
+
+$ node medir.js
+nada: 0.00 MB (heapUsed 6.0 MB)
+200 mil pedidos: 0.00 MB (heapUsed 6.0 MB)</pre>
+<p>Na caixa, as duas linhas dão zero — o laboratório não aloca memória de verdade. No Node de fora, o mesmo
+programa mostra a diferença, e é isso que você vai ver quando rodar na sua máquina:</p>
+<pre class="term">// transcrição de um Node 20 de verdade — nesta caixa o heapUsed fica fixo em 6.0 MB
+const a = [];
+for (let volta = 1; volta &lt;= 3; volta++) {
+  for (let i = 0; i &lt; 200000; i++) a.push({ i, texto: 'pedido ' + i });
+  console.log('volta ' + volta + ': ' + a.length + ' itens, heapUsed ' +
+    (process.memoryUsage().heapUsed / 1048576).toFixed(1) + ' MB');
+}
+
+$ node cresce.js
+volta 1: 200000 itens, heapUsed 25.3 MB
+volta 2: 400000 itens, heapUsed 47.3 MB
+volta 3: 600000 itens, heapUsed 71.0 MB</pre>
+<p>Cada volta triplica... não: cada volta dobra o que já estava guardado, porque o array <code>a</code> nunca é
+esvaziado. O <code>heapUsed</code> acompanha: 25, 47, 71 MB. Essa é a assinatura do vazamento —
+<strong>o número sobe a cada rodada e não volta</strong>. Um programa saudável oscila em torno de um patamar:
+sobe quando processa um lote, desce quando o lote vira lixo.</p>
+
+<h2>4. O vazamento simples: o cache que nunca esquece</h2>
+<p>O vazamento mais comum em programa de loja não é um bug de biblioteca: é o cache que alguém colocou "para
+ficar rápido" e ninguém nunca limpou. Ele guarda um objeto por produto consultado, para sempre:</p>
+<pre class="term">const cache = new Map();
+
+function buscarProduto(id) {
+  if (cache.has(id)) return cache.get(id);
+  const produto = { id: id, nome: 'Produto ' + id, preco: 9.9 + id };
+  cache.set(id, produto);
+  return produto;
+}
+
+for (let pedido = 1; pedido &lt;= 5000; pedido++) {
+  buscarProduto(pedido % 3000);
+}
+
+const guardado = JSON.stringify([...cache]);
+console.log('itens no cache:', cache.size);
+console.log('bytes guardados:', Buffer.byteLength(guardado, 'utf8'));
+
+$ node cache.js
+itens no cache: 3000
+bytes guardados: 163588</pre>
+<p>Três mil produtos no cache e 163 KB de objetos que nunca vão embora. Numa loja com trinta produtos isso é
+inofensivo; num catálogo que cresce, é a despensa enchendo sem ninguém olhar. O detalhe que denuncia o problema
+é o <code>cache.size</code> subindo sozinho: o cache não tem teto, então ele <em>é</em> o tamanho da entrada
+que o programa já viu.</p>
+<p>O conserto é um teto explícito. Quando o cache está cheio, o item mais antigo sai antes de o novo entrar:</p>
+<pre class="term">const cache = new Map();
+const LIMITE = 100;
+
+function buscarProduto(id) {
+  if (cache.has(id)) return cache.get(id);
+  if (cache.size &gt;= LIMITE) cache.delete(cache.keys().next().value);
+  const produto = { id: id, nome: 'Produto ' + id, preco: 9.9 + id };
+  cache.set(id, produto);
+  return produto;
+}
+
+for (let pedido = 1; pedido &lt;= 5000; pedido++) {
+  buscarProduto(pedido % 3000);
+}
+
+const guardado = JSON.stringify([...cache]);
+console.log('itens no cache:', cache.size);
+console.log('bytes guardados:', Buffer.byteLength(guardado, 'utf8'));
+
+$ node cacheLimitado.js
+itens no cache: 100
+bytes guardados: 5601</pre>
+<p>O mesmo laço, o mesmo número de pedidos e 30 vezes menos memória guardada. <code>cache.keys()</code> devolve
+os itens na ordem em que entraram, e <code>.next().value</code> pega o primeiro — o mais velho. Não é o cache
+mais inteligente do mundo (um item muito usado também sai), mas é honesto: o tamanho tem teto, então o
+consumo de memória tem teto.</p>
+<p>Vale a mesma ideia para todo lugar em que o programa "guarda para depois": histórico de pedidos do mês,
+lista de erros para o relatório, fila de mensagens. A pergunta é sempre a mesma — <strong>quando isso sai
+daqui?</strong> Se a resposta for "nunca", a memória só tem um caminho.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:atendidos: 1;;nao:atendidos: 3">
+<p class="try-task"><strong>Missão:</strong> o <code>historico</code> está no topo do arquivo, então ele vive
+enquanto o processo viver e cresce a cada pedido. Faça cada chamada de <code>atender</code> enxergar só o seu
+próprio pedido: a saída tem de ser <code>atendidos: 1</code> nas três linhas.</p>
+<pre class="net">
+const historico = [];
+
+function atender(pedido) {
+  historico.push(pedido);
+  return historico.length;
+}
+
+console.log('atendidos:', atender('pedido 1'));
+console.log('atendidos:', atender('pedido 2'));
+console.log('atendidos:', atender('pedido 3'));
+</pre>
+<pre class="out">
+atendidos: 1
+atendidos: 2
+atendidos: 3
+</pre>
+<pre class="solucao">
+function atender(pedido) {
+  const historico = [];
+  historico.push(pedido);
+  return historico.length;
+}
+
+console.log('atendidos:', atender('pedido 1'));
+console.log('atendidos:', atender('pedido 2'));
+console.log('atendidos:', atender('pedido 3'));
+</pre>
+</div>
+
+<h2>5. Medir no lugar certo: o log de memória</h2>
+<p>Um programa que se mede precisa dizer <em>quando</em> mediu e <em>o que</em> estava fazendo. Uma linha de log
+com os dois números resolve mais que dez medições soltas:</p>
+<pre class="term">function linhaDeMemoria(onde) {
+  const m = process.memoryUsage();
+  const usado = (m.heapUsed / 1048576).toFixed(1);
+  const total = (m.heapTotal / 1048576).toFixed(1);
+  console.log('[' + onde + '] heap ' + usado + '/' + total + ' MB · rss ' + (m.rss / 1048576).toFixed(1) + ' MB');
+}
+
+linhaDeMemoria('início');
+for (let i = 0; i &lt; 1000; i++) {
+  const pedido = { id: i, itens: ['caneca', 'camiseta'] };
+  if (i === 999) console.log('último pedido:', pedido.id);
+}
+linhaDeMemoria('fim');
+
+$ node log.js
+[início] heap 6.0/9.0 MB · rss 48.0 MB
+último pedido: 999
+[fim] heap 6.0/9.0 MB · rss 48.0 MB</pre>
+<p>A etiqueta entre colchetes é o que transforma número em diagnóstico. Sem ela, o log tem uma linha solta de
+memória e ninguém sabe se é o começo, o fim ou o meio. Com ela, dá para comparar a mesma etiqueta entre
+execuções: se <code>[início]</code> está estável e <code>[fim]</code> sobe a cada dia, o vazamento está no
+trabalho do meio.</p>
+<p>Duas regras de bom senso: registre no máximo uma linha por lote (não por pedido, senão o log vira o
+problema) e nunca deixe o log de memória dentro de um laço apertado — medir custa tempo.</p>
+
+<h2>6. Quando o processo cai</h2>
+<p>O Node tem um teto de heap, que no Node 20 é de cerca de 4 GB por padrão (dá para conferir com
+<code>v8.getHeapStatistics()</code>, num projeto de verdade). Quando o programa chega lá, não há erro elegante:
+o processo morre na hora, no meio do que estava fazendo.</p>
+<p>A mensagem final é esta, e ela é inconfundível — antes dela vem um bloco de números do coletor de lixo, que
+o guia corta:</p>
+<pre class="term">// transcrição da última linha do que o Node imprime quando estoura o heap
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory</pre>
+<p>Repare no que a mensagem <em>não</em> diz: qual objeto encheu, em que linha, de quem era a culpa. Quando o
+heap estoura, o contexto já se foi. É por isso que a medição preventiva vale tanto: o dia da queda é o pior
+dia para começar a investigar.</p>
+<p>O limite pode ser mudado na linha de comando, e isso é útil para reproduzir o problema na máquina de
+desenvolvimento, com uma memória pequena de propósito — sem esperar o servidor cair:
+<code>node --max-old-space-size=64 app.js</code>. Com 64 MB de teto, o programa que guarda tudo cai em segundos,
+na sua frente, e você pode ver o <code>heapUsed</code> subir até o fim no log do passo 5. É o mesmo defeito, só
+que barato de diagnosticar.</p>
+<p>Essa linha não roda nesta caixa: o laboratório ignora a opção e responde <code>Loja da Ana</code>, como se o
+limite não existisse. Use-a no seu computador, onde o Node é de verdade.</p>
+
+<h2>Formas diferentes de olhar a memória</h2>
+<p>Quatro lentes, e cada uma responde uma pergunta diferente. A primeira é a que está no código; as outras
+três são de fora:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As medidas e o que cada uma conta</caption>
+<thead>
+<tr><th>Medida</th><th>De onde vem</th><th>Responde</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>heapUsed</code></td><td><code>process.memoryUsage()</code></td><td>quanto de objeto o programa está segurando</td><td>procurar vazamento no código</td></tr>
+<tr><td><code>rss</code></td><td><code>process.memoryUsage()</code></td><td>quanto o processo ocupa no sistema</td><td>dimensionar o servidor</td></tr>
+<tr><td><code>external</code></td><td><code>process.memoryUsage()</code></td><td>quanto está fora do heap (buffers)</td><td>ler arquivo grande, stream</td></tr>
+<tr><td><code>--max-old-space-size</code></td><td>linha de comando</td><td>qual é o teto do heap</td><td>reproduzir a queda de propósito</td></tr>
+</tbody>
+</table>
+</div>
+<p>A lente de fora — <code>top</code>, <code>htop</code>, painel do servidor — mostra o <code>rss</code> e vale
+para saber se a máquina aguenta. A lente de dentro mostra o <code>heapUsed</code> e vale para achar o objeto
+culpado. Nenhuma das duas substitui a outra.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o cache que virou o banco de dados</strong>
+<p>O programa da Ana guardava cada produto consultado num <code>Map</code> para "não bater no arquivo de novo".
+Depois de uma semana, o processo usava 800 MB e caía toda madrugada. Não havia erro no log, porque não há
+erro: havia <code>cache.size</code> crescendo. O conserto foi o teto do passo 4 — e a lição ficou: cache sem
+limite é memória que você prometeu não usar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o histórico de pedidos do mês</strong>
+<p>Outro programa guardava todos os pedidos do dia num array para gerar o relatório da noite. No dia 30 o array
+tinha 30 vezes mais do que no dia 1, e o relatório começou a estourar o heap. O conserto foi gerar o relatório
+em pedaços, lendo o arquivo do dia em vez de guardar tudo — a memória deixou de depender do mês.</p>
+<pre class="term">let texto = '';
+for (let i = 0; i &lt; 20000; i++) texto += 'pedido ' + i + '\n';
+console.log('caracteres:', texto.length);
+console.log('bytes:', Buffer.byteLength(texto, 'utf8'));
+console.log('linhas:', texto.split('\n').length - 1);
+
+$ node stringGigante.js
+caracteres: 248890
+bytes: 248890
+linhas: 20000</pre>
+<p>Este exemplo tem 240 KB e não é um vazamento: a string é liberada quando a função termina. Mas ele mostra o
+outro jeito de a memória crescer — <strong>uma string que só recebe</strong>. Em laços muito maiores, o
+<code>+=</code> também fica lento, porque cada passo copia o texto inteiro. Quando o assunto é arquivo grande,
+a resposta é <code>createReadStream</code>, e não guardar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: medir uma vez e concluir</strong>
+<p>Uma pessoa mediu <code>rss</code> no começo do programa e viu 48 MB, mediu no fim e viu 52 MB, e concluiu
+"vazamento". Não era: o Node reserva espaço e não devolve na hora, e 4 MB de folga é ruído. Vazamento se
+reconhece por <em>tendência</em>, não por diferença: meça muitas vezes, sempre no mesmo ponto, e olhe a curva.
+Uma subida de 4 MB que para ali é folga; uma subida de 4 MB por hora, durante um dia, é vazamento.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a queda sem log</strong>
+<p>O servidor da Ana morria às três da manhã sem deixar rastro além de <code>FATAL ERROR: Reached heap limit
+Allocation failed - JavaScript heap out of memory</code>. O log de pedidos estava completo, o de memória não
+existia. Depois de acrescentar a linha do passo 5 a cada mil pedidos, ficou óbvio: o <code>heapUsed</code>
+subia 200 MB por hora e nunca descia. Sem a medição, o mesmo defeito levaria semanas para ser localizado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: guardar o Buffer inteiro para usar dez bytes</strong>
+<p>Um programa lia um arquivo de 500 MB com <code>readFileSync</code> e usava só o cabeçalho. A memória ia para
+<code>external</code>, não para o <code>heapUsed</code>, e por isso ninguém achava o culpado olhando o heap. O
+conserto foi ler só o começo com <code>createReadStream</code> — a aula <a href="ler-arquivo.html">Ler um
+arquivo</a> mostra as duas formas lado a lado.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos de <code>process.memoryUsage()</code></caption>
+<thead>
+<tr><th>Campo</th><th>Exemplo nesta caixa</th><th>Em MB</th><th>O que mede</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rss</code></td><td><code>50331648</code></td><td>48.0</td><td>o processo inteiro no sistema</td></tr>
+<tr><td><code>heapTotal</code></td><td><code>9437184</code></td><td>9.0</td><td>o que o Node reservou para o heap</td></tr>
+<tr><td><code>heapUsed</code></td><td><code>6291456</code></td><td>6.0</td><td>o que o programa está segurando agora</td></tr>
+<tr><td><code>external</code></td><td><code>2097152</code></td><td>2.0</td><td><code>Buffer</code> e dados fora do heap</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Contas que valem a pena</caption>
+<thead>
+<tr><th>Conta</th><th>Código</th><th>Para que serve</th></tr>
+</thead>
+<tbody>
+<tr><td>bytes → MB</td><td><code>m.heapUsed / 1048576</code></td><td>número legível no log</td></tr>
+<tr><td>% do heap</td><td><code>(m.heapUsed / m.heapTotal) * 100</code></td><td>saber se está apertando</td></tr>
+<tr><td>diferença</td><td><code>depois - antes</code></td><td>medir o que um trecho guardou</td></tr>
+<tr><td>tamanho guardado</td><td><code>Buffer.byteLength(texto, 'utf8')</code></td><td>saber quanto um cache ocupa</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>heapUsed</code> sobe e não desce</td><td>cache, histórico ou lista sem teto</td><td>limite explícito, como no passo 4</td></tr>
+<tr><td><code>rss</code> alto, <code>heapUsed</code> baixo</td><td>buffers ou folga do próprio Node</td><td>olhar <code>external</code> e o modo de leitura</td></tr>
+<tr><td><code>FATAL ERROR: … heap out of memory</code></td><td>o processo passou do teto do heap</td><td>parar de guardar; processar em pedaços</td></tr>
+<tr><td>o processo cai sempre no mesmo horário</td><td>o trabalho daquele horário acumula</td><td>medir com etiqueta antes e depois do lote</td></tr>
+<tr><td>medição dá zero sempre</td><td>guardou o objeto da primeira chamada</td><td>chamar <code>memoryUsage()</code> de novo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Leia o heap usado agora, em MB:
+<code>const m = process.<input data-answer="memoryUsage">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Transforme bytes em megabytes:
+<code>const mb = m.heapUsed / <input data-answer="1048576">;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Qual campo mostra quanto o programa está segurando de objeto JavaScript agora?</p>
+<label><input type="radio" name="q1"> <code>rss</code></label>
+<label><input type="radio" name="q1"> <code>heapUsed</code></label>
+<label><input type="radio" name="q1"> <code>heapTotal</code></label>
+<label><input type="radio" name="q1"> <code>external</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que acontece quando o processo passa do limite do heap?</p>
+<label><input type="radio" name="q2"> O Node apaga os objetos mais antigos sozinho</label>
+<label><input type="radio" name="q2"> O programa fica mais lento, mas continua</label>
+<label><input type="radio" name="q2"> O processo morre com <code>FATAL ERROR … heap out of memory</code></label>
+<label><input type="radio" name="q2"> O <code>rss</code> diminui para liberar espaço</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um cache com <code>Map</code> que só recebe <code>set</code> e nunca <code>delete</code> é
+o quê?</p>
+<label><input type="radio" name="q3"> Um vazamento: a memória cresce com o que o programa já viu</label>
+<label><input type="radio" name="q3"> Uma otimização: consultas ficam mais rápidas</label>
+<label><input type="radio" name="q3"> Um erro de sintaxe</label>
+<label><input type="radio" name="q3"> A forma recomendada de guardar dados</label>
+</div>
+
+<h2>Missão final: o medidor com etiqueta</h2>
+<p>O programa lê a memória uma vez, no começo, e imprime só o número cru. Sua tarefa: transformar a leitura numa
+função com etiqueta, no formato usado no log do passo 5, e chamá-la antes e depois do laço.</p>
+<div class="trynode" data-modo="js" data-goal="texto:[início] heap 6.0/9.0 MB;;texto:[fim] heap 6.0/9.0 MB">
+<p class="try-task"><strong>Missão:</strong> imprima as duas linhas <code>[início] heap 6.0/9.0 MB</code> e
+<code>[fim] heap 6.0/9.0 MB</code>, cada uma com os valores lidos naquele momento.</p>
+<pre class="net">
+const m = process.memoryUsage();
+console.log(m);
+
+for (let i = 0; i &lt; 1000; i++) {
+  const pedido = { id: i, itens: ['caneca', 'camiseta'] };
+}
+</pre>
+<pre class="out">
+{ rss: 50331648, heapTotal: 9437184, heapUsed: 6291456, external: 2097152 }
+</pre>
+<pre class="solucao">
+function linhaDeMemoria(onde) {
+  const m = process.memoryUsage();
+  const usado = (m.heapUsed / 1048576).toFixed(1);
+  const total = (m.heapTotal / 1048576).toFixed(1);
+  console.log('[' + onde + '] heap ' + usado + '/' + total + ' MB');
+}
+
+linhaDeMemoria('início');
+for (let i = 0; i &lt; 1000; i++) {
+  const pedido = { id: i, itens: ['caneca', 'camiseta'] };
+}
+linhaDeMemoria('fim');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>process.memoryUsage()</code> devolve quatro números em bytes: <code>rss</code>, <code>heapTotal</code>, <code>heapUsed</code> e <code>external</code>.</li>
+  <li><code>heapUsed</code> é o que o programa está segurando agora e é o campo que denuncia vazamento; <code>rss</code> é o processo inteiro no sistema.</li>
+  <li>Para ler os números, divida por <code>1048576</code> e arredonde: bytes crus não dizem nada a ninguém.</li>
+  <li>Cada chamada devolve uma foto nova; guardar o objeto e olhar depois dá o número do passado, não o de agora.</li>
+  <li>Vazamento se reconhece por tendência: o número sobe a cada rodada e não volta — não por uma diferença isolada.</li>
+  <li>O vazamento mais comum é cache ou histórico sem teto; a resposta é um limite explícito ou processar em pedaços.</li>
+  <li>Estourado o heap, o processo morre com <code>FATAL ERROR: Reached heap limit</code> — sem dizer qual objeto encheu.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

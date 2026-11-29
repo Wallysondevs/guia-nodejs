@@ -1,0 +1,686 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Formulário | Guia Node.js</title>
+<meta name="description" content="Formulário no Node.js: o form com method e action, o POST urlencoded, req.method, o corpo lido nos eventos data e end e a resposta 201 — com a saída real de cada passo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Formulário</span></h1>
+<p class="intro">Os pedidos da Ana chegavam por telefone e por mensagem, cada um num formato, e metade
+deles ela anotava duas vezes. A ideia era simples: uma página com três campos — produto, quantidade e
+“Encomendar” — e o pedido caindo direto no servidor. Na primeira tentativa, o botão não fez nada: o
+formulário não dizia para onde mandar. Na segunda, a página abriu com <code>produto=Caneca&amp;qtd=2</code>
+na barra de endereço, e o servidor não estava preparado para ler o corpo. Nesta aula o formulário da Ana
+funciona: o navegador manda, o servidor lê o corpo e responde o que recebeu.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o <code>&lt;form&gt;</code> precisa dizer: <code>method</code> e <code>action</code>.</li>
+  <li>A diferença entre <code>GET</code> (dados na URL) e <code>POST</code> (dados no corpo).</li>
+  <li>O corpo <code>application/x-www-form-urlencoded</code> e o par <code>nome=valor</code>.</li>
+  <li><code>req.method</code> para mostrar o formulário num verbo e receber no outro.</li>
+  <li>Como o corpo chega: os eventos <code>data</code> e <code>end</code>, e o atalho da caixa.</li>
+  <li><code>URLSearchParams</code> para transformar o corpo em campos.</li>
+  <li>Os erros reais: formulário sem <code>action</code>, campo sem <code>name</code> e POST em rota que só aceita GET.</li>
+</ul>
+</div>
+
+<h2>A ideia: a ficha de papel e o envelope</h2>
+<p>Na loja, o pedido sempre foi uma <strong>ficha de papel</strong>: nome do produto, quantidade, e a
+assinatura do cliente. O formulário do site é essa ficha — os campos são as linhas, o botão “Encomendar”
+é a entrega. Só que a ficha não chega sozinha: ela vai dentro de um <strong>envelope</strong>, e o envelope
+tem regras. Para onde vai (o <code>action</code>), como vai (o <code>method</code>) e em que formato o
+conteúdo foi escrito (o <code>Content-Type</code>).</p>
+<p>Quando o formulário usa <code>GET</code>, o navegador gruda a ficha na própria etiqueta do envelope: os
+campos viram <code>?produto=Caneca&amp;qtd=2</code> na barra de endereço, à vista de todos, e ficam no
+histórico do navegador. Com <code>POST</code>, a ficha vai <em>dentro</em> do envelope: o corpo carrega os
+campos, e o endereço fica limpo. É por isso que senha, pedido e qualquer coisa que não deva aparecer na URL
+vão de <code>POST</code>.</p>
+<p>Do lado do servidor, o corpo não chega de uma vez: ele chega em <strong>pedaços</strong>, como uma
+encomenda que vem em caixas. Você registra o que fazer quando cada pedaço chega, e o que fazer quando o
+último chega. Essa é a parte que assusta no começo e que o Node resolve com dois eventos — e é também onde
+esta aula precisa ser honesta sobre o laboratório, como você vai ver na seção 5.</p>
+
+<h2>1. O problema: a página que só mostra</h2>
+<p>O site da Ana mostrava a lista e nada mais:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Caneca, Camiseta, Chaveiro');
+});
+
+servidor.listen(3000);
+
+$ node vitrine.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 26
+
+Caneca, Camiseta, Chaveiro</pre>
+<p>O cliente lê os nomes e não tem onde clicar. Para receber um pedido, o servidor precisa de duas coisas
+que ainda não tem: uma página com campos e uma rota capaz de ler o que o cliente digitou. A primeira é
+HTML; a segunda é o assunto do resto da aula.</p>
+<p>O formulário é a parte fácil de escrever e a mais fácil de errar, porque os erros não aparecem: o botão
+que não faz nada, o campo que chega vazio, o pedido que vai para o endereço errado.</p>
+
+<h2>2. O <code>&lt;form&gt;</code>: <code>method</code> e <code>action</code></h2>
+<p>Um formulário mínimo tem três decisões: para onde enviar (<code>action</code>), como enviar
+(<code>method</code>) e um <code>name</code> em cada campo — é o <code>name</code> que vira a chave do
+dado. O servidor abaixo devolve a ficha em HTML:</p>
+<pre class="term">const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form method="post" action="/pedido"&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Encomendar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+
+$ node formulario.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 231
+
+&lt;!doctype html&gt;
+&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;
+&lt;form method="post" action="/pedido"&gt;
+  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;
+  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;
+  &lt;button&gt;Encomendar&lt;/button&gt;
+&lt;/form&gt;</pre>
+<p>A resposta tem <code>text/html</code> e o corpo com as tags — é o navegador que desenha os campos. Dois
+detalhes fazem toda a diferença e não aparecem na tela:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>&lt;form method="post" action="/pedido"&gt;</code></dt>
+  <dd><code>action</code> é o caminho que vai receber os dados; <code>method</code> é o verbo.
+  Sem <code>action</code>, o navegador manda para a própria página, com a query na URL; sem
+  <code>method</code>, o padrão é <code>GET</code>.</dd>
+  <dt data-n="2"><code>&lt;input name="produto"&gt;</code></dt>
+  <dd>O <code>name</code> é a chave que chega no servidor. Campo sem <code>name</code> não é enviado — o
+  cliente digita, o navegador ignora, e o servidor recebe o pedido sem aquele dado.</dd>
+  <dt data-n="3"><code>&lt;button&gt;Encomendar&lt;/button&gt;</code></dt>
+  <dd>Dentro do formulário, o botão envia. Fora dele, não faz nada. O texto do botão é livre; o que
+  importa é estar dentro do <code>&lt;form&gt;</code>.</dd>
+</dl>
+<p>Quando o cliente clica, o navegador monta um pedido <code>POST /pedido</code> com o corpo formado pelos
+pares <code>name=valor</code> ligados por <code>&amp;</code>, e o cabeçalho
+<code>Content-Type: application/x-www-form-urlencoded</code>. É esse formato — o mesmo da query string, só
+que dentro do corpo — que toda a aula pressupõe.</p>
+
+<h2>3. O que chega no servidor</h2>
+<p>Antes de ler o corpo, vale ver o pedido por fora. O programa abaixo é um servidor e um cliente no mesmo
+arquivo: ele faz um <code>POST</code> como o navegador faria e imprime o que o servidor recebeu:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('método: ' + req.method + '\ncontent-type: ' + req.headers['content-type'] + '\ncontent-length: ' + req.headers['content-length'] + '\ncorpo: ' + req.body);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/pedido', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'produto=Caneca&amp;qtd=2'
+  });
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node verPedido.js
+método: POST
+content-type: application/x-www-form-urlencoded
+content-length: undefined
+corpo: produto=Caneca&amp;qtd=2</pre>
+<p>Três informações, três perguntas respondidas. <code>POST</code> diz que é envio, não leitura.
+<code>application/x-www-form-urlencoded</code> diz em que formato o corpo foi escrito — sem esse
+cabeçalho, o servidor teria que adivinhar. E o corpo é exatamente a ficha preenchida:
+<code>produto=Caneca&amp;qtd=2</code>.</p>
+<p><strong>Atenção ao <code>req.body</code>.</strong> Ele <em>não</em> existe no Node puro: é um atalho da
+caixa do laboratório, que monta o pedido inteiro antes de chamar o seu código e deixa o corpo pronto nessa
+propriedade. No servidor de verdade, o corpo chega em pedaços e é lido com os eventos
+<code>data</code> e <code>end</code> — o código está na seção 5. Aqui o atalho serve para você ver o
+resultado hoje e reconhecer o formato; quando rodar na sua máquina, troque-o pelo código da seção 5.</p>
+
+<h2>4. O corpo vira campos: <code>URLSearchParams</code></h2>
+<p>O corpo é uma string com pares ligados por <code>&amp;</code>. Quem transforma isso em algo consultável é
+o <code>URLSearchParams</code>, que já vem no Node e no navegador:</p>
+<pre class="term">const corpo = 'produto=Caneca&amp;qtd=2';
+const dados = new URLSearchParams(corpo);
+console.log(dados.get('produto'));
+console.log(dados.get('qtd'));
+console.log(dados.has('preco'));
+
+$ node campos.js
+Caneca
+2
+false</pre>
+<p><code>get</code> devolve o valor ou <code>null</code>; <code>has</code> responde se o campo veio. Repare
+que <code>get('qtd')</code> devolve o texto <code>'2'</code> — tudo o que vem de formulário é
+<strong>string</strong>, inclusive número. Converter é trabalho do seu código, com
+<code>Number(dados.get('qtd'))</code>, e a conversão precisa de validação: <code>Number('dois')</code> é
+<code>NaN</code>, e <code>NaN</code> em conta de estoque vira <code>NaN</code> na tela do cliente.</p>
+<p>A mesma classe resolve a query string da URL, o que faz dela o canivete dos dois lados:
+<code>new URL(req.url, 'http://loja.test').searchParams</code> lê a busca do endereço com a mesma API.</p>
+
+<h2>5. O corpo a corpo: <code>data</code> e <code>end</code></h2>
+<p>No Node de verdade, o corpo não está pronto quando o seu código começa: ele chega em pedaços, e cada
+pedaço dispara um evento. O padrão é sempre o mesmo — juntar no <code>data</code> e agir no
+<code>end</code>:</p>
+<pre>const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  let corpo = '';
+  req.setEncoding('utf8');
+  req.on('data', (pedaco) =&gt; { corpo += pedaco; });
+  req.on('end', () =&gt; {
+    const dados = new URLSearchParams(corpo);
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('pedido: ' + dados.get('produto'));
+  });
+});
+
+servidor.listen(3000);</pre>
+<p>Três linhas merecem atenção. <code>req.setEncoding('utf8')</code> faz os pedaços chegarem como texto, e
+não como <code>Buffer</code> — sem ele, <code>corpo += pedaco</code> concatenaria a representação dos bytes
+e o acento viraria lixo. O <code>let corpo = ''</code> fica fora dos eventos, no escopo do pedido, para
+sobreviver entre um pedaço e outro. E é no <code>end</code> que a resposta é montada: antes dele, o corpo
+ainda pode estar chegando.</p>
+<p>Esta é a parte que <strong>não roda na caixa desta aula</strong>. A caixa entrega o pedido inteiro antes
+de chamar o seu código, então quando o seu <code>req.on('end', …)</code> é registrado, o evento já
+aconteceu — e a resposta nunca sai. É por isso que os exemplos executáveis desta página usam o atalho
+<code>req.body</code>: ele mostra o mesmo dado, sem depender da ordem dos eventos. Na sua máquina, use o
+código acima.</p>
+<p>Para corpo grande, juntar tudo numa string é o caminho errado: o certo é tratar por pedaço (gravar em
+arquivo, contar, validar) e desistir cedo quando passar de um limite — é o que a aula de
+<em>Upload</em> faz, no nível intermediário.</p>
+
+<h2>6. A rota que recebe: método, validação e resposta</h2>
+<p>Juntando as peças — e supondo a rota <code>/pedido</code> já mapeada, como em <a href="rotas.html">Rotas</a> —
+o pedido inteiro: recusar quem não veio de <code>POST</code>, ler o corpo, validar o que é obrigatório e
+responder com o que foi aceito.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' });
+    res.end('use POST em /pedido');
+    return;
+  }
+  const dados = new URLSearchParams(req.body);
+  if (!dados.get('produto')) {
+    res.statusCode = 400;
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('falta o produto');
+    return;
+  }
+  res.writeHead(201, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('pedido: ' + dados.get('produto') + ' x ' + (dados.get('qtd') || '1'));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const pedidos = [
+    { method: 'GET' },
+    { method: 'POST', body: 'qtd=2' },
+    { method: 'POST', body: 'produto=Caneca&amp;qtd=2' }
+  ];
+  for (const p of pedidos) {
+    const r = await fetch('http://loja.test:3000/pedido', {
+      method: p.method,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: p.body
+    });
+    console.log(p.method, JSON.stringify(p.body || ''), '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node pedido.js
+GET "" → 405 | use POST em /pedido
+POST "qtd=2" → 400 | falta o produto
+POST "produto=Caneca&amp;qtd=2" → 201 | pedido: Caneca x 2</pre>
+<p>A resposta <code>201 Created</code> diz que o pedido nasceu; o <code>405</code> com
+<code>Allow: POST</code> diz que o caminho existe mas o verbo não serve; e o <code>400</code> aparece
+quando falta o campo essencial. Três status, três significados — e o cliente consegue tratar cada um sem
+ler o corpo.</p>
+<p>O <code>URLSearchParams</code> aqui recebe <code>req.body</code> por causa do atalho da caixa; no
+servidor de verdade, é a string montada no <code>end</code>, como na seção 5. O resto do código é igual.</p>
+<p>Depois de receber, o costume é <strong>redirecionar</strong> o navegador para uma página de
+agradecimento, para que o cliente não reenvie o pedido ao apertar F5. O status certo nesse caso é
+<code>303</code> com o destino no <code>Location</code> — a mesma mecânica do <code>302</code> da aula de
+<a href="status-e-headers.html">Status e cabeçalhos</a>.</p>
+
+<div class="trynode" data-modo="http" data-goal="texto:method=&quot;post&quot;;;texto:action=&quot;/pedido&quot;">
+<p class="try-task"><strong>Missão:</strong> o formulário abaixo abre com os campos, mas o botão não envia
+para lugar nenhum: falta dizer o método e o destino. Faça o formulário enviar por <code>POST</code> para
+<code>/pedido</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Encomendar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 200
+
+&lt;!doctype html&gt;
+&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;
+&lt;form&gt;
+  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;
+  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;
+  &lt;button&gt;Encomendar&lt;/button&gt;
+&lt;/form&gt;
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form method="post" action="/pedido"&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Encomendar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="status:405;;texto:use POST">
+<p class="try-task"><strong>Missão:</strong> a rota <code>/pedido</code> só aceita <code>POST</code>. Faça
+o servidor recusar os outros verbos com <code>405</code> e o corpo <code>use POST</code>, mantendo o
+<code>content-type</code> de texto.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('pedido recebido');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 15
+
+pedido recebido
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'POST' });
+    res.end('use POST em /pedido');
+    return;
+  }
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('pedido recebido');
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Formas diferentes de mandar os dados</h2>
+<p>O formulário pode enviar de três jeitos. A escolha não é de gosto: muda o que aparece na URL, o que fica
+no histórico e o que o servidor precisa ler.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os três envios</caption>
+<thead>
+<tr><th>Forma</th><th>Como fica</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>method="get"</code></td><td><code>/produtos?busca=caneca</code> na URL</td><td>busca e filtro: o resultado pode ser compartilhado e guardado</td></tr>
+<tr><td><code>method="post"</code></td><td>campos no corpo, URL limpa</td><td>pedido, cadastro, qualquer coisa que não deva ficar na URL</td></tr>
+<tr><td><code>enctype="multipart/form-data"</code></td><td>corpo dividido em partes, com arquivo</td><td>upload de foto ou documento (aula de <em>Upload</em>)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Faltou uma: <code>method="dialog"</code>, que só fecha um <code>&lt;dialog&gt;</code> e não manda nada
+para o servidor. É HTML, não HTTP — e é a origem de muito formulário que “não funciona”: o botão estava
+num <code>dialog</code>.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o formulário sem <code>action</code></strong>
+<p>A Ana escreveu <code>&lt;form&gt;</code> e nada mais. Ao clicar, o navegador enviou um <code>GET</code>
+para a própria página e a URL virou <code>/?produto=Caneca&amp;qtd=2</code> — os dados na barra de
+endereço, à vista de todos, e o servidor recebendo um <code>GET</code> onde esperava <code>POST</code>. O
+conserto é declarar as duas coisas: <code>method="post"</code> e <code>action="/pedido"</code>.</p>
+<pre class="term">const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Encomendar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+
+$ node semAction.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 200
+
+&lt;!doctype html&gt;
+&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;
+&lt;form&gt;
+  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;
+  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;
+  &lt;button&gt;Encomendar&lt;/button&gt;
+&lt;/form&gt;</pre>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o campo sem <code>name</code></strong>
+<p>O <code>&lt;input&gt;</code> tinha <code>id</code> e <code>placeholder</code>, mas nenhum
+<code>name</code>. O servidor recebeu o corpo incompleto:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('corpo: ' + req.body);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/pedido', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'qtd=2'
+  });
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node semName.js
+corpo: qtd=2</pre>
+<p>Olhe o corpo: <code>produto=Caneca&amp;qtd=2</code> só aparece porque o campo tinha <code>name</code>.
+Sem ele, o par não existe — não chega vazio, não chega <code>null</code>, simplesmente não chega. E o
+servidor, sem validação, grava um pedido sem produto. O conserto é no HTML, e a validação
+(<code>if (!dados.get('produto'))</code>) é a rede de segurança.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: POST numa rota que só aceita GET</strong>
+<p>O servidor da Ana respondia qualquer coisa em <code>/pedido</code>, sem olhar o método:</p>
+<pre class="term">const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('pedido recebido');
+}).listen(3000);
+
+$ node aceitaTudo.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 15
+
+pedido recebido</pre>
+<p>O cliente enviou os campos e recebeu <code>200</code> com “pedido recebido” — mas o corpo nunca foi
+lido, e o pedido não existe em lugar nenhum. O defeito só aparece quando alguém confere o estoque. O
+conserto é olhar <code>req.method</code> antes de responder e devolver <code>405</code> com
+<code>Allow: POST</code> para o que não serve.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o corpo que chega vazio</strong>
+<p>O formulário mandava <code>GET</code> com <code>action="/pedido"</code>, e o servidor lia o corpo do
+<code>POST</code>: o <code>URLSearchParams</code> recebeu string vazia, <code>get('produto')</code> devolveu
+<code>null</code> e o programa respondeu <code>400</code> sem dizer por quê. Quando o corpo vem vazio, a
+primeira pergunta é sobre o método: <code>GET</code> manda os campos na URL, e <code>req.body</code> (ou o
+<code>end</code> do corpo) nunca terá nada. Confira <code>req.method</code>, depois
+<code>req.url</code>, depois o corpo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o número que veio como texto</strong>
+<p>O campo <code>qtd</code> é <code>type="number"</code>, então o cliente digita número — mas o que chega
+no servidor é <code>'2'</code>, string. <code>estoque - dados.get('qtd')</code> funciona por acaso (o
+JavaScript converte), <code>estoque + dados.get('qtd')</code> concatena e vira <code>'122'</code> em vez
+de <code>14</code>. O conserto é converter com <code>Number(...)</code> na entrada, validar
+<code>Number.isInteger</code> e só então usar.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do formulário</caption>
+<thead>
+<tr><th>Peça</th><th>Exemplo</th><th>Papel</th></tr>
+</thead>
+<tbody>
+<tr><td><code>action</code></td><td><code>/pedido</code></td><td>o caminho que recebe os dados</td></tr>
+<tr><td><code>method</code></td><td><code>post</code></td><td>o verbo do envio (padrão: <code>get</code>)</td></tr>
+<tr><td><code>name</code></td><td><code>produto</code></td><td>a chave que chega no servidor</td></tr>
+<tr><td><code>type</code></td><td><code>number</code>, <code>text</code></td><td>teclado e validação do navegador</td></tr>
+<tr><td><code>&lt;button&gt;</code></td><td><code>Encomendar</code></td><td>envia, se estiver dentro do form</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que chega no servidor</caption>
+<thead>
+<tr><th>No <code>req</code></th><th>Valor no exemplo</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.method</code></td><td><code>'POST'</code></td><td>decida por ele antes de ler o corpo</td></tr>
+<tr><td><code>req.headers['content-type']</code></td><td><code>'application/x-www-form-urlencoded'</code></td><td>o formato do corpo</td></tr>
+<tr><td><code>req.headers['content-length']</code></td><td><code>'20'</code></td><td>o navegador manda; o <code>fetch</code> do laboratório, não</td></tr>
+<tr><td><code>req.on('data', …)</code></td><td>cada pedaço do corpo</td><td>pode disparar várias vezes</td></tr>
+<tr><td><code>req.on('end', …)</code></td><td>o corpo completo</td><td>é aqui que a resposta sai</td></tr>
+<tr><td><code>req.body</code></td><td><code>'produto=Caneca&amp;qtd=2'</code></td><td>atalho da caixa do laboratório; não existe no Node puro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o botão não faz nada</td><td>faltou <code>action</code>, ou o botão está fora do form</td><td>declarar <code>action</code> e pôr o botão dentro</td></tr>
+<tr><td>dados aparecem na URL</td><td>formulário com <code>GET</code></td><td><code>method="post"</code></td></tr>
+<tr><td>um campo chega vazio ou não chega</td><td><code>name</code> ausente no <code>&lt;input&gt;</code></td><td>dar <code>name</code> a todo campo</td></tr>
+<tr><td>corpo vazio no servidor</td><td>o formulário mandou <code>GET</code></td><td>conferir <code>req.method</code></td></tr>
+<tr><td>resposta nunca chega</td><td>respondeu fora do <code>end</code> do corpo</td><td>responder dentro do <code>end</code></td></tr>
+<tr><td><code>'122'</code> na conta</td><td>valor do formulário é string</td><td><code>Number(...)</code> com validação</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para o formulário enviar por POST para <code>/pedido</code>:
+<code>&lt;form <input data-answer="method">="post" action="/pedido"&gt;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para ler o campo do produto no corpo:
+<code>new URLSearchParams(corpo).<input data-answer="get">('produto')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que o atributo <code>name</code> de um <code>&lt;input&gt;</code> faz?</p>
+<label><input type="radio" name="q1"> Muda o rótulo que aparece na tela</label>
+<label><input type="radio" name="q1"> Define a chave com que o valor chega no servidor</label>
+<label><input type="radio" name="q1"> Define a cor do campo</label>
+<label><input type="radio" name="q1"> Diz ao navegador para validar o campo</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Em que momento o corpo do pedido está completo?</p>
+<label><input type="radio" name="q2"> Assim que o callback do <code>createServer</code> começa</label>
+<label><input type="radio" name="q2"> No primeiro evento <code>data</code></label>
+<label><input type="radio" name="q2"> No evento <code>end</code></label>
+<label><input type="radio" name="q2"> Depois do <code>res.end</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O cliente mandou um pedido e o servidor respondeu <code>200</code>, mas nada foi gravado. Qual é a causa mais provável?</p>
+<label><input type="radio" name="q3"> O servidor não leu o corpo nem olhou o <code>req.method</code></label>
+<label><input type="radio" name="q3"> O <code>content-type</code> estava errado no HTML</label>
+<label><input type="radio" name="q3"> O navegador não suporta formulários</label>
+<label><input type="radio" name="q3"> Faltou o <code>Content-Length</code> na resposta</label>
+</div>
+
+<h2>Missão final: a ficha completa</h2>
+<p>A ficha de papel da Ana tem três linhas: produto, quantidade e o botão. O formulário da caixa já envia
+por <code>POST</code>, mas o campo de quantidade não é numérico e o botão diz outra coisa. Sua tarefa:
+deixar o campo <code>qtd</code> como <code>type="number"</code> e o botão com o texto
+<code>Encomendar</code>.</p>
+<div class="trynode" data-modo="http" data-goal="texto:name=&quot;qtd&quot;;;texto:type=&quot;number&quot;;;texto:Encomendar">
+<p class="try-task"><strong>Missão:</strong> ajuste o <code>&lt;input&gt;</code> da quantidade e o texto do
+<code>&lt;button&gt;</code>. O resto do formulário já está certo.</p>
+<pre class="net">
+const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form method="post" action="/pedido"&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Enviar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 213
+
+&lt;!doctype html&gt;
+&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;
+&lt;form method="post" action="/pedido"&gt;
+  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;
+  &lt;label&gt;Quantos &lt;input name="qtd"&gt;&lt;/label&gt;
+  &lt;button&gt;Enviar&lt;/button&gt;
+&lt;/form&gt;
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const formulario = [
+  '&lt;!doctype html&gt;',
+  '&lt;h1&gt;Encomende na Loja da Ana&lt;/h1&gt;',
+  '&lt;form method="post" action="/pedido"&gt;',
+  '  &lt;label&gt;Produto &lt;input name="produto"&gt;&lt;/label&gt;',
+  '  &lt;label&gt;Quantos &lt;input name="qtd" type="number"&gt;&lt;/label&gt;',
+  '  &lt;button&gt;Encomendar&lt;/button&gt;',
+  '&lt;/form&gt;'
+].join('\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  res.end(formulario);
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>&lt;form&gt;</code> precisa de <code>action</code> (para onde) e <code>method</code> (como); sem eles, o envio vai para a própria página, por <code>GET</code>.</li>
+  <li>Todo campo enviado precisa de <code>name</code>: é ele que vira a chave no servidor.</li>
+  <li><code>GET</code> manda os dados na URL; <code>POST</code> manda no corpo, com <code>Content-Type: application/x-www-form-urlencoded</code>.</li>
+  <li>No Node puro, o corpo chega em pedaços pelos eventos <code>data</code> e <code>end</code>, e a resposta sai dentro do <code>end</code>.</li>
+  <li><code>req.body</code> é atalho da caixa do laboratório, não da API do Node.</li>
+  <li><code>new URLSearchParams(corpo).get('campo')</code> transforma o corpo em campos consultáveis — sempre como string.</li>
+  <li>A rota que recebe confere <code>req.method</code> (405 se não for POST), valida os campos (400 se faltar) e responde 201 quando aceita.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

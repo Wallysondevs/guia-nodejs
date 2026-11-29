@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>try/catch | Guia Node.js</title>
+<meta name="description" content="try, catch e finally no Node.js: pegar o erro sem esconder o bug, ler name e message, lançar com throw, rethrow, await dentro do try e o que o try não pega.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">try/catch</span></h1>
+<p class="intro">O relatório de preços da Ana tinha três produtos e morreu no segundo. O programa imprimiu a
+Caneca, engasgou na Camiseta — cujo preço tinha sido digitado como <code>'vinte'</code> em vez de
+<code>20</code> — e não imprimiu mais nada. Um dado errado num item apagou o relatório inteiro. Nesta aula você
+vai aprender o <code>try/catch</code> com a Ana: cercar o pedaço que pode falhar, deixar o resto do programa
+viver, e — o mais importante — não usar essa ferramenta para esconder os defeitos que precisam aparecer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como o <code>try/catch</code> impede que um erro derrube o programa inteiro.</li>
+  <li>O que o <code>catch</code> recebe: <code>name</code>, <code>message</code> e <code>instanceof</code>.</li>
+  <li>Como lançar os seus próprios erros com <code>throw</code> — e por que nunca lançar string.</li>
+  <li><code>finally</code>: o bloco que roda sempre, inclusive quando há <code>return</code>.</li>
+  <li><code>await</code> dentro do <code>try</code>, e o que muda com promessas.</li>
+  <li>O que o <code>try</code> <strong>não</strong> pega: erro de sintaxe e erro dentro de callback.</li>
+  <li>Quando tratar o erro e quando deixar subir: a diferença entre prever e esconder.</li>
+</ul>
+</div>
+
+<h2>A ideia: o extintor na parede</h2>
+<p>A Ana tem um extintor na parede da loja. Ele não impede incêndio nenhum: ele existe para que um princípio
+de incêndio não queime a loja inteira. Todo mundo sabe onde ele está, ninguém quer usá-lo, e o dia em que ele
+é usado é um dia ruim — mas é um dia que termina com a loja de pé.</p>
+<p>O <code>try/catch</code> é o extintor do programa. O <code>try</code> é o trecho que pode pegar fogo; o
+<code>catch</code> é o que fazer quando pegar. E a analogia tem um limite útil: ninguém instala extintor para
+poder brincar com fogo. Um <code>catch</code> que engole todo erro e segue em frente é a loja que pegou fogo
+três vezes e ninguém ficou sabendo.</p>
+<p>A regra que organiza a aula toda: <strong>trate o erro que você sabe explicar, e deixe subir o que você
+não sabe</strong>. O erro do preço <code>'vinte'</code> a Ana sabe explicar — é dado ruim, o programa avisa e
+pula o item. Um <code>TypeError</code> no meio do cálculo de imposto, ela não sabe: é bug, e bug tem de
+derrubar o programa na hora, com a pilha inteira, para alguém consertar.</p>
+
+<h2>1. O problema: uma linha ruim derruba o relatório</h2>
+<p>Sem <code>try/catch</code>, o primeiro erro encerra o processo. Tudo o que vinha depois simplesmente não
+acontece:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 'vinte', estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+for (const p of produtos) {
+  console.log(p.nome + ': R$ ' + p.preco.toFixed(2));
+}
+
+$ node relatorio.js
+Caneca: R$ 29.90
+TypeError: p.preco.toFixed is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:42)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A saída mostra o problema e a injustiça. O problema: <code>'vinte'</code> é string e
+<code>.toFixed</code> é método de número — o <code>TypeError</code> é o JavaScript dizendo "essa função não
+existe nesse valor". A injustiça: o Chaveiro estava perfeito e não apareceu. Um item ruim, três itens
+perdidos.</p>
+<p>Detalhe importante: quem lançou o erro não foi o <code>fs</code> nem o <code>JSON</code>, foi a própria
+linguagem, ao chamar um método que não existe. <code>TypeError</code> é um erro como qualquer outro: tem
+<code>name</code>, <code>message</code> e pilha, e pode ser pego.</p>
+
+<h2>2. <code>try/catch</code>: cercar o trecho e continuar</h2>
+<p>A ideia é cercar <em>só</em> a linha que pode falhar e dizer o que fazer quando ela falhar. O laço continua
+no item seguinte:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 'vinte', estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+for (const p of produtos) {
+  try {
+    console.log(p.nome + ': R$ ' + p.preco.toFixed(2));
+  } catch (e) {
+    console.log(p.nome + ': preço inválido (' + e.name + ')');
+  }
+}
+console.log('o relatório terminou');
+
+$ node relatorioComTry.js
+Caneca: R$ 29.90
+Camiseta: preço inválido (TypeError)
+Chaveiro: R$ 9.90
+o relatório terminou</pre>
+<p>Três produtos na tela e o programa vivo no fim. O <code>try</code> marcou o trecho; quando a exceção
+aconteceu, o controle pulou direto para o <code>catch</code>, com o erro na variável <code>e</code>; depois do
+<code>catch</code>, o laço seguiu normalmente. Sem o <code>try</code>, o mesmo erro teria saído do laço, saído
+do programa e virado a linha vermelha do terminal.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>try { … }</code></dt>
+  <dd>O trecho vigiado. Enquanto o código roda ali dentro, qualquer exceção é desviada para o
+  <code>catch</code> em vez de derrubar o processo. Quanto menor o <code>try</code>, melhor: dá para saber
+  exatamente o que ele protege.</dd>
+  <dt data-n="2"><code>catch (e) { … }</code></dt>
+  <dd>O que fazer quando algo falhar. O parâmetro recebe o valor lançado — normalmente um
+  <code>Error</code>. Se ele não for usado, o <code>(e)</code> pode virar <code>catch { … }</code>, sem
+  parênteses.</dd>
+  <dt data-n="3"><code>finally { … }</code></dt>
+  <dd>Opcional, e roda sempre: com erro, sem erro, com <code>return</code> no meio. É o passo 5.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:Chaveiro: R$ 9.90;;ok:">
+<p class="try-task"><strong>Missão:</strong> o relatório morre na Camiseta e o Chaveiro nunca aparece. Cerca o
+<code>console.log</code> com <code>try/catch</code> e imprima <code>Camiseta: preço inválido</code> quando der
+erro, para o laço chegar até o fim sem derrubar o programa.</p>
+<pre class="net">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 'vinte' },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+for (const p of produtos) {
+  console.log(p.nome + ': R$ ' + p.preco.toFixed(2));
+}
+</pre>
+<pre class="out">
+Caneca: R$ 29.90
+TypeError: p.preco.toFixed is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:42)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 'vinte' },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+for (const p of produtos) {
+  try {
+    console.log(p.nome + ': R$ ' + p.preco.toFixed(2));
+  } catch (e) {
+    console.log(p.nome + ': preço inválido (' + e.name + ')');
+  }
+}
+</pre>
+</div>
+
+<h2>3. O que o <code>catch</code> recebe</h2>
+<p>O <code>e</code> do <code>catch</code> é o valor que foi lançado. Quando o erro vem da linguagem ou do Node,
+é um objeto com <code>name</code> (a classe), <code>message</code> (o texto) e <code>stack</code> (a pilha). O
+programa escolhe o que usar:</p>
+<pre class="term">const produtos = [{ nome: 'Camiseta', preco: 'vinte' }];
+
+try {
+  console.log(produtos[0].preco.toFixed(2));
+} catch (e) {
+  console.log('name:', e.name);
+  console.log('message:', e.message);
+  console.log('é TypeError?', e instanceof TypeError);
+}
+
+$ node oQueVeio.js
+name: TypeError
+message: produtos[0].preco.toFixed is not a function
+é TypeError? true</pre>
+<p><code>instanceof</code> é o teste de tipo: <code>e instanceof TypeError</code> só é verdadeiro se o erro for
+um <code>TypeError</code> (ou uma subclasse dele). Serve para tratar tipos diferentes de forma diferente —
+<code>SyntaxError</code> é JSON quebrado, <code>TypeError</code> é o programa chamando o que não existe, e erro
+do <code>fs</code> tem <code>e.code</code>, como você viu em <a href="erros-do-fs.html">Erros do fs</a>.</p>
+<p>Se o parâmetro não for usado, o JavaScript moderno permite omitir:</p>
+<pre class="term">try {
+  JSON.parse('nada');
+} catch {
+  console.log('não deu para ler');
+}
+
+$ node semBinding.js
+não deu para ler</pre>
+<p>Omitir o parâmetro é honesto quando o programa realmente só precisa saber que falhou. Usar
+<code>catch (e) {}</code> e não olhar o <code>e</code> é outra coisa: é fingir que tratou.</p>
+
+<h2>4. <code>throw</code>: o erro que o programa cria</h2>
+<p>Erro não vem só de fora. Quando uma regra da loja é violada, é o programa que deve avisar — e o jeito é
+lançar:</p>
+<pre class="term">function conferirPreco(preco) {
+  if (typeof preco !== 'number' || preco &lt;= 0) {
+    throw new Error('preço inválido: ' + preco);
+  }
+  return preco;
+}
+
+try {
+  conferirPreco('vinte');
+} catch (e) {
+  console.log(e.message);
+}
+try {
+  conferirPreco(0);
+} catch (e) {
+  console.log(e.message);
+}
+console.log(conferirPreco(29.9));
+
+$ node validar.js
+preço inválido: vinte
+preço inválido: 0
+29.9</pre>
+<p><code>throw</code> interrompe a função na hora, como o erro do <code>fs</code> interrompe a leitura. Quem
+chamou decide: trata com <code>try/catch</code> (como aqui) ou deixa subir. A validação dentro da função, o
+tratamento fora dela — essa separação é o que deixa a regra num lugar só, em vez de espalhada em cada
+chamada.</p>
+<p>O que <strong>não</strong> se faz é lançar texto em vez de <code>Error</code>:</p>
+<pre class="term">function conferir(preco) {
+  if (typeof preco !== 'number') throw 'preço precisa ser número';
+  return preco;
+}
+
+try {
+  conferir('vinte');
+} catch (e) {
+  console.log(typeof e, e);
+  console.log('tem message?', e.message);
+  console.log('tem stack?', e.stack);
+}
+
+$ node stringErro.js
+string preço precisa ser número
+tem message? undefined
+tem stack? undefined</pre>
+<p>Funciona — o <code>catch</code> pega qualquer valor — e não serve para nada: sem <code>message</code>, sem
+pilha, sem <code>name</code>, e <code>e.code</code> também é <code>undefined</code>. Quem recebe um
+<code>throw 'texto'</code> perde a única coisa que torna um erro útil: o rastro de onde ele nasceu.
+<strong>Lance sempre <code>new Error(mensagem)</code></strong>, e para erros de negócio use uma classe própria,
+o assunto de <a href="erros-customizados.html">Erros customizados</a>.</p>
+
+<h2>5. <code>finally</code>: o que roda sempre</h2>
+<p><code>finally</code> é o bloco que executa de qualquer jeito: deu certo, deu erro, ou teve
+<code>return</code> no meio. É onde ficam as tarefas de limpeza — fechar, apagar o temporário, registrar no
+log:</p>
+<pre class="term">function gravarPreco(preco) {
+  console.log('1. começa');
+  try {
+    if (preco &lt; 0) throw new Error('preço negativo');
+    console.log('2. gravou', preco);
+    return 'ok';
+  } catch (e) {
+    console.log('3. pegou:', e.message);
+    return 'falhou';
+  } finally {
+    console.log('4. finally roda sempre');
+  }
+}
+
+console.log('resultado:', gravarPreco(29.9));
+console.log('---');
+console.log('resultado:', gravarPreco(-1));
+
+$ node finallyOrdem.js
+1. começa
+2. gravou 29.9
+4. finally roda sempre
+resultado: ok
+---
+1. começa
+3. pegou: preço negativo
+4. finally roda sempre
+resultado: falhou</pre>
+<p>Repare na ordem: o <code>finally</code> aparece <em>antes</em> do <code>resultado</code>, nas duas
+execuções. O <code>return</code> do <code>try</code> não sai da função na hora: ele guarda o valor, roda o
+<code>finally</code>, e só então devolve. É por isso que a limpeza nunca fica para trás.</p>
+<pre class="term">function f() {
+  try {
+    return 'do try';
+  } finally {
+    console.log('finally antes do return');
+  }
+}
+console.log(f());
+
+$ node returnFinally.js
+finally antes do return
+do try</pre>
+<p>E existe uma armadilha: <code>return</code> dentro do <code>finally</code> sobrescreve o do
+<code>try</code>. O valor do <code>try</code> é descartado em silêncio:</p>
+<pre class="term">function g() {
+  try {
+    return 'do try';
+  } finally {
+    return 'do finally';
+  }
+}
+console.log(g());
+
+$ node returnNoFinally.js
+do finally</pre>
+<p>Por isso a regra é curta: <code>finally</code> serve para <strong>limpar</strong>, não para decidir. Nada de
+<code>return</code>, nada de <code>throw</code>, nada de lógica de negócio ali dentro. Um
+<code>finally</code> que devolve valor esconde o resultado real da função — e quem lê o código não tem como
+saber.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:falhou: curto demais;;texto:sobrou rascunho? false">
+<p class="try-task"><strong>Missão:</strong> a função escreve <code>rascunho.tmp</code>, valida e renomeia. Quando
+a validação falha, o temporário fica no disco para sempre. Acrescente um <code>finally</code> que apague o
+temporário nos dois casos, para a segunda linha virar <code>sobrou rascunho? false</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+function gravar(texto) {
+  fs.writeFileSync('rascunho.tmp', texto);
+  try {
+    if (texto.length &lt; 5) throw new Error('curto demais');
+    fs.renameSync('rascunho.tmp', 'final.txt');
+    return 'gravado';
+  } catch (e) {
+    return 'falhou: ' + e.message;
+  }
+}
+
+console.log(gravar('oi'));
+console.log('sobrou rascunho?', fs.existsSync('rascunho.tmp'));
+</pre>
+<pre class="out">
+falhou: curto demais
+sobrou rascunho? true
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+function gravar(texto) {
+  fs.writeFileSync('rascunho.tmp', texto);
+  try {
+    if (texto.length &lt; 5) throw new Error('curto demais');
+    fs.renameSync('rascunho.tmp', 'final.txt');
+    return 'gravado';
+  } catch (e) {
+    return 'falhou: ' + e.message;
+  } finally {
+    fs.rmSync('rascunho.tmp', { force: true });
+  }
+}
+
+console.log(gravar('oi'));
+console.log('sobrou rascunho?', fs.existsSync('rascunho.tmp'));
+</pre>
+</div>
+
+<h2>6. <code>await</code> dentro do <code>try</code></h2>
+<p>Com promessas, o erro não chega na hora: chega quando a operação termina. O <code>await</code> é o que
+transforma essa falha tardia em exceção no ponto em que você está — e aí o <code>try/catch</code> volta a
+funcionar como antes:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function ler(caminho) {
+  try {
+    return await fs.readFile(caminho, 'utf8');
+  } catch (e) {
+    console.log('não li ' + caminho + ': ' + e.code);
+    return null;
+  }
+}
+
+async function main() {
+  console.log(await ler('dados/produtos.csv'));
+  console.log(await ler('dados/produtos.json') === null ? 'nada' : 'leu o json');
+}
+main();
+
+$ node comAwait.js
+não li dados/produtos.csv: ENOENT
+null
+leu o json</pre>
+<p>Três detalhes que explicam a saída. O <code>await fs.readFile</code> é o ponto onde a rejeição vira
+exceção; sem <code>await</code>, a promessa rejeitada seguiria solta e o <code>try</code> não veria nada. O
+<code>catch</code> devolve <code>null</code>, e é isso que o <code>main</code> recebe. E o erro do
+<code>fs</code> continua chegando com <code>code</code>, então o mesmo <code>if (e.code === 'ENOENT')</code>
+funciona dentro de <code>async</code>.</p>
+<p>Quem não usa <code>await</code> pode tratar com <code>.catch</code> no fim da promessa — mesma ideia, outra
+forma:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+fs.readFile('dados/produtos.csv', 'utf8')
+  .then((texto) =&gt; console.log(texto.length))
+  .catch((e) =&gt; console.log('falhou:', e.code));
+
+$ node comCatch.js
+falhou: ENOENT</pre>
+<p>As duas formas tratam o erro. O que <strong>não</strong> trata é esquecer as duas: uma promessa rejeitada sem
+<code>await</code> e sem <code>.catch</code> derruba o processo mais tarde, quando a função que a criou já
+terminou — e o rastro aponta para o ponto da rejeição, não para o lugar onde faltou o tratamento. Se você viu
+<code>UnhandledPromiseRejection</code> num log, é isso.</p>
+
+<h2>7. O que o <code>try</code> não pega</h2>
+<p>Duas coisas escapam do <code>try/catch</code>, e as duas causam surpresa. A primeira é o erro de
+<strong>sintaxe</strong>: o programa nem chega a rodar, porque o texto não é JavaScript válido.</p>
+<pre class="term">const preco = 29.9;
+console.log(preco;
+
+$ node quebrado.js
+SyntaxError: missing ) after argument list
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Não adianta cercar: o <code>try</code> também é código, e o arquivo inteiro é lido antes de qualquer linha
+executar. Erro de sintaxe é erro de digitação, e o conserto é no texto, com o editor apontando a linha.</p>
+<p>A segunda é o erro que acontece <strong>depois</strong> do <code>try</code>, dentro de um callback:</p>
+<pre class="term">const fs = require('node:fs');
+
+try {
+  fs.readFile('dados/produtos.csv', 'utf8', (e, texto) =&gt; {
+    console.log('dentro do callback, erro?', Boolean(e));
+  });
+} catch (e) {
+  console.log('o try pegou?', e.code);
+}
+console.log('fim do programa');
+
+$ node callback.js
+fim do programa
+dentro do callback, erro? true</pre>
+<p>O <code>try</code> não pegou nada porque, no momento em que o callback rodou, o <code>try</code> já tinha
+terminado — o programa já estava na linha do <code>fim do programa</code>. O erro chegou como primeiro
+argumento do callback, no estilo do Node. Em código com callback, o tratamento é <code>if (e)</code> lá dentro;
+com <code>await</code>, é <code>try/catch</code> em volta. Misturar os dois é garantir que um erro passe
+batido.</p>
+
+<h2>Formas diferentes de tratar o mesmo erro</h2>
+<p>Cinco ferramentas, e a escolha depende de onde o erro nasce e do que o programa pode fazer com ele:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As formas de tratar</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Funciona quando</th><th>Use para</th></tr>
+</thead>
+<tbody>
+<tr><td>teste antes</td><td><code>if (typeof p.preco !== 'number') …</code></td><td>a falha é previsível e barata de testar</td><td>validar dado de entrada</td></tr>
+<tr><td><code>try/catch</code></td><td><code>try { … } catch (e) { … }</code></td><td>o erro vem de fora (fs, JSON, rede)</td><td>qualquer código novo</td></tr>
+<tr><td>callback</td><td><code>fs.readFile(p, (e, t) =&gt; { if (e) … })</code></td><td>a função recebe callback</td><td>código antigo, streams</td></tr>
+<tr><td><code>.catch</code></td><td><code>promise.catch((e) =&gt; …)</code></td><td>você tem a promessa na mão</td><td>encadear sem <code>async</code></td></tr>
+<tr><td>deixar subir</td><td>nada</td><td>o erro é bug e precisa aparecer</td><td>tudo o que você não sabe explicar</td></tr>
+</tbody>
+</table>
+</div>
+<p>As quatro primeiras são jeitos de tratar; a última é uma decisão tão legítima quanto as outras. Um programa
+que engole todo erro para "não quebrar" quebra mais tarde, pior e mais longe da causa. O
+<code>catch</code> que só sabe tratar <code>ENOENT</code> deve relançar o resto com
+<code>throw e</code>.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> vazio</strong>
+<p>Um programa da Ana tinha <code>try { … } catch (e) {}</code> em volta da gravação do arquivo de pedidos.
+Durante duas semanas os pedidos "sumiam": a gravação falhava por caminho errado e o <code>catch</code> vazio
+engolia tudo, com o programa imprimindo "pedido salvo" logo depois. O sintoma foi a Ana procurando pedidos que
+nunca existiram. Um <code>catch</code> tem de fazer <em>alguma</em> coisa: registrar, avisar, devolver um
+padrão — e, se não souber o que fazer, relançar.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>try</code> grande demais</strong>
+<p>Outro programa cercava a função inteira — leitura, cálculo, gravação — num <code>try</code> só, com
+<code>catch (e) { console.log('erro ao salvar') }</code>. Quando o cálculo estourou um
+<code>TypeError</code>, a mensagem na tela foi "erro ao salvar", e a Ana passou a tarde conferindo permissão de
+pasta. O conserto foi estreitar o <code>try</code> até ele cobrir só a chamada do <code>fs</code>: o
+<code>TypeError</code> voltou a derrubar o programa na linha certa. <strong>Quanto menor o
+<code>try</code>, mais preciso o erro.</strong></p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>finally</code> que decide em vez de limpar</strong>
+<p>Uma função de leitura devolvia o conteúdo no <code>try</code> e tinha um <code>return null</code> no
+<code>finally</code>, colocado ali "para o caso de erro". Resultado: o arquivo era lido, o JSON era
+interpretado, e a função devolvia <code>null</code> sempre. O programa seguinte reclamava de dado vazio sem
+que ninguém desconfiasse do <code>finally</code>. Limpeza no <code>finally</code>, decisão no <code>try</code>
+e no <code>catch</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>throw e</code> que perde o rastro</strong>
+<p>Um <code>catch</code> fazia <code>throw new Error('não consegui ler')</code> e jogava fora o erro
+original. O log ficou sem <code>code</code>, sem <code>path</code> e sem a linha de origem — só a frase. Quando
+precisar embrulhar para dar contexto, passe a causa:
+<code>throw new Error('não consegui ler ' + caminho, { cause: e })</code>. Assim a mensagem fica clara e o
+erro original continua acessível em <code>e.cause</code>. O <a href="erros-customizados.html">próximo
+assunto</a> é exatamente esse.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os três blocos</caption>
+<thead>
+<tr><th>Bloco</th><th>Quando roda</th><th>Para que serve</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>try</code></td><td>sempre, até o primeiro erro</td><td>vigiar o trecho que pode falhar</td><td>quanto menor, melhor</td></tr>
+<tr><td><code>catch (e)</code></td><td>só quando algo falha dentro do <code>try</code></td><td>tratar, registrar, devolver padrão</td><td>não engolir; relançar o que não entende</td></tr>
+<tr><td><code>finally</code></td><td>sempre: sucesso, erro ou <code>return</code></td><td>limpar (fechar, apagar temporário)</td><td>nunca <code>return</code> ali dentro</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem lança o quê</caption>
+<thead>
+<tr><th>Origem</th><th><code>name</code></th><th>Como tratar</th></tr>
+</thead>
+<tbody>
+<tr><td>o seu código</td><td><code>Error</code> (ou classe própria)</td><td><code>instanceof</code> ou um <code>code</code> seu</td></tr>
+<tr><td><code>fs</code></td><td><code>Error</code> com <code>code</code></td><td><code>e.code === 'ENOENT'</code></td></tr>
+<tr><td><code>JSON.parse</code></td><td><code>SyntaxError</code></td><td><code>instanceof SyntaxError</code></td></tr>
+<tr><td>método em valor errado</td><td><code>TypeError</code></td><td>nem sempre tratar: pode ser bug</td></tr>
+<tr><td>variável não definida</td><td><code>ReferenceError</code></td><td>não tratar: é bug de código</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o programa para no meio e o resto não roda</td><td>falta <code>try/catch</code> em volta do trecho</td><td>cercar só a chamada que pode falhar</td></tr>
+<tr><td>"deu erro" e nenhum detalhe</td><td><code>catch</code> que não usa o <code>e</code></td><td>imprimir <code>e.name</code> e <code>e.message</code></td></tr>
+<tr><td>o <code>try</code> não pega o erro do callback</td><td>o callback roda depois do <code>try</code></td><td><code>if (e)</code> dentro do callback, ou <code>await</code></td></tr>
+<tr><td>a função devolve <code>null</code> sempre</td><td><code>return</code> dentro do <code>finally</code></td><td>tirar o <code>return</code> do <code>finally</code></td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td>promessa sem <code>await</code> e sem <code>.catch</code></td><td><code>await</code> dentro de <code>try</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Cercar a leitura que pode falhar:
+<code><input data-answer="try"> { const texto = fs.readFileSync(p, 'utf8'); } <input data-answer="catch"> (e) { … }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Lançar um erro de verdade, com mensagem:
+<code><input data-answer="throw"> new Error('preço inválido')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Quando o bloco <code>finally</code> roda?</p>
+<label><input type="radio" name="q1"> Só quando o <code>try</code> termina sem erro</label>
+<label><input type="radio" name="q1"> Sempre: com sucesso, com erro e com <code>return</code></label>
+<label><input type="radio" name="q1"> Só quando o <code>catch</code> executa</label>
+<label><input type="radio" name="q1"> Só se o programa chamar <code>process.exit</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que <code>throw 'preço inválido'</code> é pior que <code>throw new Error('preço inválido')</code>?</p>
+<label><input type="radio" name="q2"> Porque string não pode ser lançada</label>
+<label><input type="radio" name="q2"> Porque o <code>catch</code> não pega string</label>
+<label><input type="radio" name="q2"> Porque o valor lançado não tem <code>message</code> nem pilha</label>
+<label><input type="radio" name="q2"> Porque string ocupa mais memória</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O <code>try { fs.readFile(p, cb) } catch (e) { … }</code> não pega o erro do
+<code>fs.readFile</code>. Por quê?</p>
+<label><input type="radio" name="q3"> Porque o callback roda depois que o <code>try</code> terminou</label>
+<label><input type="radio" name="q3"> Porque <code>fs.readFile</code> nunca falha</label>
+<label><input type="radio" name="q3"> Porque <code>catch</code> só funciona com código síncrono e curto</label>
+<label><input type="radio" name="q3"> Porque o erro é sempre <code>ENOENT</code></label>
+</div>
+
+<h2>Missão final: distinguir os dois erros</h2>
+<p>A função abaixo engole tudo com <code>return {}</code> e o programa segue como se nada tivesse acontecido —
+inclusive quando o arquivo existe e está quebrado. Sua tarefa: tratar a ausência como padrão e deixar claro
+quando o problema é o formato.</p>
+<div class="trynode" data-modo="js" data-goal="texto:o arquivo quebrado virou: SyntaxError">
+<p class="try-task"><strong>Missão:</strong> no <code>catch</code>, devolva <code>{}</code> só quando
+<code>e.code === 'ENOENT'</code>; nos outros casos, devolva o <code>e.name</code>. A saída deve terminar com
+<code>o arquivo quebrado virou: SyntaxError</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.writeFileSync('config-quebrado.json', '{ "porta": 3000, }');
+
+function lerConfig(caminho) {
+  try {
+    return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+const config = lerConfig('config.json');
+const quebrado = lerConfig('config-quebrado.json');
+console.log('porta:', config.porta || 3000);
+console.log('o arquivo quebrado virou:', String(quebrado));
+</pre>
+<pre class="out">
+porta: 3000
+o arquivo quebrado virou: [object Object]
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.writeFileSync('config-quebrado.json', '{ "porta": 3000, }');
+
+function lerConfig(caminho) {
+  try {
+    return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    return e.name;
+  }
+}
+
+const config = lerConfig('config.json');
+const quebrado = lerConfig('config-quebrado.json');
+console.log('porta:', config.porta || 3000);
+console.log('o arquivo quebrado virou:', String(quebrado));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>try</code> marca o trecho vigiado; <code>catch (e)</code> recebe o erro e diz o que fazer com ele.</li>
+  <li>O <code>catch</code> recebe um <code>Error</code> com <code>name</code>, <code>message</code>, <code>stack</code> e, nos erros do <code>fs</code>, <code>code</code>.</li>
+  <li><code>throw new Error(mensagem)</code> interrompe a função; quem chamou decide se trata ou deixa subir.</li>
+  <li><code>finally</code> roda sempre e serve para limpar — nunca para decidir, porque <code>return</code> ali sobrescreve o resultado.</li>
+  <li>Com promessas, o <code>await</code> é o que faz a rejeição virar exceção no ponto certo; sem <code>await</code> e sem <code>.catch</code>, o processo cai depois.</li>
+  <li>O <code>try</code> não pega erro de sintaxe nem erro que acontece dentro de callback: cada um tem o seu lugar de tratamento.</li>
+  <li>Trate o que você sabe explicar e relance o resto: <code>catch</code> que engole tudo é pior que programa sem <code>catch</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

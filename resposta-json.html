@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Responder JSON | Guia Node.js</title>
+<meta name="description" content="Responder JSON no Node.js: JSON.stringify, o content-type application/json, o dado que vem do arquivo, o [object Object] e o cliente que lê com resposta.json().">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Responder <span class="hl">JSON</span></h1>
+<p class="intro">O sobrinho da Ana está fazendo um aplicativo para a loja e pediu a lista de produtos “num
+formato que o programa entenda”. Ela mandou o que tinha: <code>Caneca, Camiseta, Chaveiro</code> — uma
+frase bonita para gente, inútil para máquina. Na segunda tentativa ela mandou o objeto direto para o
+<code>res.end</code> e o aplicativo recebeu <code>[object Object]</code>. Nesta aula a lista da Ana vira
+JSON de verdade: o dado que sai do arquivo, passa pelo <code>JSON.stringify</code>, ganha o
+<code>content-type</code> certo e chega do outro lado pronto para ser lido por programa.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que uma lista em texto não serve para outro programa.</li>
+  <li><code>JSON.stringify</code> e o cabeçalho <code>application/json; charset=utf-8</code>.</li>
+  <li>O caminho completo: arquivo, <code>JSON.parse</code>, resposta e <code>JSON.stringify</code>.</li>
+  <li>O que acontece quando o objeto vai para o <code>end</code> sem conversão.</li>
+  <li>Como o cliente lê: <code>resposta.json()</code> e o <code>content-type</code>.</li>
+  <li>O envelope com <code>ok</code>, <code>total</code> e <code>produtos</code>.</li>
+  <li>Compacto para a máquina, indentado para quem depura.</li>
+</ul>
+</div>
+
+<h2>A ideia: a ficha técnica e a etiqueta</h2>
+<p>Quando a Ana compra uma caneca do fornecedor, vem uma <strong>ficha técnica</strong> colada na caixa:
+código, nome, preço, quantidade. A ficha não é uma frase — é um formulário preenchido, com campos que
+qualquer um lê do mesmo jeito. JSON é isso: um formulário combinado, em que cada valor tem um nome e o
+formato não depende de quem escreveu. A frase <code>Caneca, Camiseta, Chaveiro</code> informa, mas não
+permite perguntar “qual é o preço da segunda?”.</p>
+<p>A segunda peça é a <strong>etiqueta</strong>: o cabeçalho <code>Content-Type</code>. Um corpo JSON sem
+a etiqueta é como uma ficha técnica dentro de um envelope sem identificação — o conteúdo pode estar
+perfeito, mas quem recebe não sabe o que fazer com ele. O servidor diz o que mandou; o cliente decide como
+ler.</p>
+<p>E há uma terceira peça, que é onde quase todo mundo tropeça: o JSON é sempre <strong>texto</strong>. O
+objeto do JavaScript e o texto JSON são coisas diferentes, e a conversão é explícita nos dois sentidos —
+<code>JSON.stringify</code> para sair, <code>JSON.parse</code> para entrar. A resposta HTTP só carrega
+texto; quem transforma texto em objeto é o cliente.</p>
+
+<h2>1. O problema: a lista em texto puro</h2>
+<p>O primeiro servidor de dados da Ana lia o arquivo e devolvia os nomes grudados por vírgula — era a
+rota <code>/produtos</code> de <a href="rotas.html">Rotas</a> respondendo texto:</p>
+<pre class="term">const fs = require('node:fs');
+const http = require('node:http');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(produtos.map((p) =&gt; p.nome).join(', '));
+}).listen(3000);
+
+$ node nomes.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 26
+
+Caneca, Camiseta, Chaveiro</pre>
+<p>Para um humano, está tudo lá. Para o aplicativo, é uma string: ele não consegue dizer quantos produtos
+são, nem pegar o preço do segundo. A informação existe, mas não está <em>estruturada</em> — e é essa
+palavra que separa texto de dado.</p>
+<p>O mesmo arquivo, servido como JSON, sai assim:</p>
+<pre class="term">const fs = require('node:fs');
+const http = require('node:http');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+}).listen(3000);
+
+$ node json.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 156
+
+[{"id":1,"nome":"Caneca","preco":29.9,"estoque":12},{"id":2,"nome":"Camiseta","preco":59.9,"estoque":5},{"id":3,"nome":"Chaveiro","preco":9.9,"estoque":40}]</pre>
+<p>Compare linha por linha com a resposta anterior: o <code>Content-Type</code> mudou, o corpo virou um
+array de objetos com chaves e a frase desapareceu. O aplicativo agora consegue contar
+(<code>dados.length</code>) e escolher (<code>dados[1].preco</code>).</p>
+
+<h2>2. <code>JSON.stringify</code> e a etiqueta certa</h2>
+<p>Antes de ir para o arquivo, o caminho curto — um array em memória virando resposta:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+}).listen(3000);
+
+$ node lista.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 65
+
+[{"nome":"Caneca","preco":29.9},{"nome":"Camiseta","preco":59.9}]</pre>
+<p>Três detalhes que fazem a diferença entre “funciona no meu navegador” e “funciona no aplicativo de
+todo mundo”:</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>JSON.stringify(produtos)</code></dt>
+  <dd>Transforma o valor em texto JSON <strong>compacto</strong>: sem espaço, sem quebra de linha. É o
+  formato que a máquina lê; o olho humano sofre, e é por isso que existe a versão indentada da seção 6.</dd>
+  <dt data-n="2"><code>'application/json; charset=utf-8'</code></dt>
+  <dd>A etiqueta do corpo. <code>application/json</code> diz que é JSON; <code>charset=utf-8</code>
+  garante que <code>Caneca</code> com acento — <code>Café</code>, <code>Chaveiro</code> — chegue inteiro.
+  Sem o charset, alguns clientes antigos adivinham errado.</dd>
+  <dt data-n="3"><code>Content-Length: 65</code></dt>
+  <dd>O Node mediu o texto em bytes e escreveu sozinho. É a garantia de que o cliente sabe quando o corpo
+  terminou — e a razão de nunca “ajustar” esse número na mão.</dd>
+</dl>
+<p>A regra vale para qualquer resposta de dados: <strong>stringify no corpo, <code>application/json</code>
+no cabeçalho</strong>. Um sem o outro é o defeito mais comum da aula.</p>
+
+<h2>3. Do arquivo para a resposta</h2>
+<p>O dado da loja já está em JSON no disco — e ele chegou lá pela mão da Ana, no arquivo
+<code>dados/produtos.json</code>. Servir esse arquivo é um vai e vem de duas conversões, e o programa
+abaixo usa o meio do caminho para esconder o que é da loja e não é do cliente:</p>
+<pre class="term">const fs = require('node:fs');
+const http = require('node:http');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+http.createServer((req, res) =&gt; {
+  const publico = produtos.map((p) =&gt; ({ id: p.id, nome: p.nome, preco: p.preco }));
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(publico));
+}).listen(3000);
+
+$ node vitrine.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 118
+
+[{"id":1,"nome":"Caneca","preco":29.9},{"id":2,"nome":"Camiseta","preco":59.9},{"id":3,"nome":"Chaveiro","preco":9.9}]</pre>
+<p>O <code>JSON.parse</code> na entrada transforma o texto do arquivo em array de objetos;
+<code>JSON.stringify</code> na saída transforma o array de volta em texto, agora para a rede. Parece
+trabalho repetido, e é: o arquivo <em>poderia</em> ser mandado cru com <code>fs.createReadStream</code>.
+A diferença é que, passando pelo objeto, você pode filtrar, somar, esconder o campo
+<code>custo</code> — coisas que o texto cru não permite.</p>
+<p>Se o arquivo for grande ou mudar com frequência, o caminho é ler com <code>fs/promises</code> e
+responder em <code>async</code>, como na aula de <a href="ler-arquivo.html">Ler um arquivo</a>. E se o arquivo não existir?
+<code>readFileSync</code> lança <code>ENOENT</code> na hora em que o programa sobe, e o servidor nem abre
+a porta — o que, para dado essencial, é melhor do que responder vazio.</p>
+
+<h2>4. O objeto que não virou texto</h2>
+<p>Aqui está o <code>[object Object]</code> da introdução. O código mandou o array direto para o
+<code>end</code>:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(produtos);
+}).listen(3000);
+
+$ node semStringify.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 15
+
+[object Object]</pre>
+<p>O corpo tem 15 bytes e o texto <code>[object Object]</code> — a conversão automática de objeto para
+string do JavaScript, a mesma que acontece em <code>'total: ' + {}</code>. O <code>content-type</code>
+estava certo, o status estava certo, e o dado sumiu. É o tipo de defeito que passa em teste de status e
+falha no aplicativo do sobrinho da Ana.</p>
+<p>No Node de verdade, <code>res.end(objeto)</code> nem chega a responder: ele lança
+<code>ERR_INVALID_ARG_TYPE</code> e derruba o pedido. No laboratório a conversão acontece e o
+<code>[object Object]</code> aparece — o que é ainda mais traiçoeiro, porque a resposta parece válida.</p>
+
+<h2>5. O cliente que lê JSON</h2>
+<p>Do outro lado, quem consome a resposta também precisa saber o que recebeu. O <code>fetch</code> oferece
+três leituras do corpo, e a escolha depende do <code>content-type</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const resposta = await fetch('http://loja.test:3000/');
+  console.log('status:', resposta.status);
+  console.log('content-type:', resposta.headers.get('content-type'));
+  const dados = await resposta.json();
+  console.log('quantos:', dados.length);
+  console.log('primeiro:', dados[0].nome);
+  servidor.close();
+});
+
+$ node cliente.js
+status: 200
+content-type: application/json; charset=utf-8
+quantos: 1
+primeiro: Caneca</pre>
+<p><code>resposta.json()</code> lê o texto e aplica o <code>JSON.parse</code> — é o par do
+<code>stringify</code> do servidor. Se o servidor tivesse mandado HTML ou texto puro, esse método lançaria
+<code>SyntaxError</code> e a mensagem falaria de posição no JSON, não de cabeçalho errado. Por isso o
+cliente confere o <code>content-type</code> antes, e por isso o servidor tem obrigação de dizer a
+verdade.</p>
+<p>O que acontece quando o servidor esquece a etiqueta:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const resposta = await fetch('http://loja.test:3000/');
+  console.log('content-type:', resposta.headers.get('content-type'));
+  console.log(await resposta.text());
+  servidor.close();
+});
+
+$ node etiquetaErrada.js
+content-type: text/plain; charset=utf-8
+[{"nome":"Caneca","preco":29.9}]</pre>
+<p>O texto é JSON válido, mas o cabeçalho diz <code>text/plain</code>. Um cliente cuidadoso lê como texto;
+um descuidado tenta <code>.json()</code> e quebra. Nenhum dos dois está errado — o servidor é que mentiu
+sobre o que mandou.</p>
+
+<h2>6. O envelope e a versão indentada</h2>
+<p>Quando a resposta cresce, vale mandar um <strong>envelope</strong> em vez do array solto: campos fixos
+que dizem o que aconteceu e um campo com os dados. O cliente para de adivinhar e passa a ler
+<code>ok</code>:</p>
+<pre class="term">const fs = require('node:fs');
+const http = require('node:http');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+http.createServer((req, res) =&gt; {
+  const resposta = {
+    ok: true,
+    total: produtos.length,
+    produtos: produtos
+  };
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(resposta));
+}).listen(3000);
+
+$ node envelope.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 189
+
+{"ok":true,"total":3,"produtos":[{"id":1,"nome":"Caneca","preco":29.9,"estoque":12},{"id":2,"nome":"Camiseta","preco":59.9,"estoque":5},{"id":3,"nome":"Chaveiro","preco":9.9,"estoque":40}]}</pre>
+<p><code>{"ok":true,"total":3,"produtos":[…]}</code>: o array virou um campo, e os números que o aplicativo
+precisa (quantos produtos) vêm calculados. A convenção não é regra do Node, é combinado de quem escreve a
+API e quem consome; o importante é que seja sempre o mesmo formato.</p>
+<p>Para depurar, o terceiro argumento do <code>stringify</code> indenta o texto:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos, null, 2));
+}).listen(3000);
+
+$ node indentado.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 51
+
+[
+  {
+    "nome": "Caneca",
+    "preco": 29.9
+  }
+]</pre>
+<p>O mesmo dado, 51 bytes em vez de 32, várias linhas e nenhum ganho para a máquina. Use a versão indentada
+em log, arquivo de teste e resposta que você vai ler no terminal; use a compacta em produção. O
+<code>Content-Length</code> é a prova de que o corpo mudou de tamanho: é sempre o Node quem mede.</p>
+
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:application/json;;texto:Caneca;;nao:[object Object]">
+<p class="try-task"><strong>Missão:</strong> o servidor manda o objeto direto para o <code>end</code> e o
+cliente recebe <code>[object Object]</code>. Conserte para que o corpo seja JSON com o nome dos produtos,
+mantendo o <code>content-type</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(produtos);
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 31
+
+[object Object],[object Object]
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+}).listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="texto:{&quot;ok&quot;:true;;texto:total">
+<p class="try-task"><strong>Missão:</strong> o aplicativo precisa saber quantos produtos vieram, sem
+contar na mão. Responda um envelope com <code>ok</code>, <code>total</code> e <code>produtos</code>, em
+JSON.</p>
+<pre class="net">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 97
+
+[{"nome":"Caneca","preco":29.9},{"nome":"Camiseta","preco":59.9},{"nome":"Chaveiro","preco":9.9}]
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  const resposta = { ok: true, total: produtos.length, produtos: produtos };
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(resposta));
+}).listen(3000);
+</pre>
+</div>
+
+<h2>Formas diferentes de mandar o mesmo dado</h2>
+<p>Quatro jeitos de servir os produtos, do mais tosco ao mais completo. A coluna “o que o cliente faz” é a
+que decide.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Do texto ao envelope</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O que o cliente faz</th></tr>
+</thead>
+<tbody>
+<tr><td>nomes em texto</td><td><code>res.end(produtos.map(p =&gt; p.nome).join(', '))</code></td><td>mostra a frase; não dá para escolher um item</td></tr>
+<tr><td>objeto cru</td><td><code>res.end(produtos)</code></td><td>recebe <code>[object Object]</code> e não consegue ler nada</td></tr>
+<tr><td>array em JSON</td><td><code>res.end(JSON.stringify(produtos))</code></td><td><code>dados.length</code>, <code>dados[0].preco</code></td></tr>
+<tr><td>envelope em JSON</td><td><code>JSON.stringify({ ok, total, produtos })</code></td><td>lê <code>ok</code> e <code>total</code> sem contar</td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha não é de gosto: array solto serve para lista simples e cliente que já sabe o que esperar;
+envelope serve para API que cresce e para dizer “deu erro” sem mudar o formato do corpo.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>[object Object]</code> na resposta</strong>
+<p>O caso da seção 4, com a etiqueta certa e o corpo errado:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(produtos);
+}).listen(3000);
+
+$ node objetoCru.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Content-Length: 15
+
+[object Object]</pre>
+<p>A anatomia: o <code>end</code> aceita texto e <code>Buffer</code>; recebeu um objeto e converteu como o
+JavaScript converte objetos em string. O conserto é <code>JSON.stringify</code> — e, quando o corpo é
+grande, vale conferir o <code>Content-Length</code> na resposta: um número pequeno demais é sinal de que o
+dado não foi.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o JSON inválido no arquivo</strong>
+<p>O fornecedor mandou <code>dados/produtos.json</code> com uma vírgula sobrando antes do fechamento. A
+leitura do arquivo deu certo; quem parou o programa foi a interpretação:</p>
+<pre class="term">try {
+  const produtos = JSON.parse('[{"nome": "Caneca",}]');
+  console.log(produtos.length);
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node jsonInvalido.js
+SyntaxError: Expected double-quoted property name in JSON at position 19</pre>
+<p><code>SyntaxError</code> é erro de formato, não de arquivo: <code>Expected double-quoted property
+name in JSON at position 19</code> aponta a posição do caractere problemático. Sem o
+<code>try/catch</code>, o programa inteiro para — e, num servidor, isso significa que a rota de produtos
+derruba o processo na primeira leitura.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a etiqueta errada</strong>
+<p>O corpo era JSON, o cabeçalho dizia <code>text/plain</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const resposta = await fetch('http://loja.test:3000/');
+  console.log('content-type:', resposta.headers.get('content-type'));
+  console.log(await resposta.text());
+  servidor.close();
+});
+
+$ node semEtiqueta.js
+content-type: text/plain; charset=utf-8
+[{"nome":"Caneca","preco":29.9}]</pre>
+<p>O cliente que confia no cabeçalho lê como texto e nunca chama <code>JSON.parse</code>; o que chama
+mesmo assim pode conseguir, mas está andando no escuro. O conserto é o cabeçalho —
+<code>application/json; charset=utf-8</code> — e não o corpo: ele já estava certo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o acento que virou sinal</strong>
+<p>Um cliente antigo leu a resposta sem <code>charset</code> e mostrou <code>CafÃ©</code> no lugar de
+<code>Café</code>. O corpo estava em UTF-8; o cliente é que adivinhou latin1 porque o cabeçalho não dizia
+nada. Em JSON, o UTF-8 é o padrão da especificação, mas dizer sempre
+<code>charset=utf-8</code> elimina a dúvida — e num servidor que também responde HTML, o hábito vale para
+todas as rotas.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>JSON.parse</code> no lugar do <code>stringify</code></strong>
+<p>Trocar as funções é fácil e o erro é confuso:</p>
+<pre class="term">const produtos = [{ nome: 'Caneca', preco: 29.9 }];
+try {
+  console.log(JSON.parse(produtos));
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node parseErrado.js
+SyntaxError: "[object Object]" is not valid JSON</pre>
+<p><code>JSON.parse</code> recebe texto e devolve dado; como o array foi convertido em texto pela
+concatenação antes da chamada, o que o <code>parse</code> viu foi <code>[object Object]</code>. A ordem
+mental é sempre a mesma: <strong>entra texto, sai dado (<code>parse</code>); entra dado, sai texto
+(<code>stringify</code>)</strong>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As duas conversões e o cabeçalho</caption>
+<thead>
+<tr><th>Peça</th><th>Código</th><th>Direção</th></tr>
+</thead>
+<tbody>
+<tr><td><code>JSON.stringify(valor)</code></td><td><code>JSON.stringify(produtos)</code></td><td>dado → texto, para responder ou gravar</td></tr>
+<tr><td><code>JSON.stringify(valor, null, 2)</code></td><td><code>JSON.stringify(produtos, null, 2)</code></td><td>dado → texto indentado, para depurar</td></tr>
+<tr><td><code>JSON.parse(texto)</code></td><td><code>JSON.parse(fs.readFileSync(p, 'utf8'))</code></td><td>texto → dado, ao ler arquivo ou corpo</td></tr>
+<tr><td><code>content-type</code></td><td><code>application/json; charset=utf-8</code></td><td>a etiqueta do corpo</td></tr>
+<tr><td><code>resposta.json()</code></td><td><code>await resposta.json()</code></td><td>no cliente: lê o corpo como JSON</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que vai no corpo, em cada caso</caption>
+<thead>
+<tr><th>Você tem</th><th>Mande</th><th>O cliente lê com</th></tr>
+</thead>
+<tbody>
+<tr><td>um array de objetos</td><td><code>JSON.stringify(array)</code></td><td><code>.json()</code></td></tr>
+<tr><td>um objeto com <code>ok</code> e dados</td><td><code>JSON.stringify({ ok, … })</code></td><td><code>.json()</code></td></tr>
+<tr><td>uma frase pronta</td><td><code>'Loja da Ana'</code></td><td><code>.text()</code></td></tr>
+<tr><td>uma página HTML</td><td>string com tags</td><td><code>.text()</code> (o navegador renderiza)</td></tr>
+<tr><td>bytes de imagem</td><td><code>Buffer</code></td><td><code>.arrayBuffer()</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[object Object]</code></td><td>objeto mandado ao <code>end</code> sem <code>stringify</code></td><td><code>res.end(JSON.stringify(dados))</code></td></tr>
+<tr><td><code>"undefined" is not valid JSON</code></td><td><code>parse</code> onde era <code>stringify</code></td><td>trocar a função</td></tr>
+<tr><td><code>Expected double-quoted property name</code></td><td>vírgula ou aspas erradas no arquivo</td><td>validar o JSON antes de subir</td></tr>
+<tr><td>cliente lê como texto</td><td>cabeçalho sem <code>application/json</code></td><td><code>res.setHeader('content-type', …)</code></td></tr>
+<tr><td><code>CafÃ©</code> no lugar de <code>Café</code></td><td>faltou <code>charset=utf-8</code></td><td>incluir o charset no cabeçalho</td></tr>
+<tr><td><code>Content-Length</code> pequeno</td><td>o corpo não é o que você pensa</td><td>conferir se houve <code>stringify</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para transformar o array em texto antes de responder:
+<code>res.end(JSON.<input data-answer="stringify">(produtos));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a etiqueta do corpo JSON:
+<code>res.setHeader('content-type', '<input data-answer="application/json; charset=utf-8|application/json">');</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>res.end(produtos)</code> faz, com <code>produtos</code> sendo um array?</p>
+<label><input type="radio" name="q1"> Responde o array em JSON automaticamente</label>
+<label><input type="radio" name="q1"> Converte para texto e responde <code>[object Object]</code></label>
+<label><input type="radio" name="q1"> Lança erro sempre</label>
+<label><input type="radio" name="q1"> Responde uma lista separada por vírgula</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O cliente recebeu JSON válido, mas leu como texto. O que provavelmente faltou?</p>
+<label><input type="radio" name="q2"> <code>JSON.parse</code> no servidor</label>
+<label><input type="radio" name="q2"> O <code>statusCode</code> 200</label>
+<label><input type="radio" name="q2"> O <code>content-type: application/json</code></label>
+<label><input type="radio" name="q2"> O <code>Content-Length</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é o par correto entre as conversões?</p>
+<label><input type="radio" name="q3"> <code>stringify</code>: dado → texto; <code>parse</code>: texto → dado</label>
+<label><input type="radio" name="q3"> <code>stringify</code>: texto → dado; <code>parse</code>: dado → texto</label>
+<label><input type="radio" name="q3"> Os dois fazem a mesma coisa</label>
+<label><input type="radio" name="q3"> <code>parse</code> só existe no navegador</label>
+</div>
+
+<h2>Missão final: a lista da loja em JSON</h2>
+<p>O aplicativo do sobrinho da Ana vai chamar <code>/produtos</code> e precisa do array com nome e preço,
+em JSON. A caixa responde texto puro. Sua tarefa: montar o array e responder com o cabeçalho
+<code>application/json; charset=utf-8</code>.</p>
+<div class="trynode" data-modo="http" data-goal="texto:application/json;;texto:&quot;nome&quot;:&quot;Caneca&quot;;;status:200">
+<p class="try-task"><strong>Missão:</strong> use <code>JSON.stringify</code> num array com os três
+produtos da loja — Caneca 29.9, Camiseta 59.9, Chaveiro 9.9 — e mantenha o status 200.</p>
+<pre class="net">
+const http = require('node:http');
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Caneca, Camiseta, Chaveiro');
+}).listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 26
+
+Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(produtos));
+}).listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Texto serve para gente; JSON serve para programa: a mesma lista precisa de chaves e de formato combinado.</li>
+  <li><code>JSON.stringify</code> transforma dado em texto; <code>JSON.parse</code> transforma texto em dado.</li>
+  <li>Todo corpo JSON vai com <code>content-type: application/json; charset=utf-8</code> — corpo e etiqueta andam juntos.</li>
+  <li>Objeto mandado direto ao <code>res.end</code> vira <code>[object Object]</code>: o dado desaparece sem erro nenhum.</li>
+  <li>O cliente lê com <code>resposta.json()</code>, que só funciona quando o servidor disse a verdade no cabeçalho.</li>
+  <li>O envelope <code>{ ok, total, produtos }</code> poupa o cliente de contar e abre espaço para dizer “deu erro”.</li>
+  <li>Saída compacta em produção, indentada (<code>null, 2</code>) para ler e depurar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

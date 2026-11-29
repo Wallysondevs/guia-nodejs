@@ -1,0 +1,722 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testes de integração | Guia Node.js</title>
+<meta name="description" content="Teste de integração no Node.js com saída real: servidor na porta 0, fetch de verdade contra a rota, assert no status e no corpo, e o close que não deixa o processo aberto.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Teste de <span class="hl">integração</span></h1>
+<p class="intro">A Ana tinha testes verdes. Todos os dias o <code>npm test</code> passava, e o programa ia
+para a loja. Foi então que a cliente reclamou que o total da nota chegava como texto e a tela somava
+<code>"30.5" + "10"</code> e mostrava <code>30.510</code>. O teste que a Ana escreveu chamava a função da
+conta direto e nunca passava pela rota HTTP — o pedaço onde o número virava string ficou sem ninguém
+olhando. Nesta aula você vai testar o caminho inteiro: subir o servidor, chamar a rota com <code>fetch</code>
+de verdade, conferir status e corpo com <code>assert</code> e desligar tudo no fim.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que teste de unidade verde não garante rota funcionando.</li>
+  <li>Subir o servidor na porta <code>0</code> e descobrir a porta com <code>address()</code>.</li>
+  <li>Chamar a rota com <code>fetch</code> e conferir status, cabeçalho e corpo.</li>
+  <li><code>assert.equal</code>, <code>deepStrictEqual</code> e a mensagem que explica a falha.</li>
+  <li>Um runner de três testes, com contagem de passou e falhou.</li>
+  <li>Fechar o servidor no <code>finally</code> para não deixar o processo pendurado.</li>
+  <li>Por que o teste que não espera a promessa passa sempre.</li>
+</ul>
+</div>
+
+<h2>A ideia: provar a sopa, não a receita</h2>
+<p>O teste de unidade é provar cada ingrediente separado: o sal é sal, a água é água. O teste de integração
+é <strong>provar a sopa</strong> — do jeito que o cliente vai receber, na tigela, com a colher. A Ana provou
+o sal e a água, e a sopa saiu salgada porque ninguém provou o conjunto.</p>
+<p>No servidor, "provar a sopa" quer dizer: subir o programa, bater na porta como um cliente bateria, e
+conferir o que voltou — status, cabeçalho e corpo. Isso pega justamente os defeitos que ficam entre as
+funções: o número que virou string ao passar pelo <code>JSON.stringify</code>, a rota que devolve
+<code>200</code> com corpo de erro, o campo que sumiu na montagem da resposta.</p>
+<p>A peça que torna isso possível em qualquer máquina é a <strong>porta 0</strong>. Em vez de combinar
+<code>3000</code> e torcer para ninguém estar usando, o teste pede ao sistema operacional uma porta livre e
+lê o número de volta em <code>servidor.address().port</code>. Dois testes rodando ao mesmo tempo não brigam,
+e o teste nunca falha por "porta ocupada".</p>
+
+<h2>1. O problema: o teste passou, a rota está errada</h2>
+<p>O programa testa a função <code>total</code> direto e depois mostra o que a rota devolve de verdade. A
+função está certa; a resposta, não:</p>
+<pre class="term">const assert = require('node:assert');
+const http = require('node:http');
+
+function total(precos) {
+  return precos.reduce((s, p) =&gt; s + p, 0);
+}
+
+assert.equal(total([10, 20.5]), 30.5);
+console.log('✔ total() soma certo — teste de unidade passou');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ total: '30.5' }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://127.0.0.1:3000/total');
+  const corpo = await r.json();
+  console.log('status ' + r.status + ', tipo do total na resposta: ' + typeof corpo.total);
+  servidor.close();
+});
+
+$ node app.js
+✔ total() soma certo — teste de unidade passou
+status 200, tipo do total na resposta: string</pre>
+<p>O <code>✔</code> do teste de unidade é verdadeiro: a função soma certo. E o defeito está do lado de lá da
+porta, na hora de montar a resposta: o <code>preco</code> foi parar no JSON como <em>texto</em>. Nenhum teste
+que chame <code>total()</code> direto vai encontrar isso, porque o texto nasce depois, no
+<code>res.end</code>.</p>
+<p>É a diferença entre testar a receita e testar a sopa. Quem consome o serviço não chama a sua função: chama
+a rota.</p>
+
+<h2>2. Subir o servidor na porta 0 e desligar no fim</h2>
+<p>Antes de testar a rota, o servidor precisa estar no ar e a porta precisa ser conhecida. As duas coisas
+cabem em duas linhas, com <code>await</code> em volta dos callbacks de <code>listen</code> e
+<code>close</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+async function main() {
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const { address, port } = servidor.address();
+  console.log('servidor em http://' + address + ':' + port);
+
+  const r = await fetch('http://127.0.0.1:' + port + '/saude');
+  console.log('status ' + r.status);
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('servidor fechado');
+}
+main();
+
+$ node app.js
+servidor em http://127.0.0.1:3000
+status 200
+servidor fechado</pre>
+<p><code>listen(0, ok)</code> pede uma porta livre e chama <code>ok</code> quando o servidor está pronto;
+<code>await</code> transforma esse callback numa espera de verdade. <code>address()</code> devolve
+<code>address</code>, <code>family</code> e <code>port</code> — e é essa porta que entra na URL. No fim,
+<code>close(ok)</code> desliga e libera a porta.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new Promise((ok) =&gt; servidor.listen(0, ok))</code></dt>
+  <dd>O <code>listen</code> do Node é callback, não promessa. Envolver num <code>Promise</code> é o que
+  permite <code>await</code> — e sem esperar, o <code>fetch</code> pode acontecer antes de o servidor
+  aceitar conexões.</dd>
+  <dt data-n="2"><code>servidor.address().port</code></dt>
+  <dd>A porta que o sistema deu. Nunca escreva <code>3000</code> à mão num teste: dois testes ao mesmo tempo
+  brigam pela mesma porta, e a máquina do colega pode já estar usando essa.</dd>
+  <dt data-n="3"><code>await new Promise((ok) =&gt; servidor.close(ok))</code></dt>
+  <dd>Desliga o servidor e chama <code>ok</code> quando ele parou de escutar. Num teste, é o que impede o
+  processo de ficar pendurado no fim: servidor aberto é <em>handle</em> aberto, e handle aberto segura o
+  processo vivo.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:servidor fechado">
+<p class="try-task"><strong>Missão:</strong> o teste sobe o servidor, faz a chamada e termina sem desligar
+nada. Feche o servidor com <code>await new Promise((ok) =&gt; servidor.close(ok))</code> antes do último
+<code>console.log</code> e imprima <code>servidor fechado</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+async function main() {
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+  const r = await fetch(base + '/saude');
+  console.log('status ' + r.status);
+  console.log('teste terminou');
+}
+main();
+</pre>
+<pre class="out">
+status 200
+teste terminou
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+async function main() {
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+  const r = await fetch(base + '/saude');
+  console.log('status ' + r.status);
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('servidor fechado');
+}
+main();
+</pre>
+</div>
+
+<h2>3. O teste de integração: <code>fetch</code> de verdade e <code>assert</code></h2>
+<p>Com o servidor no ar, o teste é o mesmo que um cliente faria: uma chamada, três conferências — status,
+cabeçalho e corpo — e o <code>close</code> no fim. O <code>assert</code> é o módulo de asserções do Node;
+quando a comparação falha, ele lança um erro com o valor esperado e o recebido.</p>
+<pre class="term">const assert = require('node:assert');
+const http = require('node:http');
+
+function criarServidor() {
+  return http.createServer((req, res) =&gt; {
+    if (req.url === '/produtos') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ nome: 'Caneca', preco: 29.9 }]));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ erro: 'NAO_ENCONTRADO' }));
+  });
+}
+
+async function main() {
+  const servidor = criarServidor();
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+
+  const r = await fetch(base + '/produtos');
+  assert.equal(r.status, 200, 'a rota /produtos tem de responder 200');
+  assert.match(r.headers.get('content-type'), /application\/json/);
+  const lista = await r.json();
+  assert.deepStrictEqual(lista, [{ nome: 'Caneca', preco: 29.9 }]);
+
+  const naoAchou = await fetch(base + '/nao-existe');
+  assert.equal(naoAchou.status, 404);
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('✔ 4 verificações de integração passaram');
+}
+main().catch((e) =&gt; {
+  console.log('✖ ' + e.message);
+  process.exitCode = 1;
+});
+
+$ node app.js
+✔ 4 verificações de integração passaram</pre>
+<p>Quatro verificações em um teste só. <code>assert.equal</code> compara o valor com <code>===</code>;
+<code>assert.match</code> confere o texto contra uma expressão regular; <code>deepStrictEqual</code> compara
+objetos campo por campo. Se qualquer uma falhar, o <code>catch</code> do fim imprime o motivo e marca
+<code>process.exitCode = 1</code> — que é o que o terminal (e o <code>npm test</code>) usa para dizer
+"falhou".</p>
+<p>Repare que o teste não olha para a implementação: ele não sabe se a lista veio de um array, de um arquivo
+ou de um banco. É essa distância que pega o defeito — e é ela que deixa você refatorar por dentro sem
+reescrever o teste.</p>
+
+<h2>4. Três testes e um defeito de verdade</h2>
+<p>Um teste só não conta história. O programa abaixo registra três testes no mesmo servidor, roda todos e
+conta o resultado. O servidor tem um defeito plantado — o preço sai como texto — e o runner mostra
+exatamente onde:</p>
+<pre class="term">const assert = require('node:assert');
+const http = require('node:http');
+
+const testes = [];
+function teste(nome, fn) {
+  testes.push({ nome, fn });
+}
+
+teste('GET /produtos responde 200 e a lista', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  assert.equal(r.status, 200);
+  const lista = await r.json();
+  assert.deepStrictEqual(lista, [{ nome: 'Caneca', preco: 29.9 }]);
+});
+
+teste('GET /produtos devolve o preço como número', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  const lista = await r.json();
+  assert.equal(typeof lista[0].preco, 'number', 'preço tem de ser número, não texto');
+});
+
+teste('POST /pedidos cria o pedido', async (base) =&gt; {
+  const r = await fetch(base + '/pedidos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  assert.equal(r.status, 201);
+  const criado = await r.json();
+  assert.equal(criado.id, 1);
+});
+
+function criarServidor() {
+  return http.createServer((req, res) =&gt; {
+    if (req.url === '/produtos') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ nome: 'Caneca', preco: '29.9' }]));
+      return;
+    }
+    if (req.url === '/pedidos' &amp;&amp; req.method === 'POST') {
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 1, produto: 'caneca' }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"erro":"NAO_ENCONTRADO"}');
+  });
+}
+
+async function rodar() {
+  const servidor = criarServidor();
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+
+  let passou = 0;
+  let falhou = 0;
+  for (const t of testes) {
+    try {
+      await t.fn(base);
+      passou++;
+      console.log('✔ ' + t.nome);
+    } catch (e) {
+      falhou++;
+      console.log('✖ ' + t.nome + ': ' + e.message.split('\n')[0]);
+    }
+  }
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('');
+  console.log('passou ' + passou + ', falhou ' + falhou);
+  if (falhou) process.exitCode = 1;
+}
+
+rodar();
+
+$ node app.js
+✖ GET /produtos responde 200 e a lista: Expected values to be deeply equal:
+✖ GET /produtos devolve o preço como número: preço tem de ser número, não texto: Expected values to be strictly equal:
+✔ POST /pedidos cria o pedido
+
+passou 1, falhou 2</pre>
+<p>Um ✔ e dois ✖, com a mensagem do <code>assert</code> dizendo o que era esperado. Repare que o segundo
+teste tem uma mensagem própria ("preço tem de ser número, não texto") e é ele que aponta o defeito direto,
+sem obrigar você a deduzir do <code>30.9 !== 29.9</code>. Teste que falha com mensagem clara economiza meia
+hora de investigação.</p>
+<p>O contador <code>passou/falhou</code> e o <code>process.exitCode = 1</code> são o mínimo para o runner
+servir de porta de entrada: o terminal devolve esse código, o <code>npm test</code> também, e a esteira de
+integração contínua para de publicar quando o número de falhas não é zero.</p>
+
+<h2>5. <code>node --test</code>: o runner que já vem no Node</h2>
+<p>O Node tem um executor de testes embutido desde a versão 18. Ele procura arquivos <code>*.test.js</code>,
+roda cada um num processo separado e imprime o resumo. O arquivo não precisa de nada especial: se ele
+terminar sem erro, o arquivo conta como aprovado; se lançar, como reprovado.</p>
+<pre class="term">// integra.test.js
+const assert = require('node:assert');
+const http = require('node:http');
+
+async function comServidor(fn) {
+  const servidor = http.createServer((req, res) =&gt; {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify([{ nome: 'Caneca', preco: 29.9 }]));
+  });
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  try {
+    await fn('http://127.0.0.1:' + servidor.address().port);
+  } finally {
+    await new Promise((ok) =&gt; servidor.close(ok));
+  }
+}
+
+comServidor(async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  assert.equal(r.status, 200, 'a rota tem de responder 200');
+  const lista = await r.json();
+  assert.equal(lista.length, 1);
+  console.log('ok');
+}).catch((e) =&gt; {
+  console.log('✖ ' + e.message);
+  process.exitCode = 1;
+});
+
+$ node --test
+✔ integra.test.js (1.2ms)
+
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.0000</pre>
+<p>O <code>console.log('ok')</code> do arquivo não aparece na saída acima: o <code>node --test</code>
+esconde o que o processo filho imprime e mostra só o resultado. Por isso o teste não precisa (nem deve)
+anunciar que passou — o <code>✔</code> é do runner.</p>
+<p>O <code>finally</code> é a peça que faz a diferença aqui: mesmo que o <code>assert</code> falhe, o
+servidor é fechado antes de o processo terminar. Teste que deixa servidor aberto trava a esteira — o
+processo não sai, o runner espera para sempre e a esteira fica vermelha por tempo esgotado, não por
+defeito.</p>
+<p>Duas notas honestas sobre esta caixa. A primeira: o módulo <code>node:test</code>, com
+<code>test()</code> e <code>describe()</code>, não existe aqui dentro; por isso o arquivo de exemplo usa
+<code>assert</code> e um <code>catch</code>, e o <code>node --test</code> da caixa trata o arquivo como um
+teste só. A segunda: na caixa o servidor sempre responde na porta 3000, mesmo com <code>listen(0)</code>,
+porque ele é de mentira; na sua máquina a porta é uma livre qualquer, e é por isso que o teste lê a porta de
+<code>address()</code> em vez de escrever o número.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o teste que não espera a promessa passa sempre</strong>
+<p>O runner chama a função de teste e segue. Se a função é <code>async</code> e ninguém dá <code>await</code>
+nela, o teste é marcado como aprovado antes de o <code>assert</code> rodar.</p>
+<pre class="term">const assert = require('node:assert');
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+function teste(nome, fn) {
+  fn();
+  console.log('✔ ' + nome);
+}
+
+teste('total do pedido', async () =&gt; {
+  await espera(10);
+  assert.equal(30.4, 30.5, 'o total tem de ser 30,50');
+});
+console.log('suíte terminou');
+
+$ node app.js
+✔ total do pedido
+suíte terminou
+UnhandledPromiseRejection: AssertionError: o total tem de ser 30,50: Expected values to be strictly equal:
+
+30.4 !== 30.5</pre>
+<p><code>✔ total do pedido</code> apareceu e a suíte "terminou" — mas a conta estava errada. O erro real só
+saiu depois, como <code>UnhandledPromiseRejection</code>, quando ninguém mais podia marcar falha. Como
+consertar: <code>await fn()</code> dentro do <code>try</code> — e o runner inteiro precisa ser
+<code>async</code>, rodando um teste de cada vez.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>assert.equal</code> com dois objetos</strong>
+<p>Para comparar objetos, <code>equal</code> compara a <em>referência</em>, e não o conteúdo. Dois objetos
+iguais, feitos separados, não são o mesmo objeto.</p>
+<pre class="term">const assert = require('node:assert');
+
+const esperado = { total: 30.5 };
+const recebido = { total: 30.5 };
+
+try {
+  assert.equal(recebido, esperado);
+} catch (e) {
+  console.log('✖ ' + e.message.split('\n')[0]);
+  console.log('é o mesmo conteúdo? ' + (JSON.stringify(recebido) === JSON.stringify(esperado)));
+}
+
+$ node app.js
+✖ Expected values to be strictly equal:
+é o mesmo conteúdo? true</pre>
+<p>O conteúdo é idêntico (<code>true</code> na segunda linha) e o <code>assert.equal</code> falhou do mesmo
+jeito. Como consertar: <code>assert.deepStrictEqual(recebido, esperado)</code>, que compara campo por campo e
+tipo por tipo. E cuidado com o atalho de comparar <code>JSON.stringify</code> dos dois: ele esconde diferença
+de tipo e depende da ordem das chaves.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>assert</code> sem mensagem</strong>
+<p>A falha sem mensagem diz o que era esperado e o que veio — e não diz qual das dez conferências do teste
+quebrou.</p>
+<pre class="term">const assert = require('node:assert');
+
+const status = 404;
+
+try {
+  assert.equal(status, 200);
+} catch (e) {
+  console.log('sem mensagem: ' + e.message.split('\n')[0]);
+}
+
+try {
+  assert.equal(status, 200, 'a rota /produtos tem de responder 200');
+} catch (e) {
+  console.log('com mensagem: ' + e.message.split('\n')[0]);
+}
+
+$ node app.js
+sem mensagem: Expected values to be strictly equal:
+com mensagem: a rota /produtos tem de responder 200: Expected values to be strictly equal:</pre>
+<p>As duas linhas começam com <code>Expected values to be strictly equal</code>; só a segunda diz
+<em>qual</em> conferência era. Como consertar: o terceiro argumento do <code>assert</code> é sempre uma frase
+que só faz sentido se a conferência falhar — "a rota /produtos tem de responder 200", nunca "erro".</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças de um teste de integração</caption>
+<thead>
+<tr><th>Peça</th><th>Para que serve</th><th>Se faltar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>listen(0, ok)</code></td><td>porta livre, sem combinar número</td><td>teste falha por porta ocupada</td></tr>
+<tr><td><code>address().port</code></td><td>descobrir a porta escolhida</td><td>a URL aponta para o lugar errado</td></tr>
+<tr><td><code>await fetch(url)</code></td><td>chamar como um cliente</td><td>nada é testado de verdade</td></tr>
+<tr><td><code>r.status</code>, <code>r.ok</code></td><td>conferir a resposta HTTP</td><td>erro 500 passa como sucesso</td></tr>
+<tr><td><code>await r.json()</code></td><td>ler o corpo</td><td>o teste compara promessa, não dado</td></tr>
+<tr><td><code>assert.equal</code></td><td>comparar valores simples</td><td>o teste não falha nunca</td></tr>
+<tr><td><code>assert.deepStrictEqual</code></td><td>comparar objetos e arrays</td><td><code>equal</code> reprova objetos iguais</td></tr>
+<tr><td><code>close(ok)</code> no <code>finally</code></td><td>desligar o servidor</td><td>processo pendurado no fim</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>teste verde e rota quebrada</td><td>só a função é testada, não a rota</td><td>teste de integração com <code>fetch</code></td></tr>
+<tr><td><code>ECONNREFUSED</code> ao chamar a rota</td><td>o <code>fetch</code> rodou antes do <code>listen</code></td><td><code>await</code> na promessa do <code>listen</code></td></tr>
+<tr><td>o runner fica parado no fim</td><td>servidor aberto</td><td><code>close</code> no <code>finally</code></td></tr>
+<tr><td>teste passa mesmo com valor errado</td><td>faltou <code>await</code> na função de teste</td><td>runner <code>async</code> com <code>await fn()</code></td></tr>
+<tr><td>objetos iguais reprovados</td><td><code>assert.equal</code> em objeto</td><td><code>deepStrictEqual</code></td></tr>
+<tr><td>falha sem dizer o que era</td><td><code>assert</code> sem mensagem</td><td>terceiro argumento com a frase do teste</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual método devolve a porta que o sistema escolheu?
+<code>servidor.<input data-answer="address()|address">().port</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual asserção compara dois objetos campo por campo?
+<code>assert.<input data-answer="deepStrictEqual">(recebido, esperado)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que o teste de integração sobe o servidor em <code>listen(0)</code> em vez de
+<code>listen(3000)</code>?</p>
+<label><input type="radio" name="q1"> Porque a porta 3000 é reservada ao sistema</label>
+<label><input type="radio" name="q1"> Porque o sistema escolhe uma porta livre e dois testes não brigam</label>
+<label><input type="radio" name="q1"> Porque <code>listen(0)</code> é mais rápido</label>
+<label><input type="radio" name="q1"> Porque o <code>fetch</code> só aceita portas de quatro dígitos</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O teste chamou a rota e recebeu <code>ECONNREFUSED</code>. O que provavelmente faltou?</p>
+<label><input type="radio" name="q2"> Um <code>try/catch</code> em volta do <code>fetch</code></label>
+<label><input type="radio" name="q2"> O cabeçalho <code>content-type</code></label>
+<label><input type="radio" name="q2"> Esperar o <code>listen</code> terminar antes de chamar</label>
+<label><input type="radio" name="q2"> Usar <code>http.request</code> em vez de <code>fetch</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Um teste com <code>assert.equal({ a: 1 }, { a: 1 })</code> reprova. Por quê?</p>
+<label><input type="radio" name="q3"> <code>equal</code> compara referência, e são dois objetos diferentes</label>
+<label><input type="radio" name="q3"> <code>equal</code> não aceita objetos como argumento</label>
+<label><input type="radio" name="q3"> Porque a ordem das chaves mudou</label>
+<label><input type="radio" name="q3"> Porque <code>1</code> é número e o outro é texto</label>
+</div>
+
+<h2>Missão final: consertar o código, não o teste</h2>
+<p>O runner abaixo acusa dois defeitos: o preço sai como texto e a lista não bate com o esperado. Sua
+tarefa é consertar <strong>o servidor</strong> — o teste está certo. Quando os três passarem, o resumo tem
+de dizer <code>passou 3, falhou 0</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:passou 3, falhou 0">
+<p class="try-task"><strong>Missão:</strong> na rota <code>/produtos</code>, troque <code>preco:
+'29.9'</code> por <code>preco: 29.9</code> — o número, não o texto. Não mexa em nenhum
+<code>assert</code>: se o teste precisa mudar para passar, o teste deixou de testar.</p>
+<pre class="net">
+const assert = require('node:assert');
+const http = require('node:http');
+
+const testes = [];
+function teste(nome, fn) {
+  testes.push({ nome, fn });
+}
+
+teste('GET /produtos responde 200 e a lista', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  assert.equal(r.status, 200);
+  const lista = await r.json();
+  assert.deepStrictEqual(lista, [{ nome: 'Caneca', preco: 29.9 }]);
+});
+
+teste('GET /produtos devolve o preço como número', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  const lista = await r.json();
+  assert.equal(typeof lista[0].preco, 'number', 'preço tem de ser número, não texto');
+});
+
+teste('POST /pedidos cria o pedido', async (base) =&gt; {
+  const r = await fetch(base + '/pedidos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  assert.equal(r.status, 201);
+  const criado = await r.json();
+  assert.equal(criado.id, 1);
+});
+
+function criarServidor() {
+  return http.createServer((req, res) =&gt; {
+    if (req.url === '/produtos') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ nome: 'Caneca', preco: '29.9' }]));
+      return;
+    }
+    if (req.url === '/pedidos' &amp;&amp; req.method === 'POST') {
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 1, produto: 'caneca' }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"erro":"NAO_ENCONTRADO"}');
+  });
+}
+
+async function rodar() {
+  const servidor = criarServidor();
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+
+  let passou = 0;
+  let falhou = 0;
+  for (const t of testes) {
+    try {
+      await t.fn(base);
+      passou++;
+      console.log('✔ ' + t.nome);
+    } catch (e) {
+      falhou++;
+      console.log('✖ ' + t.nome + ': ' + e.message.split('\n')[0]);
+    }
+  }
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('');
+  console.log('passou ' + passou + ', falhou ' + falhou);
+  if (falhou) process.exitCode = 1;
+}
+
+rodar();
+</pre>
+<pre class="out">
+✖ GET /produtos responde 200 e a lista: Expected values to be deeply equal:
+✖ GET /produtos devolve o preço como número: preço tem de ser número, não texto: Expected values to be strictly equal:
+✔ POST /pedidos cria o pedido
+
+passou 1, falhou 2
+</pre>
+<pre class="solucao">
+const assert = require('node:assert');
+const http = require('node:http');
+
+const testes = [];
+function teste(nome, fn) {
+  testes.push({ nome, fn });
+}
+
+teste('GET /produtos responde 200 e a lista', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  assert.equal(r.status, 200);
+  const lista = await r.json();
+  assert.deepStrictEqual(lista, [{ nome: 'Caneca', preco: 29.9 }]);
+});
+
+teste('GET /produtos devolve o preço como número', async (base) =&gt; {
+  const r = await fetch(base + '/produtos');
+  const lista = await r.json();
+  assert.equal(typeof lista[0].preco, 'number', 'preço tem de ser número, não texto');
+});
+
+teste('POST /pedidos cria o pedido', async (base) =&gt; {
+  const r = await fetch(base + '/pedidos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ produto: 'caneca', quantidade: 2 })
+  });
+  assert.equal(r.status, 201);
+  const criado = await r.json();
+  assert.equal(criado.id, 1);
+});
+
+function criarServidor() {
+  return http.createServer((req, res) =&gt; {
+    if (req.url === '/produtos') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ nome: 'Caneca', preco: 29.9 }]));
+      return;
+    }
+    if (req.url === '/pedidos' &amp;&amp; req.method === 'POST') {
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 1, produto: 'caneca' }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"erro":"NAO_ENCONTRADO"}');
+  });
+}
+
+async function rodar() {
+  const servidor = criarServidor();
+  await new Promise((ok) =&gt; servidor.listen(0, ok));
+  const base = 'http://127.0.0.1:' + servidor.address().port;
+
+  let passou = 0;
+  let falhou = 0;
+  for (const t of testes) {
+    try {
+      await t.fn(base);
+      passou++;
+      console.log('✔ ' + t.nome);
+    } catch (e) {
+      falhou++;
+      console.log('✖ ' + t.nome + ': ' + e.message.split('\n')[0]);
+    }
+  }
+
+  await new Promise((ok) =&gt; servidor.close(ok));
+  console.log('');
+  console.log('passou ' + passou + ', falhou ' + falhou);
+  if (falhou) process.exitCode = 1;
+}
+
+rodar();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Teste de unidade prova a receita; teste de integração prova a sopa: sobe o servidor e chama a rota.</li>
+  <li><code>listen(0, ok)</code> pede uma porta livre, e <code>address().port</code> diz qual foi.</li>
+  <li>O <code>fetch</code> só pode rodar depois que o <code>listen</code> terminou: envolva o callback numa promessa.</li>
+  <li>Confira <code>r.status</code>, <code>r.headers.get()</code> e o corpo com <code>await r.json()</code>.</li>
+  <li><code>assert.equal</code> compara valores; <code>deepStrictEqual</code> compara objetos campo por campo.</li>
+  <li>Feche o servidor no <code>finally</code>: servidor aberto segura o processo e trava a esteira.</li>
+  <li>Função de teste <code>async</code> sem <code>await</code> no runner passa sempre — e esconde o defeito.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

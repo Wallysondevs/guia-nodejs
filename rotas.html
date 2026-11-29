@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rotas | Guia Node.js</title>
+<meta name="description" content="Rotas no Node.js sem framework: req.url, a escada de if/else, o mapa de rotas, a query string fora do caminho, o método e o 404 — com a saída real de cada caminho.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Rotas</span></h1>
+<p class="intro">O primeiro servidor da Ana respondia <code>Loja da Ana</code> para qualquer endereço. Era
+engraçado até o cliente pedir <code>/produtos</code> e receber a mesma frase da página inicial — e
+<code>/qualquer-coisa-que-nao-existe</code> também. Na loja de verdade, cada corredor tem uma placa; no
+site, cada caminho precisa de uma resposta. Nesta aula você vai montar as rotas da Ana com
+<code>if</code>/<code>else</code>, transformar a escada num mapa, tirar a query string do caminho e
+descobrir por que a barra no fim e a maiúscula derrubam a rota.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um servidor sem rotas responde a mesma coisa em todo endereço.</li>
+  <li>O que vem em <code>req.url</code> — caminho, barra e query string.</li>
+  <li>A escada de <code>if</code>/<code>else</code> que atende a primeira rota.</li>
+  <li>O <code>404</code> do <code>else</code>: a rota que não existe.</li>
+  <li>Como separar a query string do caminho com <code>split('?')[0]</code>.</li>
+  <li>O método como parte da rota: <code>GET</code> responde, <code>POST</code> devolve <code>405</code>.</li>
+  <li>O mapa de rotas em objeto, que substitui a escada quando ela cresce.</li>
+</ul>
+</div>
+
+<h2>A ideia: as placas do corredor</h2>
+<p>Numa loja grande, cada corredor tem uma <strong>placa</strong>: “Bebidas”, “Limpeza”, “Papelaria”. O
+cliente entra, lê a placa e vai direto ao que quer. Se ele procurar “Fogos de artifício” e não houver
+placa, alguém responde: “não trabalhamos com isso” — não aponta para o corredor de bebidas. Um site
+funciona igual: o caminho na barra de endereço é a placa, e o servidor decide o que entregar olhando
+<em>aquele</em> caminho.</p>
+<p>No Node puro não existe sistema de rotas embutido: existe <code>req.url</code>, uma string, e o seu
+código. Rota é o nome elegante para “comparar essa string com uma lista e escolher o que responder”. Pode
+ser com <code>if</code>/<code>else</code>, com um objeto que faz o papel de mapa, ou com uma biblioteca —
+mas o que acontece por baixo é sempre uma comparação, e é ela que decide se o cliente vê a página certa ou
+um <code>404</code>.</p>
+<p>A analogia tem uma parte que engana: a URL que o navegador mostra não é bem a que chega no servidor. O
+domínio fica de fora (quem sabe qual é a loja é o cabeçalho <code>Host</code>), e tudo o que vem depois do
+<code>?</code> vem junto, colado no caminho. Separar as duas coisas é o primeiro passo para uma rota que
+não quebra na primeira busca.</p>
+
+<h2>1. O problema: todo endereço é a mesma página</h2>
+<p>O servidor da Ana respondia a mesma frase para qualquer caminho. Para ver isso sem abrir o navegador, o
+programa abaixo faz três pedidos com <code>fetch</code> — o cliente HTTP que o navegador usa por dentro — e
+imprime o status e o corpo de cada resposta:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/produtos', '/sobre']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node tresPedidos.js
+/ → 200 | Loja da Ana
+/produtos → 200 | Loja da Ana
+/sobre → 200 | Loja da Ana</pre>
+<p>Três caminhos, três respostas idênticas: <code>200</code> e <code>Loja da Ana</code>. O servidor nem
+olhou para o caminho pedido. É o comportamento de um programa que só tem um <code>res.end</code> e nenhuma
+decisão — e é o que precisa mudar.</p>
+<p>O laço de teste também ensina uma coisa: quem pede é o cliente, e o servidor não tem como saber que se
+trata de um teste. Cada linha do laço é um pedido de verdade, com o seu próprio <code>req</code> e o seu
+próprio <code>res</code>.</p>
+
+<h2>2. O que vem em <code>req.url</code></h2>
+<p>Antes de decidir, é preciso ver o dado. O programa abaixo devolve o caminho que chegou, sem enfeite:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('pedido: ' + req.url);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/produtos', '/produtos?busca=caneca']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node ecoUrl.js
+pedido: /
+pedido: /produtos
+pedido: /produtos?busca=caneca</pre>
+<p>A primeira linha mostra <code>/</code>: a página inicial é a barra sozinha, não o endereço inteiro. A
+terceira mostra a pegadinha — <code>/produtos?busca=caneca</code> chegou <strong>tudo junto</strong>,
+caminho e busca. Não há domínio, não há <code>http://</code>, não há separação: é uma string só, do
+primeiro <code>/</code> até o fim.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.url</code></dt>
+  <dd>O caminho pedido, com a barra na frente, mais a query string quando existe. É uma string crua: nada
+  de objeto, nada de rota separada.</dd>
+  <dt data-n="2"><code>/</code></dt>
+  <dd>A página inicial. Todo site tem uma, e ela é a única rota que existe em qualquer servidor que você
+  abrir.</dd>
+  <dt data-n="3"><code>?busca=caneca</code></dt>
+  <dd>A query string: dados que o cliente manda no endereço, começando pelo <code>?</code>. Para o
+  servidor, ela faz parte da mesma string — e é por isso que ela atrapalha a comparação com
+  <code>===</code>.</dd>
+</dl>
+<p>Com <code>req.url</code> na mão, a rota é uma decisão: comparar e escolher.</p>
+
+<h2>3. A escada de <code>if</code>/<code>else</code></h2>
+<p>A primeira versão de rotas da Ana é o que qualquer pessoa escreveria: uma condição por caminho, e um
+<code>else</code> para o resto.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.url === '/') {
+    res.end('Loja da Ana — início');
+  } else if (req.url === '/produtos') {
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else if (req.url === '/sobre') {
+    res.end('Uma loja pequena, desde 2019');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + req.url);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/produtos', '/sobre', '/contato']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status);
+  }
+  servidor.close();
+});
+
+$ node rotas.js
+/ → 200
+/produtos → 200
+/sobre → 200
+/contato → 404</pre>
+<p>Quatro caminhos, quatro respostas: três <code>200</code> e um <code>404</code>. O <code>else</code> é a
+parte que quase todo mundo esquece no começo, e é a mais importante: sem ele, um caminho desconhecido cai
+na última resposta que o código deu, e o cliente vê uma página que não pediu.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>if (req.url === '/')</code></dt>
+  <dd>A comparação exata. Funciona porque o caminho da home é exatamente uma barra. Qualquer caractere a
+  mais — uma barra no fim, um espaço, uma maiúscula — faz a comparação falhar.</dd>
+  <dt data-n="2"><code>else if (req.url === '/produtos')</code></dt>
+  <dd>A segunda placa do corredor. Cada <code>else if</code> é testado só se os anteriores falharam: a
+  ordem importa quando as condições se sobrepõem, e não importa quando são iguais a strings diferentes.</dd>
+  <dt data-n="3"><code>res.statusCode = 404</code></dt>
+  <dd>O status da rota que não existe. Só o <code>else</code> muda o status; os outros caminhos ficam com o
+  <code>200</code> automático. A diferença entre “não achei” no corpo e <code>404</code> no status é o que
+  o navegador e o robô de busca leem.</dd>
+</dl>
+<p>Essa escada funciona e é legível até umas cinco rotas. Antes de trocá-la por um mapa, duas coisas
+furam a comparação exata: a busca no fim do endereço e o método do pedido.</p>
+
+<h2>4. A query string não é parte da rota</h2>
+<p>A cliente digitou <code>/produtos?busca=caneca</code> e recebeu <code>404</code>. O caminho era o certo;
+a comparação é que estava errada:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.url === '/produtos') {
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + req.url);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos?busca=caneca']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node comBusca.js
+/produtos → 200 | Caneca, Camiseta, Chaveiro
+/produtos?busca=caneca → 404 | não achei /produtos?busca=caneca</pre>
+<p>A primeira linha responde; a segunda cai no <code>else</code>. <code>req.url</code> vale
+<code>/produtos?busca=caneca</code>, e essa string nunca é igual a <code>/produtos</code>. O conserto é
+tirar a busca antes de comparar:</p>
+<pre class="term">const pedido = '/produtos?busca=caneca';
+const caminho = pedido.split('?')[0];
+console.log(caminho);
+console.log(pedido.split('?')[1]);
+
+$ node separar.js
+/produtos
+busca=caneca</pre>
+<p><code>split('?')</code> corta a string em pedaços a cada <code>?</code> e devolve um array;
+<code>[0]</code> pega o primeiro pedaço — o caminho puro. A partir daqui, <strong>compare sempre com
+<code>caminho</code></strong>, nunca com <code>req.url</code> direto. Quando você precisar do valor da
+busca, ele está no pedaço <code>[1]</code>, e a aula de <em>Query string</em> mostra como transformá-lo em
+objeto.</p>
+
+<h2>5. O método também faz parte da rota</h2>
+<p>O mesmo caminho pode fazer coisas diferentes conforme o verbo: <code>GET /produtos</code> lista,
+<code>POST /produtos</code> cadastra. Quem decide é <code>req.method</code>, e quem não aceita o verbo
+responde <code>405</code> (<em>Method Not Allowed</em>, método não permitido):</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.method !== 'GET') {
+    res.statusCode = 405;
+    res.end('use GET em ' + caminho);
+    return;
+  }
+  if (caminho === '/produtos') {
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const pedido of [['GET', '/produtos'], ['POST', '/produtos'], ['GET', '/produtos?busca=caneca']]) {
+    const r = await fetch('http://loja.test:3000' + pedido[1], { method: pedido[0] });
+    console.log(pedido[0], pedido[1], '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node comMetodo.js
+GET /produtos → 200 | Caneca, Camiseta, Chaveiro
+POST /produtos → 405 | use GET em /produtos
+GET /produtos?busca=caneca → 200 | Caneca, Camiseta, Chaveiro</pre>
+<p>Três pedidos, três respostas diferentes: o <code>GET</code> com busca responde <code>200</code> (a query
+saiu do caminho), o <code>POST</code> no mesmo caminho responde <code>405</code> com a instrução, e a
+rota exata continua funcionando. O <code>return</code> depois do <code>end</code> não é enfeite: sem ele, o
+código seguiria para o próximo <code>if</code> e tentaria responder duas vezes no mesmo pedido.</p>
+<p>Repare na ordem: o método é testado <strong>antes</strong> da rota. Assim a regra vale para todos os
+caminhos de uma vez, sem repetir o teste em cada <code>else if</code>.</p>
+
+<h2>6. O mapa de rotas</h2>
+<p>Quando a escada passa de umas cinco placas, ela começa a atrapalhar. A troca natural é um objeto em que
+a chave é o caminho e o valor é o que responder:</p>
+<pre class="term">const http = require('node:http');
+
+const rotas = {
+  '/': () =&gt; 'Loja da Ana — início',
+  '/produtos': () =&gt; 'Caneca, Camiseta, Chaveiro',
+  '/sobre': () =&gt; 'Uma loja pequena, desde 2019'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  const rota = rotas[caminho];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (!rota) {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+    return;
+  }
+  res.end(rota());
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/sobre', '/produtos?busca=caneca', '/contato']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node mapa.js
+/ → 200 | Loja da Ana — início
+/sobre → 200 | Uma loja pequena, desde 2019
+/produtos?busca=caneca → 200 | Caneca, Camiseta, Chaveiro
+/contato → 404 | não achei /contato</pre>
+<p>O comportamento é o mesmo da escada — e a diferença está na manutenção: acrescentar uma rota é
+acrescentar uma linha no objeto, sem mexer na lógica. <code>rotas[caminho]</code> devolve a função da rota
+ou <code>undefined</code>; o <code>if (!rota)</code> é o antigo <code>else</code>, agora com nome:
+<strong>rota não encontrada</strong>.</p>
+<p>Duas notas sobre o mapa. Primeira: a busca de propriedade em objeto é exata e diferencia maiúsculas —
+<code>rotas['/Produtos']</code> é <code>undefined</code>. Segunda: nomes de propriedade herdados do
+<code>Object</code>, como <code>constructor</code>, também respondem; se o seu caminho puder vir de
+qualquer lugar, use <code>Object.hasOwn(rotas, caminho)</code> em vez de testar o valor. Para a loja da
+Ana, o mapa simples basta.</p>
+
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:Loja da Ana — início">
+<p class="try-task"><strong>Missão:</strong> o servidor responde a mesma frase em qualquer caminho. Faça a
+rota <code>/</code> responder <code>Loja da Ana — início</code> e o resto cair no <code>else</code>. A
+caixa pede só <code>/</code>; as outras rotas você confere rodando na sua máquina.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (caminho === '/') {
+    res.end('Loja da Ana — início');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+  }
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:Loja da Ana — início">
+<p class="try-task"><strong>Missão:</strong> o mapa abaixo nasceu sem a rota da página inicial, então
+<code>/</code> responde <code>404</code>. Acrescente a rota que falta, sem mexer no resto.</p>
+<pre class="net">
+const http = require('node:http');
+
+const rotas = {
+  '/produtos': () =&gt; 'Caneca, Camiseta, Chaveiro',
+  '/sobre': () =&gt; 'Uma loja pequena, desde 2019'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  const rota = rotas[caminho];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (!rota) {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+    return;
+  }
+  res.end(rota());
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 404 Not Found
+Content-Type: text/plain; charset=utf-8
+Content-Length: 12
+
+não achei /
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const rotas = {
+  '/': () =&gt; 'Loja da Ana — início',
+  '/produtos': () =&gt; 'Caneca, Camiseta, Chaveiro',
+  '/sobre': () =&gt; 'Uma loja pequena, desde 2019'
+};
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  const rota = rotas[caminho];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (!rota) {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+    return;
+  }
+  res.end(rota());
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Formas diferentes de mapear as mesmas rotas</h2>
+<p>Três jeitos de responder à mesma pergunta — “que página é este caminho?”. A escolha depende de quantas
+rotas existem e de quanta variação cada uma aceita.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar para cada tamanho de site</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Quando usar</th></tr>
+</thead>
+<tbody>
+<tr><td>escada de <code>if</code></td><td><code>if (caminho === '/produtos') { … }</code></td><td>três ou quatro rotas, cada uma com lógica própria</td></tr>
+<tr><td>mapa de rotas</td><td><code>rotas[caminho]</code></td><td>muitas rotas simples; acrescentar é uma linha</td></tr>
+<tr><td>prefixo</td><td><code>caminho.startsWith('/api/')</code></td><td>uma família inteira de caminhos com a mesma regra</td></tr>
+</tbody>
+</table>
+</div>
+<p>Quem responde JSON usa o mesmo mapa, trocando o texto por <code>JSON.stringify</code> — é o assunto de
+<a href="resposta-json.html">Responder JSON</a>. E o mapa tem uma limitação que a escada não tem: todos os valores precisam ser iguais em forma — função
+que devolve texto, por exemplo. Na hora em que uma rota precisar de status diferente, cabeçalho próprio ou
+corpo grande, o valor vira um objeto com <code>{ status, tipo, corpo }</code> e o mapa cresce junto. É o
+primeiro passo para um framework, e é onde o guia para: <em>middlewares</em> são a aula do nível
+intermediário.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a barra no fim e a maiúscula</strong>
+<p>A cliente abriu <code>/produtos/</code> (com barra) e o celular dela colocou <code>/Produtos</code> com
+maiúscula. Para o servidor da Ana, nenhum dos dois é a rota:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.url === '/produtos') {
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + req.url);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos/', '/Produtos']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status);
+  }
+  servidor.close();
+});
+
+$ node barraEMaiuscula.js
+/produtos → 200
+/produtos/ → 404
+/Produtos → 404</pre>
+<p><code>/produtos</code> responde; <code>/produtos/</code> e <code>/Produtos</code> não. A comparação com
+<code>===</code> é exata e sensível a maiúscula. O conserto é normalizar antes de comparar — tirar a barra
+do fim e passar para minúscula:</p>
+<pre class="term">const pedidos = ['/produtos', '/produtos/', '/Produtos'];
+for (const pedido of pedidos) {
+  const caminho = pedido.split('?')[0].replace(/\/+$/, '').toLowerCase();
+  console.log(pedido, '→', caminho);
+}
+console.log('a raiz vira:', JSON.stringify('/'.replace(/\/+$/, '')));
+
+$ node normalizar.js
+/produtos → /produtos
+/produtos/ → /produtos
+/Produtos → /produtos
+a raiz vira: ""</pre>
+<p>A última linha mostra o cuidado que a normalização exige: a raiz <code>/</code> vira string vazia, e
+uma rota <code>'/'</code> deixaria de casar. Trate o vazio como <code>'/'</code> antes de procurar a
+rota.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>startsWith</code> pegando o que não devia</strong>
+<p>Para aceitar <code>/produtos/novo</code> junto com <code>/produtos</code>, a Ana trocou a comparação por
+um prefixo:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (req.url.startsWith('/prod')) {
+    res.end('lista de produtos');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + req.url);
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/produtos', '/produtos-antigos', '/producao']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node prefixo.js
+/produtos → 200 | lista de produtos
+/produtos-antigos → 200 | lista de produtos
+/producao → 200 | lista de produtos</pre>
+<p>Três caminhos diferentes, a mesma resposta. <code>/producao</code> não é produto, e
+<code>/produtos-antigos</code> é uma página que ela nem escreveu. Prefixo é uma regra larga: use quando a
+família de caminhos é realmente sua (<code>/api/</code>) e ordene as condições da mais específica para a
+mais genérica.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o status definido depois do <code>end</code></strong>
+<p>A rota não existia e o código mudou o status — mas depois de fechar a resposta:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('não achei ' + req.url);
+  res.statusCode = 404;
+});
+
+servidor.listen(3000);
+
+$ node statusTarde.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 12
+
+não achei /</pre>
+<p><code>200 OK</code>, com a frase de “não achei” no corpo. Quando o <code>end</code> roda, a resposta já
+saiu: mudar <code>statusCode</code> depois não muda o que o cliente recebeu. A regra é a ordem inversa da
+leitura: <em>status e cabeçalhos primeiro, corpo depois</em>. E o conserto é uma linha de lugar — antes do
+<code>res.end</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>else</code> que faltou</strong>
+<p>Sem o <code>else</code> final, um caminho desconhecido cai no último <code>res.end</code> do arquivo e
+recebe uma página que existe, com status <code>200</code>. O navegador mostra, o robô de busca indexa, e a
+Ana descobre semanas depois que tem páginas fantasmas no site. Todo servidor com rotas precisa de um
+caminho de saída para “não achei” — com status <code>404</code> e uma mensagem que diga o caminho pedido,
+como no mapa da seção 6.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: duas respostas no mesmo pedido</strong>
+<p>Um <code>if</code> sem <code>return</code> deixa o código seguir para o próximo bloco, e o segundo
+<code>res.end</code> tenta fechar uma resposta já fechada:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('primeira');
+  res.end('segunda');
+});
+
+servidor.listen(3000);
+
+$ node duasVezes.js
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 8
+
+primeira</pre>
+<p>O corpo saiu só com <code>primeira</code>, e o <code>Content-Length: 8</code> confirma: o segundo
+<code>end</code> foi ignorado em silêncio. No Node de verdade, ele lança
+<code>ERR_STREAM_WRITE_AFTER_END</code> e o pedido morre no meio; aqui, o defeito é mais discreto e igualmente
+ruim — metade da resposta desaparece. O hábito que resolve: todo caminho que responde termina com
+<code>return</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O caminho, pedaço por pedaço</caption>
+<thead>
+<tr><th>Expressão</th><th>Com <code>/produtos?busca=caneca</code></th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>req.url</code></td><td><code>/produtos?busca=caneca</code></td><td>ver o pedido cru</td></tr>
+<tr><td><code>req.url.split('?')[0]</code></td><td><code>/produtos</code></td><td>comparar com a rota</td></tr>
+<tr><td><code>req.url.split('?')[1]</code></td><td><code>busca=caneca</code></td><td>ler a query (aula de <em>Query string</em>)</td></tr>
+<tr><td><code>req.method</code></td><td><code>'GET'</code></td><td>decidir entre listar e cadastrar</td></tr>
+<tr><td><code>req.headers.host</code></td><td><code>'loja.test'</code></td><td>saber qual domínio foi pedido</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os status que uma rota devolve</caption>
+<thead>
+<tr><th>Status</th><th>Quando</th><th>Corpo típico</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>a rota existe e respondeu</td><td>a página</td></tr>
+<tr><td><code>404</code></td><td>o caminho não está no mapa</td><td><code>não achei /contato</code></td></tr>
+<tr><td><code>405</code></td><td>o caminho existe, o método não</td><td><code>use GET em /produtos</code> (aula de <a href="status-e-headers.html">Status e cabeçalhos</a>)</td></tr>
+<tr><td><code>301</code> / <code>302</code></td><td>o endereço mudou (com <code>Location</code>)</td><td>vazio, ou uma frase curta</td></tr>
+<tr><td><code>500</code></td><td>o seu código falhou ao responder</td><td>mensagem de erro, sem detalhe interno</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>404 em toda busca</td><td><code>req.url</code> comparado com a query junto</td><td><code>split('?')[0]</code></td></tr>
+<tr><td>404 com a barra no fim</td><td><code>===</code> exato contra <code>/produtos/</code></td><td>normalizar a barra final</td></tr>
+<tr><td>404 com maiúscula</td><td>comparação sensível a caixa</td><td><code>toLowerCase()</code> nos dois lados</td></tr>
+<tr><td>página errada em caminho inexistente</td><td>faltou o <code>else</code> / o mapa sem checagem</td><td><code>statusCode = 404</code> no fim</td></tr>
+<tr><td>status 200 com texto de erro</td><td><code>statusCode</code> definido depois do <code>end</code></td><td>status antes do corpo</td></tr>
+<tr><td>dois textos emendados no corpo</td><td>dois <code>res.end</code> no mesmo pedido</td><td><code>return</code> depois de responder</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para comparar só o caminho, sem a query:
+<code>const caminho = req.url.<input data-answer="split">('?')[0];</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o status da rota que não existe:
+<code>res.<input data-answer="statusCode"> = 404;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O cliente pediu <code>/produtos?busca=caneca</code>. O que <code>req.url</code> contém?</p>
+<label><input type="radio" name="q1"> <code>/produtos</code></label>
+<label><input type="radio" name="q1"> <code>/produtos?busca=caneca</code></label>
+<label><input type="radio" name="q1"> <code>busca=caneca</code></label>
+<label><input type="radio" name="q1"> <code>http://loja.test/produtos?busca=caneca</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. A rota <code>/produtos</code> existe, mas só aceita <code>GET</code>. O que devolver para um <code>POST</code>?</p>
+<label><input type="radio" name="q2"> <code>200</code> com a lista</label>
+<label><input type="radio" name="q2"> <code>404</code>, porque a rota não existe</label>
+<label><input type="radio" name="q2"> <code>405</code>, método não permitido</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque deu erro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que muda quando a escada de <code>if</code>/<code>else</code> vira um mapa de rotas?</p>
+<label><input type="radio" name="q3"> Acrescentar rota deixa de mexer na lógica: é uma linha no objeto</label>
+<label><input type="radio" name="q3"> O Node passa a entender a URL sozinho</label>
+<label><input type="radio" name="q3"> O status <code>404</code> deixa de ser necessário</label>
+<label><input type="radio" name="q3"> A query string deixa de vir junto com o caminho</label>
+</div>
+
+<h2>Missão final: cada caminho na sua placa</h2>
+<p>O servidor da Ana precisa devolver o caminho pedido, para ela conferir as rotas no navegador. A caixa
+mostra uma frase fixa. Sua tarefa: responder <code>você pediu /</code> para a home, com o status
+<code>200</code>.</p>
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:você pediu /">
+<p class="try-task"><strong>Missão:</strong> use o caminho normalizado (<code>split('?')[0]</code>) no corpo
+da resposta e mantenha o <code>content-type</code> de texto.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const caminho = req.url.split('?')[0];
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  if (caminho === '/') {
+    res.end('você pediu ' + caminho);
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + caminho);
+  }
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Sem rotas, o servidor responde a mesma coisa em qualquer caminho: rota é a comparação entre <code>req.url</code> e uma lista de caminhos.</li>
+  <li><code>req.url</code> chega como <code>/produtos?busca=caneca</code>: caminho e query string na mesma string, sem domínio.</li>
+  <li>Compare sempre com <code>req.url.split('?')[0]</code>, nunca com <code>req.url</code> direto.</li>
+  <li>A escada de <code>if</code>/<code>else</code> atende poucas rotas; o mapa em objeto atende muitas e se acrescenta numa linha.</li>
+  <li>O <code>else</code> (ou o <code>if (!rota)</code>) é obrigatório: sem ele, caminho desconhecido recebe página existente com status 200.</li>
+  <li>O método faz parte da rota: <code>req.method</code> diferente do esperado devolve <code>405</code>.</li>
+  <li>Status e cabeçalhos antes do corpo; depois do <code>res.end</code>, mudar <code>statusCode</code> não altera mais nada.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backpressure | Guia Node.js</title>
+<meta name="description" content="Backpressure no Node.js: o write que devolve false, o highWaterMark, o evento drain e o pipe que já espera — com números reais de buffer e a saída do motor.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Backpressure</span>: quando o destino não acompanha</h1>
+<p class="intro">O programa de exportação da Ana lia 200 mil pedaços do banco e entregava cada um a um
+arquivo. Na máquina dela era instantâneo. No servidor da loja, que tinha um disco mais lento, o programa
+terminava em dois segundos e o arquivo só aparecia três minutos depois — e, quando o volume cresceu, o
+processo foi morto por falta de memória. O culpado não era o disco: era o programa, que nunca perguntou se
+o disco estava acompanhando. Esse freio que o consumidor aplica no produtor tem nome: <strong>backpressure</strong>.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que um produtor rápido e um consumidor lento enchem a memória.</li>
+  <li>O que <code>write()</code> devolve, e o que esse booleano quer dizer de verdade.</li>
+  <li>O que é o <code>highWaterMark</code> e por que o padrão é 16 KB.</li>
+  <li>Como esperar o evento <code>drain</code> antes de mandar mais dados.</li>
+  <li>Como o <code>pipe</code> já faz essa espera sozinho.</li>
+  <li>Os erros reais: ignorar o <code>false</code>, escutar o <code>drain</code> tarde demais, e a margem grande que anula o freio.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira do caixa</h2>
+<p>No sábado, a Ana põe uma pessoa no caixa e outra na embalagem. A do caixa passa as compras por uma
+esteira curta até a embalagem. Enquanto a embalagem dá conta, tudo flui. Quando a embalagem demora — um
+produto frágil, um cliente que pede nota —, as compras param na esteira. A esteira tem um limite físico:
+se o caixa continuar empurrando, a mercadoria cai no chão.</p>
+<p>O <code>write</code> do Node funciona como esse caixa avisado. Ele recebe o pedaço, coloca na esteira e
+responde uma de duas coisas: <code>true</code>, "ainda tem espaço, pode continuar"; <code>false</code>,
+"a esteira encheu, espere". Quem ouve o segundo recado para de empurrar e volta quando a embalagem
+esvaziar — e esse aviso de "esvaziou" é o evento <code>drain</code>.</p>
+<p>O tamanho da esteira é o <code>highWaterMark</code>. Ele não é o limite do arquivo nem da memória: é o
+ponto a partir do qual o Node começa a pedir calma. Com 16 KB de esteira, o produtor pode ficar até 16 KB
+à frente do consumidor; passou disso, o <code>write</code> diz <code>false</code> e o excedente se acumula
+na memória. Ignorar o recado não faz o dado se perder — faz o monte crescer.</p>
+
+<h2>1. O problema: o produtor corre sozinho</h2>
+<p>Para ver o freio funcionando, os programas desta aula usam uma <strong>fila com consumidor lento</strong>
+escrita à mão: o mesmo contrato do <code>Writable</code> do Node, só que com o contador de buffer à vista.
+(O motor deste guia responde na hora, então um arquivo de verdade sempre devolve <code>true</code>; aqui o
+número precisa aparecer.)</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    if (!fila.timer) {
+      fila.timer = setTimeout(() =&gt; { fila.timer = null; fila.buffer = 0; fila.emit('drain'); }, 5);
+    }
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(16384);
+let negados = 0;
+for (let i = 1; i &lt;= 100; i++) {
+  if (!fila.write('x'.repeat(1024))) negados++;
+}
+console.log('pedaços escritos: 100');
+console.log('write respondeu false em', negados, 'deles');
+console.log('buffer no fim do laço:', fila.buffer, 'bytes');
+
+$ node semFreio.js
+pedaços escritos: 100
+write respondeu false em 85 deles
+buffer no fim do laço: 102400 bytes</pre>
+<p>Cem pedaços de 1 KB foram entregues sem nenhuma espera. O consumidor estava devendo: no fim do laço, o
+buffer tinha 102.400 bytes — seis vezes a esteira de 16 KB. Em 85 dos 100 pedaços o <code>write</code>
+respondeu <code>false</code>, e o programa não fez nada com essa informação.</p>
+<p>Com 100 pedaços são 100 KB. Com os 200 mil da exportação da Ana são 200 MB parados na memória — e é
+exatamente aí que o processo morre. O programa não estava errado na conta; estava errado em não escutar.</p>
+
+<h2>2. O recado: <code>write</code> devolve <code>false</code></h2>
+<p>O primeiro passo é <em>olhar</em> o retorno. Este programa para no primeiro <code>false</code> e mostra
+o buffer em cada volta.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    if (!fila.timer) {
+      fila.timer = setTimeout(() =&gt; { fila.timer = null; fila.buffer = 0; fila.emit('drain'); }, 5);
+    }
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(4096);
+for (let i = 1; i &lt;= 10; i++) {
+  const ok = fila.write('x'.repeat(1024));
+  console.log('pedaço', i, '→', ok, '| buffer', fila.buffer);
+  if (!ok) break;
+}
+
+$ node oSinal.js
+pedaço 1 → true | buffer 1024
+pedaço 2 → true | buffer 2048
+pedaço 3 → true | buffer 3072
+pedaço 4 → false | buffer 4096</pre>
+<p>O quarto pedaço entrou na fila e o buffer chegou a 4.096 bytes — igual ao <code>highWaterMark</code>. A
+partir daí, <code>write</code> devolve <code>false</code>: não é "deu erro", é "não mande mais agora". O
+pedaço entrou; o que muda é que o produtor foi avisado de que está ficando para trás.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fila.buffer += pedaco.length</code></dt>
+  <dd>O contador da esteira. Todo <code>Writable</code> do Node tem o equivalente por dentro — o
+  <code>writableLength</code> —, e ele sobe quando o pedaço entra e desce quando o consumidor entrega.</dd>
+  <dt data-n="2"><code>return fila.buffer &lt; highWaterMark</code></dt>
+  <dd>A regra do <code>write</code>: <code>false</code> quando o buffer passa (ou empata) do limite. É
+  por isso que o pedaço 4 devolve <code>false</code> e ainda assim entra na fila.</dd>
+  <dt data-n="3"><code>emit('drain')</code></dt>
+  <dd>O aviso de que a esteira esvaziou. Só depois dele o produtor pode voltar a escrever sem crescer o
+  monte. No <code>Writable</code> de verdade o evento sai quando o buffer volta a ficar abaixo do
+  <code>highWaterMark</code>.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:o 4º pedaço voltou false">
+<p class="try-task"><strong>Missão:</strong> o programa escreve dez pedaços e não olha o retorno. Faça ele
+parar no primeiro <code>false</code> e imprimir <code>o 4º pedaço voltou false</code>.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(4096);
+for (let i = 1; i &lt;= 10; i++) fila.write('x'.repeat(1024));
+console.log('escrevi 10 pedaços de 1 KB');
+</pre>
+<pre class="out">
+escrevi 10 pedaços de 1 KB
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(4096);
+for (let i = 1; i &lt;= 10; i++) {
+  const ok = fila.write('x'.repeat(1024));
+  if (!ok) {
+    console.log('o ' + i + 'º pedaço voltou false');
+    break;
+  }
+}
+</pre>
+</div>
+
+<h2>3. <code>drain</code>: a hora de voltar a escrever</h2>
+<p>Parar no <code>false</code> resolve metade: a outra metade é <em>retomar</em> quando o consumidor
+esvaziar. É o evento <code>drain</code>, escutado com <code>once</code> para não repetir a chamada.</p>
+<pre class="term">// criarFila() está na seção 1
+function enviar(i) {
+  while (i &lt;= 9) {
+    const ok = fila.write('pedaço ' + i + '\n');
+    console.log('pedaço', i, ok ? 'coube' : 'encheu');
+    i++;
+    if (!ok) {
+      console.log('  espero o drain…');
+      fila.once('drain', () =&gt; {
+        console.log('  drain: volto do', i);
+        enviar(i);
+      });
+      return;
+    }
+  }
+  console.log('todos os pedaços entregues');
+}
+
+enviar(1);
+
+$ node comFreio.js
+pedaço 1 coube
+pedaço 2 coube
+pedaço 3 encheu
+  espero o drain…
+  drain: volto do 4
+pedaço 4 coube
+pedaço 5 coube
+pedaço 6 encheu
+  espero o drain…
+  drain: volto do 7
+pedaço 7 coube
+pedaço 8 coube
+pedaço 9 encheu
+  espero o drain…
+  drain: volto do 10
+todos os pedaços entregues</pre>
+<p>O ritmo ficou sincronizado com o consumidor: três pedaços, espera, três pedaços, espera. O buffer nunca
+passou de 27 bytes, e o programa terminou só depois de entregar tudo. Esse é o desenho completo do
+backpressure: <strong>escrever até o <code>false</code>, esperar o <code>drain</code>, voltar</strong>.</p>
+<p>Repare no <code>return</code> dentro do <code>if (!ok)</code>: ele encerra o laço para não continuar
+empurrando. Sem esse <code>return</code>, o <code>once('drain')</code> seria registrado e o laço seguiria
+escrevendo — o freio viraria decoração.</p>
+
+<h2>4. <code>highWaterMark</code>: o tamanho da esteira</h2>
+<p>O número não é decorativo: ele decide quantos pedaços cabem antes do primeiro <code>false</code>.</p>
+<pre class="term">// criarFila() está na seção 1
+for (const hwm of [1024, 4096, 16384]) {
+  const fila = criarFila(hwm);
+  let coube = 0;
+  while (fila.write('x'.repeat(1024))) coube++;
+  console.log('highWaterMark ' + hwm + ': coube ' + coube + ' pedaço(s), o ' + (coube + 1) + 'º voltou false');
+}
+
+$ node limites.js
+highWaterMark 1024: coube 0 pedaço(s), o 1º voltou false
+highWaterMark 4096: coube 3 pedaço(s), o 4º voltou false
+highWaterMark 16384: coube 15 pedaço(s), o 16º voltou false</pre>
+<p>A conta é direta: com pedaços de 1 KB, cabem <code>highWaterMark / 1024</code> menos um. O padrão dos
+streams de arquivo do Node é <strong>16 KB</strong> (16.384 bytes), e é por isso que o terceiro caso para no
+16º pedaço. Você pode mudar no construtor — <code>fs.createWriteStream(p, { highWaterMark: 65536 })</code>
+—, mas raramente vale a pena: uma esteira maior adia o freio, não o elimina.</p>
+<p>Não confunda os dois números: o <code>highWaterMark</code> é a marca em que o <code>write</code> começa a
+dizer <code>false</code>; a memória ocupada pode passar dele, porque nada impede o produtor de continuar
+escrevendo. O limite de verdade é o bom senso de quem escuta o retorno.</p>
+
+<h2>5. O <code>pipe</code> já faz essa conta</h2>
+<p>É por isso que o <code>pipe</code> da aula anterior parecia mágica: ele lê o retorno do
+<code>write</code> do destino, pausa a origem no <code>false</code> e a retoma no <code>drain</code>.</p>
+<pre class="term">const fs = require('node:fs');
+
+let texto = '';
+for (let i = 1; i &lt;= 5000; i++) texto += 'venda ' + i + ';Caneca;29.90\n';
+fs.writeFileSync('dados/vendas.csv', texto);
+
+const origem = fs.createReadStream('dados/vendas.csv');
+const destino = fs.createWriteStream('dados/copia.csv');
+origem.pipe(destino);
+destino.on('finish', () =&gt; console.log('cópia:', fs.statSync('dados/copia.csv').size, 'bytes'));
+
+$ node comPipe.js
+cópia: 118893 bytes</pre>
+<p>Nenhum contador no código e nenhum <code>drain</code> escutado à mão: o <code>pipe</code> fez o
+laço da seção 3 internamente, ligando <code>pause</code> e <code>resume</code> da origem ao booleano do
+destino. Pelo mesmo motivo, o <code>pipeline</code> também respeita o freio — ele é o <code>pipe</code>
+com tratamento de erro junto.</p>
+<p>A regra que sobra para o dia a dia: <strong>use <code>pipe</code></strong> sempre que a transformação
+for feita por streams. Escreva o laço com <code>write</code> e <code>drain</code> só quando o produtor não
+for um stream — uma consulta ao banco, um laço de geração, uma API que devolve página por página.</p>
+
+<h2>Formas diferentes de respeitar o consumidor</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Do pior ao melhor</caption>
+<thead>
+<tr><th>Forma</th><th>No código</th><th>O que acontece</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>ignorar</td><td><code>fila.write(p)</code> e seguir</td><td>o buffer cresce sem limite</td><td>nunca, em produção</td></tr>
+<tr><td>parar</td><td><code>if (!fila.write(p)) break;</code></td><td>perde o resto dos dados</td><td>quase nunca: é desistir</td></tr>
+<tr><td>esperar</td><td><code>once('drain', …)</code></td><td>o buffer fica pequeno e nada se perde</td><td>produtor que não é stream</td></tr>
+<tr><td><code>pipe</code></td><td><code>origem.pipe(destino)</code></td><td>o Node pausa e retoma por você</td><td>de stream para stream</td></tr>
+<tr><td><code>pipeline</code></td><td><code>pipeline(a, b, cb)</code></td><td>o mesmo, com erro num só lugar</td><td>três estágios ou mais</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre "parar" e "esperar" é a diferença entre um programa que perde dados e um que anda no
+ritmo do disco. O primeiro parece mais simples — uma linha de <code>break</code> —, e é justamente o que
+transforma uma cópia em cópia pela metade.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o buffer que virou 195 MB</strong>
+<p>Cento e noventa e cinco megabytes de pedaços empilhados porque ninguém leu o retorno do
+<code>write</code>:</p>
+<pre class="term">// criarFila() está na seção 1
+const fila = criarFila(16384);
+for (let i = 0; i &lt; 200000; i++) fila.write('x'.repeat(1024));
+console.log('sem esperar o drain, o buffer chegou a', Math.round(fila.buffer / 1024 / 1024), 'MB');
+
+$ node estouro.js
+sem esperar o drain, o buffer chegou a 195 MB</pre>
+<p>A conta é <code>200000 × 1024 bytes</code>. Numa máquina com pouca memória, o processo é morto pelo
+sistema antes de imprimir qualquer coisa, e o log não diz nada — o sintoma é "o programa desapareceu".
+Como consertar: escutar o <code>false</code> e esperar o <code>drain</code>, ou trocar o laço por um
+<code>pipe</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>drain</code> escutado tarde demais</strong>
+<p>O evento já tinha acontecido quando o ouvinte foi registrado. Como <code>drain</code> não se repete
+sozinho, o programa trava esperando um aviso que não vem:</p>
+<pre class="term">// criarFila() está na seção 1
+const fila = criarFila(4096);
+fila.write('x'.repeat(1024));
+fila.write('x'.repeat(1024));
+fila.write('x'.repeat(1024));
+const ok = fila.write('x'.repeat(1024));
+console.log('o quarto write disse', ok, '— e agora?');
+
+setTimeout(() =&gt; {
+  console.log('registrando o ouvinte de drain…');
+  fila.once('drain', () =&gt; console.log('drain chegou'));
+}, 20);
+
+setTimeout(() =&gt; console.log('fim do programa'), 40);
+
+$ node tardeDemais.js
+o quarto write disse false — e agora?
+registrando o ouvinte de drain…
+fim do programa</pre>
+<p>"drain chegou" nunca apareceu: o evento saiu antes de o ouvinte existir. Como consertar: registrar o
+<code>once('drain')</code> <strong>na mesma volta</strong> em que o <code>false</code> aparece, nunca
+depois. Eventos não guardam histórico — quem chega atrasado perde.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a esteira gigante que anula o freio</strong>
+<p>Para "resolver" o problema, alguém aumentou o <code>highWaterMark</code> para 10 MB. O
+<code>write</code> passou a dizer <code>true</code> sempre, e o freio sumiu:</p>
+<pre class="term">// criarFila() está na seção 1
+const fila = criarFila(10 * 1024 * 1024);
+let coube = 0;
+for (let i = 1; i &lt;= 100; i++) if (fila.write('x'.repeat(1024))) coube++;
+console.log('com 10 MB de margem, coube', coube, 'de 100 pedaços');
+
+$ node esteiraGrande.js
+com 10 MB de margem, coube 100 de 100 pedaços</pre>
+<p>Cem de cem: o produtor nunca foi avisado, e a memória foi para o mesmo lugar de antes — só um pouco mais
+tarde. Como consertar: manter um <code>highWaterMark</code> modesto (o padrão serve) e tratar o
+<code>false</code>; aumentar a esteira só adia o problema e esconde o sintoma.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do freio</caption>
+<thead>
+<tr><th>Peça</th><th>O que é</th><th>Como usar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>write(pedaco)</code></td><td>enfileira e responde se ainda cabe</td><td><code>false</code> pede uma pausa</td></tr>
+<tr><td><code>highWaterMark</code></td><td>tamanho da esteira (padrão 16 KB)</td><td><code>{ highWaterMark: 65536 }</code> no construtor</td></tr>
+<tr><td><code>drain</code></td><td>a esteira esvaziou</td><td><code>once('drain', …)</code> na mesma volta do <code>false</code></td></tr>
+<tr><td><code>writableLength</code></td><td>bytes ainda na fila</td><td>útil em log e em teste</td></tr>
+<tr><td><code>pipe</code></td><td>liga pausa e retomada</td><td><code>origem.pipe(destino)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>memória crescendo sem parar</td><td>o <code>false</code> do <code>write</code> é ignorado</td><td>esperar o <code>drain</code> ou usar <code>pipe</code></td></tr>
+<tr><td>o programa termina e o arquivo demora</td><td>o processo não espera o <code>finish</code></td><td>agir dentro do <code>finish</code></td></tr>
+<tr><td>trava esperando o <code>drain</code></td><td>ouvinte registrado depois do evento</td><td><code>once('drain')</code> na hora do <code>false</code></td></tr>
+<tr><td><code>write</code> sempre <code>true</code></td><td><code>highWaterMark</code> grande demais</td><td>voltar ao padrão e tratar o <code>false</code></td></tr>
+<tr><td>cópia pela metade</td><td><code>break</code> no primeiro <code>false</code></td><td>esperar o <code>drain</code> em vez de desistir</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete a espera: quando <code>write</code> devolve <code>false</code>, aguarde
+<code>fila.once('<input data-answer="drain">', …)</code> e só então continue.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual opção do construtor define o tamanho da esteira?
+<code>fs.createWriteStream(p, { <input data-answer="highWaterMark">: 65536 })</code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que <code>write()</code> devolvendo <code>false</code> significa?</p>
+<label><input type="radio" name="q1"> O pedaço não foi aceito e precisa ser reenviado</label>
+<label><input type="radio" name="q1"> O disco deu erro e o arquivo foi fechado</label>
+<label><input type="radio" name="q1"> O pedaço entrou, mas a esteira encheu e é hora de esperar</label>
+<label><input type="radio" name="q1"> O arquivo chegou ao fim</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">4. Quando o <code>drain</code> deve ser escutado?</p>
+<label><input type="radio" name="q2"> No começo do programa, antes de qualquer <code>write</code></label>
+<label><input type="radio" name="q2"> Depois do <code>finish</code>, para fechar o arquivo</label>
+<label><input type="radio" name="q2"> A cada segundo, num <code>setInterval</code></label>
+<label><input type="radio" name="q2"> Na mesma volta em que o <code>write</code> devolve <code>false</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">5. Por que o <code>pipe</code> não precisa de <code>drain</code> no código?</p>
+<label><input type="radio" name="q3"> Porque ele ignora o retorno do <code>write</code></label>
+<label><input type="radio" name="q3"> Porque ele pausa a origem e retoma no <code>drain</code> por dentro</label>
+<label><input type="radio" name="q3"> Porque ele carrega o arquivo inteiro na memória</label>
+<label><input type="radio" name="q3"> Porque o destino sempre escreve mais rápido</label>
+</div>
+
+<h2>Missão final: entregar os nove pedaços sem encher a memória</h2>
+<p>O programa abaixo para no primeiro <code>false</code> e desiste dos pedaços 5 a 9. Faça ele esperar o
+<code>drain</code> e entregar todos.</p>
+<div class="trynode" data-modo="js" data-goal="texto:pedaço 9 true">
+<p class="try-task"><strong>Missão:</strong> quando o <code>write</code> devolver <code>false</code>,
+espere o <code>drain</code> e continue de onde parou, até imprimir <code>pedaço 9 true</code>.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    if (!fila.timer) {
+      fila.timer = setTimeout(() =&gt; { fila.timer = null; fila.buffer = 0; fila.emit('drain'); }, 5);
+    }
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(4096);
+for (let i = 1; i &lt;= 9; i++) {
+  const ok = fila.write('x'.repeat(1024));
+  console.log('pedaço', i, ok);
+  if (!ok) break;
+}
+console.log('fim do programa');
+</pre>
+<pre class="out">
+pedaço 1 true
+pedaço 2 true
+pedaço 3 true
+pedaço 4 false
+fim do programa
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+function criarFila(highWaterMark) {
+  const fila = new EventEmitter();
+  fila.buffer = 0;
+  fila.write = (pedaco) =&gt; {
+    fila.buffer += pedaco.length;
+    if (!fila.timer) {
+      fila.timer = setTimeout(() =&gt; { fila.timer = null; fila.buffer = 0; fila.emit('drain'); }, 5);
+    }
+    return fila.buffer &lt; highWaterMark;
+  };
+  return fila;
+}
+
+const fila = criarFila(4096);
+
+function enviar(i) {
+  while (i &lt;= 9) {
+    const ok = fila.write('x'.repeat(1024));
+    console.log('pedaço', i, ok);
+    i++;
+    if (!ok) {
+      fila.once('drain', () =&gt; enviar(i));
+      return;
+    }
+  }
+  console.log('fim do programa');
+}
+
+enviar(1);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Backpressure é o freio que o consumidor aplica no produtor: o <code>write</code> devolve <code>false</code> quando o buffer chega ao <code>highWaterMark</code>.</li>
+  <li>O pedaço entra na fila mesmo quando a resposta é <code>false</code>; ignorar o retorno faz o buffer crescer sem limite.</li>
+  <li>Quem espera precisa escutar <code>drain</code> na mesma volta do <code>false</code>, porque evento não guarda histórico.</li>
+  <li>O <code>highWaterMark</code> padrão dos streams de arquivo é 16 KB, e aumentá-lo só adia o primeiro <code>false</code>.</li>
+  <li>O <code>pipe</code> e o <code>pipeline</code> já pausam a origem e retomam no <code>drain</code>: use-os sempre que a transformação for entre streams.</li>
+  <li>Laço com <code>write</code> e <code>drain</code> fica para produtores que não são streams, como uma consulta ou uma API paginada.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

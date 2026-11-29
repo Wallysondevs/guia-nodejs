@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O primeiro script | Guia Node.js</title>
+<meta name="description" content="O primeiro script em Node.js: salvar o programa num arquivo, rodar com node total.js, mudar e rodar de novo, ler o JSON da loja, usar node -e e node --watch — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O primeiro <span class="hl">script</span></h1>
+<p class="intro">A Ana passou a tarde no terminal do Node digitando contas de uma linha e vendo o
+resultado aparecer. Foi ótimo até ela fechar a janela para buscar um café: quando voltou, o programa não
+estava em lugar nenhum. Não havia arquivo, não havia histórico, não havia nada para mostrar ao marido
+depois do jantar. O que faltava era o passo mais simples do curso e o que muda tudo: escrever o programa
+num arquivo, salvar, e entregar o arquivo ao <code>node</code>. Nesta aula a Ana escreve o primeiro
+script de verdade, roda, muda uma linha, roda de novo e aprende a ler o que o terminal responde.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o programa precisa de um arquivo, e o que a sessão do terminal não guarda.</li>
+  <li>O comando <code>node arquivo.js</code> e o caminho relativo que ele usa.</li>
+  <li>Que a extensão do arquivo não manda em nada: o nome é seu.</li>
+  <li>O ciclo de trabalho: escrever, salvar, rodar, ler a saída, mudar uma linha, rodar de novo.</li>
+  <li>Um programa que lê o JSON da loja e alinha as colunas com <code>padEnd</code>.</li>
+  <li>Os dois atalhos: <code>node -e</code> para uma linha e <code>node --watch</code> para não repetir o comando.</li>
+  <li>Como ler um <code>ReferenceError</code> com arquivo, linha e coluna — e o programa que não imprime nada.</li>
+</ul>
+</div>
+
+<h2>A ideia: a partitura e o músico</h2>
+<p>Um script é uma <strong>partitura</strong>. Enquanto ela está na estante, ninguém ouve nada: o papel
+não toca. Quem toca é o músico, e neste guia o músico é o <code>node</code>. Você escreve as notas num
+arquivo, entrega o arquivo ao músico e ele executa exatamente o que está escrito — nem mais, nem menos.
+Se a partitura tem uma nota fora do lugar, a música sai com essa nota fora do lugar; o músico não
+conserta por conta própria.</p>
+<p>Há duas consequências que explicam quase todo o resto. A primeira: <strong>a partitura pode ser
+tocada de novo amanhã</strong>, igualzinha, sem você digitar nada. É a diferença entre o arquivo e a
+sessão do terminal, onde cada linha digitada desaparece quando a janela fecha. A segunda: <strong>o
+músico só toca o que recebe</strong>. Se você esquece de pedir que ele imprima o resultado, a conta é
+feita e ninguém fica sabendo; se você pede duas vezes, sai duas vezes.</p>
+<p>E tem uma terceira, a mais útil para quem está começando: mudar uma linha da partitura não estraga a
+música anterior. Você pode rodar, errar, corrigir e rodar de novo quantas vezes quiser. O ciclo é sempre o
+mesmo — escrever no arquivo, salvar, chamar o <code>node</code> — e ele é a coisa mais importante desta
+aula.</p>
+
+<h2>1. O problema: o programa que some quando a janela fecha</h2>
+<p>A conta que a Ana digitou no terminal era esta, e ela queria que ficasse registrada:</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((s, p) =&gt; s + p, 0);
+console.log('Soma dos precos: R$ ' + total.toFixed(2));
+
+$ node total.js
+Soma dos precos: R$ 99.70</pre>
+<p>Três linhas, uma saída — e o <code>$</code> que aparece antes do comando é o convite do shell, não
+parte do que se digita. O que transformou aquelas linhas num programa foi o arquivo: alguém
+gravou o texto num arquivo chamado <code>total.js</code>, e o comando <code>node total.js</code> entregou
+esse texto ao Node. Da próxima vez, não é preciso digitar nada — o arquivo é a memória do programa.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>node</code></dt>
+  <dd>O músico. Ele não faz parte do seu programa: é o programa que lê o seu. Sem ele, o arquivo é só
+  texto no disco.</dd>
+  <dt data-n="2"><code>total.js</code></dt>
+  <dd>A partitura, com caminho relativo à pasta do terminal. Se a pasta for <code>/home/ana/loja</code>,
+  o Node procura <code>/home/ana/loja/total.js</code>.</dd>
+  <dt data-n="3"><code>Soma dos precos: R$ 99.70</code></dt>
+  <dd>A saída. Tudo o que o programa imprime aparece aqui, na ordem em que o <code>console.log</code> é
+  chamado — e nada mais aparece.</dd>
+</dl>
+
+<h2>2. O nome é seu: a extensão não manda em nada</h2>
+<p>A primeira surpresa de quem chega do navegador é descobrir que o Node não exige a extensão
+<code>.js</code>. O que ele lê é texto; o nome do arquivo é escolha de quem escreve. A Ana salvou a mesma
+conta em <code>total.txt</code> e rodou:</p>
+<pre class="term">$ cat &gt; total.txt &lt;&lt; 'EOF'
+const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((s, p) =&gt; s + p, 0);
+console.log('Soma dos precos: R$ ' + total.toFixed(2));
+EOF
+$ node total.txt
+Soma dos precos: R$ 99.70
+$ cat total.txt
+const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((s, p) =&gt; s + p, 0);
+console.log('Soma dos precos: R$ ' + total.toFixed(2));</pre>
+<p>Funcionou. Isso não quer dizer que <code>.txt</code> seja uma boa ideia: o editor deixa de colorir o
+código, o Node decide entre CommonJS e módulo ES pela extensão (e pelo campo <code>type</code> do
+<code>package.json</code>), e quem abre a pasta não sabe o que é código e o que é anotação. A convenção —
+<code>.js</code> para CommonJS, <code>.mjs</code> para módulo ES — existe para poupar essa conversa. Mas
+vale saber o que é regra e o que é convenção: rodar um arquivo com qualquer nome é regra; usar
+<code>.js</code> é acordo entre programadores.</p>
+<p>O <code>cat</code> no fim mostra o arquivo como ele está no disco, sem executar. É o comando mais útil
+para conferir se você salvou o que pensa que salvou — muita gente perde meia hora brigando com um
+programa cujo arquivo em disco é a versão anterior.</p>
+
+<h2>3. Mudar uma linha e rodar de novo</h2>
+<p>Com o programa em arquivo, melhorar é editar e chamar o músico outra vez. A Ana quis ver também o
+produto mais caro:</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((s, p) =&gt; s + p, 0);
+const caro = Math.max(...precos);
+console.log('Soma dos precos: R$ ' + total.toFixed(2));
+console.log('O mais caro: R$ ' + caro.toFixed(2));
+
+$ node total.js
+Soma dos precos: R$ 99.70
+O mais caro: R$ 59.90</pre>
+<p>Só duas coisas mudaram: uma linha nova e um <code>console.log</code> novo. A saída anterior continua
+lá, na mesma ordem, porque o programa roda de cima para baixo — a segunda linha impressa é a segunda
+chamada de <code>console.log</code>, não a mais importante. Esse é o ciclo que você vai repetir milhares
+de vezes: <strong>editar, salvar, <code>node arquivo.js</code>, ler a saída</strong>.</p>
+<p>Duas armadilhas desse ciclo merecem nome. A primeira é esquecer de salvar: o arquivo em disco continua
+o antigo e a saída não muda, o que faz você desconfiar do código em vez do editor. A segunda é salvar em
+outro lugar: o editor grava em <code>Downloads</code> e o terminal roda em <code>/home/ana/loja</code> —
+aí o erro é <code>Cannot find module</code>, e ele está certo.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Soma dos precos: R$ 99.70">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo só mostra o array. Termine a conta: some os
+três preços e imprima a linha <code>Soma dos precos: R$ 99.70</code>, com duas casas decimais.</p>
+<pre class="net">
+const precos = [29.9, 59.9, 9.9];
+console.log(precos);
+</pre>
+<pre class="out">
+[ 29.9, 59.9, 9.9 ]
+</pre>
+<pre class="solucao">
+const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((s, p) =&gt; s + p, 0);
+console.log('Soma dos precos: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>4. O programa da loja: ler o arquivo e alinhar a saída</h2>
+<p>O script de verdade da Ana não traz os preços no código: ele lê o JSON da loja e formata a lista para
+bater o olho e conferir. É o primeiro programa útil do curso.</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+for (const p of produtos) {
+  console.log(p.nome.padEnd(10, '.') + ' R$ ' + p.preco.toFixed(2) + '  ' + p.estoque + ' un.');
+}
+
+$ node lista.js
+Caneca.... R$ 29.90  12 un.
+Camiseta.. R$ 59.90  5 un.
+Chaveiro.. R$ 9.90  40 un.</pre>
+<p>O <code>padEnd(10, '.')</code> completa o nome com pontos até dar 10 caracteres, e é isso que deixa as
+colunas alinhadas — sem ele, a saída fica torta e a conferência visual não funciona. O
+<code>toFixed(2)</code> faz o papel parecido com o preço: sempre duas casas, inclusive no
+<code>9.9</code>, que sai <code>9.90</code>. Nenhum dos dois muda o dado: eles mudam o texto que vai para
+a tela.</p>
+<p>Repare que o arquivo lido é <code>dados/produtos.json</code>, um caminho <strong>relativo à pasta do
+terminal</strong>. Se você rodar o mesmo programa de outra pasta, o caminho aponta para outro lugar. A
+aula <a href="ler-arquivo.html">Ler um arquivo</a> mostra as três formas de ler e como montar o caminho
+com <code>__dirname</code> para o programa funcionar de qualquer lugar.</p>
+
+<h2>5. Dois atalhos: <code>node -e</code> e <code>node --watch</code></h2>
+<p>Nem todo programa merece arquivo, e nem toda edição merece um comando novo. O Node tem um jeito para
+cada caso.</p>
+<pre class="term">$ node -e "console.log('Loja da Ana tem ' + (12 + 5 + 40) + ' itens')"
+Loja da Ana tem 57 itens</pre>
+<p>O <code>-e</code> executa o texto entre aspas como se fosse o arquivo inteiro. Serve para conferir uma
+conta, testar um método, ver o que uma expressão devolve — sem criar, salvar e apagar arquivo. O cuidado
+é com as aspas: as de fora são do shell, então dentro do programa use aspas simples, ou o shell vai
+interpretar antes de o Node ver.</p>
+<pre class="term">$ node --watch app.js
+Loja da Ana
+Completed running 'app.js'. Waiting for file changes before restarting...</pre>
+<p>O <code>--watch</code> resolve a outra ponta: ele roda o arquivo e <strong>fica</strong> olhando. Cada
+vez que você salva, ele roda de novo sozinho. A frase em inglês é o Node avisando que terminou aquela
+execução e está à espera da próxima gravação — não é erro e não é o programa travado. Para sair,
+Ctrl+C.</p>
+<p>Junto com os dois, existe o atalho que não é do Node e sim do projeto: <code>npm start</code>, que
+executa o comando que o <code>package.json</code> já definiu. É o assunto da aula
+<a href="npm-e-package-json.html">npm e package.json</a>, logo depois do REPL.</p>
+
+<h2>6. O programa que não imprime nada</h2>
+<p>Aqui está o primeiro defeito que não dá erro. A Ana tirou o <code>console.log</code> para “limpar” o
+código e rodou:</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+precos.reduce((s, p) =&gt; s + p, 0);
+
+$ node total.js
+« nenhuma linha</pre>
+<p>A conta foi feita. O valor foi calculado. E ninguém viu, porque calcular não é imprimir: só o
+<code>console.log</code> põe algo na tela. O comando terminou sem uma linha de saída e o shell devolveu o
+convite como se nada tivesse acontecido — e, do ponto de vista dele, nada aconteceu mesmo: o programa
+rodou até o fim sem erro, e o código de saída foi 0.</p>
+<p>É por isso que a pergunta “o programa rodou?” tem de vir acompanhada de outra: “e o que ele devia
+mostrar?”. Um programa silencioso é a coisa mais difícil de depurar que existe, porque não há mensagem
+para ler. Quando a saída não aparece, o primeiro suspeito é a falta de um <code>console.log</code>; o
+segundo é o <code>console.log</code> estar depois de um <code>return</code>, que encerra a função antes.</p>
+
+<h2>Formas diferentes de mostrar a mesma lista</h2>
+<p>Imprimir uma lista de objetos tem pelo menos quatro formas, e todas as quatro rodam. A diferença é
+quanto do trabalho de formatação você quer fazer à mão.</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.table(produtos);
+
+$ node tabela.js
+┌─────────┬────┬────────────┬───────┬─────────┐
+│ (index) │ id │ nome       │ preco │ estoque │
+├─────────┼────┼────────────┼───────┼─────────┤
+│ 0       │ 1  │ 'Caneca'   │ 29.9  │ 12      │
+│ 1       │ 2  │ 'Camiseta' │ 59.9  │ 5       │
+│ 2       │ 3  │ 'Chaveiro' │ 9.9   │ 40      │
+└─────────┴────┴────────────┴───────┴─────────┘</pre>
+<p>O <code>console.table</code> monta a tabela sozinho e resolve o alinhamento — perfeito para depurar,
+ruim para o que o cliente vai ler, porque o desenho de caixas não é uma saída que se queira num relatório.
+Para texto de verdade, o <code>for</code> com <code>padEnd</code> da seção 4 dá mais controle.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de imprimir a lista</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Saída</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log</code> do array</td><td><code>console.log(produtos)</code></td><td><code>[ { nome: 'Caneca', … } ]</code></td><td>ver a estrutura, no meio da depuração</td></tr>
+<tr><td><code>console.table</code></td><td><code>console.table(produtos)</code></td><td>a tabela de caixas acima</td><td>conferir muitas colunas de uma vez</td></tr>
+<tr><td><code>for</code> + <code>padEnd</code></td><td><code>console.log(p.nome.padEnd(10, '.'))</code></td><td><code>Caneca.... R$ 29.90  12 un.</code></td><td>relatório para ler no terminal</td></tr>
+<tr><td><code>map</code> + <code>join</code></td><td><code>console.log(produtos.map(p =&gt; p.nome).join(', '))</code></td><td><code>Caneca, Camiseta, Chaveiro</code></td><td>uma linha só, para log ou mensagem</td></tr>
+</tbody>
+</table>
+</div>
+<p>Nenhuma delas altera o array: <code>padEnd</code>, <code>toFixed</code> e <code>join</code> devolvem
+texto novo e deixam os objetos como estavam. Confundir “formatar” com “transformar” é o que faz um
+programa mostrar <code>"29.90"</code> onde o resto do código espera <code>29.9</code>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca.... R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo imprime a lista sem alinhamento. Deixe o nome
+com 10 caracteres, completando com pontos, e o preço com duas casas — a primeira linha tem de sair
+exatamente <code>Caneca.... R$ 29.90</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+for (const p of produtos) {
+  console.log(p.nome + ' R$ ' + p.preco);
+}
+</pre>
+<pre class="out">
+Caneca R$ 29.9
+Camiseta R$ 59.9
+Chaveiro R$ 9.9
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+for (const p of produtos) {
+  console.log(p.nome.padEnd(10, '.') + ' R$ ' + p.preco.toFixed(2));
+}
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o nome escrito errado no meio do código</strong>
+<p>A Ana digitou <code>consle</code> em vez de <code>console</code>. O Node não adivinha:</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+consle.log(precos.length);
+
+$ node total.js
+ReferenceError: consle is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:1)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O erro traz arquivo, linha e coluna — <code>app.js:4:1</code>. A linha 4 é a segunda do programa mais
+as duas de preparação que o Node conta; a coluna 1 é onde a palavra começa. <strong>Como consertar:</strong>
+corrija o nome na linha indicada. Se o nome estiver certo e o erro continuar, o problema é outro: a
+variável pode ter sido declarada dentro de uma função e usada fora dela.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>+</code> que junta em vez de somar</strong>
+<p>Um dos preços veio do formulário como texto, e a soma virou colagem:</p>
+<pre class="term">const total = '29.9' + 59.9;
+console.log('Total: ' + total);
+
+$ node total.js
+Total: 29.959.9</pre>
+<p>Não houve erro nenhum: o <code>+</code> com uma string de um dos lados concatena, e o resultado é um
+texto sem sentido que passa adiante. <strong>Como consertar:</strong> converta antes de somar, com
+<code>Number('29.9')</code> ou <code>parseFloat</code>. Desconfie de todo número que veio de arquivo,
+formulário ou argumento: por fora ele parece número, por dentro é texto.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a propriedade que não existe imprime <code>undefined</code></strong>
+<p>O array tem objetos; a Ana pediu o preço no array:</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log('Preco do primeiro: ' + produtos.preco);
+
+$ node lista.js
+Preco do primeiro: undefined</pre>
+<p>O programa rodou e “funcionou”. O <code>undefined</code> na saída é a pista: <code>produtos</code> é
+um array, e array não tem <code>.preco</code>. <strong>Como consertar:</strong> escolha o item antes de
+pedir a propriedade — <code>produtos[0].preco</code>. E trate <code>undefined</code> como sinal de alarme:
+quase sempre ele é a versão silenciosa de um erro.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: faltou fechar o parêntese</strong>
+<p>Este erro não acontece durante a execução: o programa nem começa. O V8 lê o arquivo inteiro antes de
+rodar a primeira linha, e um parêntese aberto derruba essa leitura:</p>
+<pre class="term">console.log('Soma: R$ 99.70';
+
+$ node total.js
+SyntaxError: missing ) after argument list
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>SyntaxError</code> é “o texto não é JavaScript válido”, e a mensagem diz onde: falta um
+<code>)</code> depois da lista de argumentos. O laboratório mostra só o tipo e o motivo; no seu terminal, o
+Node imprime antes o arquivo, a linha e um <code>^</code> embaixo do ponto exato. <strong>Como
+consertar:</strong> conte os parênteses daquela linha — e lembre que o erro aponta onde o V8
+<em>desistiu</em>, que às vezes é uma linha depois de onde o parêntese faltou.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O ciclo do script</caption>
+<thead>
+<tr><th>Passo</th><th>O que fazer</th><th>Como saber que deu certo</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td>escrever o programa no editor</td><td>o arquivo tem as linhas que você escreveu</td></tr>
+<tr><td>2</td><td>salvar</td><td>o editor não mostra mais o ponto de “alterado”</td></tr>
+<tr><td>3</td><td><code>node arquivo.js</code> na pasta do projeto</td><td>a saída aparece embaixo do comando</td></tr>
+<tr><td>4</td><td>ler a saída ou o erro</td><td>a linha do erro aponta o arquivo certo</td></tr>
+<tr><td>5</td><td>mudar uma linha e repetir do 2</td><td>só a saída que devia mudar mudou</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Comandos desta aula</caption>
+<thead>
+<tr><th>Comando</th><th>Faz</th><th>Saída no laboratório</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node total.js</code></td><td>executa o arquivo</td><td><code>Soma dos precos: R$ 99.70</code></td></tr>
+<tr><td><code>node -e "código"</code></td><td>executa o código sem arquivo</td><td><code>Loja da Ana tem 57 itens</code></td></tr>
+<tr><td><code>node --watch app.js</code></td><td>roda e fica olhando o arquivo</td><td><code>Loja da Ana</code> e o aviso de espera</td></tr>
+<tr><td><code>cat total.txt</code></td><td>mostra o arquivo sem executar</td><td>o código como está no disco</td></tr>
+<tr><td><code>ls</code></td><td>lista a pasta</td><td><code>app.js  dados/  package.json  total.txt</code></td></tr>
+<tr><td><code>cat &gt; x.js &lt;&lt; 'EOF'</code></td><td>cria o arquivo pelo terminal</td><td>nada; o <code>EOF</code> encerra</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>nada, e o <code>$</code> volta</td><td>falta um <code>console.log</code></td><td>imprimir o valor calculado</td></tr>
+<tr><td><code>ReferenceError: consle is not defined</code></td><td>nome escrito errado</td><td>corrigir na linha que o erro indica</td></tr>
+<tr><td><code>SyntaxError: missing ) after argument list</code></td><td>parêntese ou aspas sem fechar</td><td>contar os pares da linha</td></tr>
+<tr><td><code>undefined</code> na saída</td><td>propriedade que não existe no objeto</td><td>escolher o item antes: <code>produtos[0].preco</code></td></tr>
+<tr><td><code>29.959.9</code></td><td><code>+</code> com texto de um dos lados</td><td><code>Number()</code> antes de somar</td></tr>
+<tr><td><code>Cannot find module '/home/ana/loja/total.js'</code></td><td>o arquivo não está nessa pasta</td><td><code>ls</code> e rodar da pasta certa</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Para rodar o arquivo <code>lista.js</code> que você acabou de salvar:
+<code>$ node <input data-answer="lista.js"></code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Para completar o nome com pontos até 10 caracteres:
+<code>p.nome.<input data-answer="padEnd">(10, '.')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que acontece com o programa quando você fecha o terminal do REPL?</p>
+<label><input type="radio" name="q1"> Ele fica salvo na pasta do projeto</label>
+<label><input type="radio" name="q1"> Ele fica salvo na pasta do Node</label>
+<label><input type="radio" name="q1"> Ele se perde: só existe arquivo o que foi salvo em arquivo</label>
+<label><input type="radio" name="q1"> Ele vai para o histórico do <code>node --version</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O programa roda, não aparece erro e nada é impresso. Qual é o suspeito mais provável?</p>
+<label><input type="radio" name="q2"> O Node não foi instalado</label>
+<label><input type="radio" name="q2"> Falta o <code>console.log</code> com o valor calculado</label>
+<label><input type="radio" name="q2"> O arquivo tem a extensão errada</label>
+<label><input type="radio" name="q2"> A pasta do projeto está sem permissão</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. O que o <code>node --watch app.js</code> faz depois de rodar o arquivo?</p>
+<label><input type="radio" name="q3"> Fecha o programa e libera o terminal</label>
+<label><input type="radio" name="q3"> Baixa a versão mais nova do Node</label>
+<label><input type="radio" name="q3"> Roda o arquivo em outro processo, sem mostrar a saída</label>
+<label><input type="radio" name="q3"> Fica olhando o arquivo e roda de novo a cada gravação</label>
+</div>
+
+<h2>Missão final: o produto mais caro da loja</h2>
+<p>A lista alinhada mostra os três produtos, mas a pergunta que a Ana quer responder é uma só: qual é o
+mais caro? O programa abaixo imprime todos os nomes, em ordem — falta escolher o de maior preço.</p>
+<div class="trynode" data-modo="js" data-goal="texto:O mais caro é a Camiseta">
+<p class="try-task"><strong>Missão:</strong> leia <code>dados/produtos.json</code> e imprima
+<code>O mais caro é a Camiseta</code>. Use <code>reduce</code> para guardar o objeto de maior
+<code>preco</code> e monte a frase com o <code>nome</code> dele.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log(produtos.map((p) =&gt; p.nome).join(', '));
+</pre>
+<pre class="out">
+Caneca, Camiseta, Chaveiro
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const caro = produtos.reduce((a, b) =&gt; (b.preco &gt; a.preco ? b : a));
+console.log('O mais caro é a ' + caro.nome);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um script é um arquivo de texto; quem executa é o <code>node</code>, e sem ele o arquivo é só papel.</li>
+  <li><code>node arquivo.js</code> procura o arquivo relativo à pasta do terminal, não à pasta do Node.</li>
+  <li>A extensão <code>.js</code> é convenção: o Node executa qualquer nome, mas a convenção evita confusão.</li>
+  <li>O ciclo é sempre escrever, salvar, rodar e ler a saída — e salvar de novo depois de cada mudança.</li>
+  <li>Calcular não é imprimir: sem <code>console.log</code> o programa termina sem erro e sem uma linha na tela.</li>
+  <li><code>-e</code> roda uma linha sem arquivo; <code>--watch</code> roda de novo sozinho a cada gravação.</li>
+  <li><code>ReferenceError</code> traz arquivo, linha e coluna; <code>SyntaxError</code> acontece antes de o programa começar.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

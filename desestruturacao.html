@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desestruturação | Guia Node.js</title>
+<meta name="description" content="Desestruturação no Node.js: tirar campos de objetos e posições de arrays, renomear, valor padrão, rest, trocar variáveis e usar no parâmetro — com a saída real e os erros.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Desestruturação: tirar o dado da <span class="hl">caixa</span></h1>
+<p class="intro">Na <a href="ler-arquivo.html">aula de arquivos</a> a Ana aprendeu a abrir o <code>dados/produtos.json</code> e transformar o
+texto em array de objetos. O problema veio depois: para cada produto ela escrevia <code>p.nome</code>,
+<code>p.preco</code>, <code>p.estoque</code> — três vezes o mesmo <code>p.</code> na mesma linha, e mais três
+na linha de baixo. Quando ela tentou encurtar com <code>const [nome, preco] = produto</code> veio
+<code>TypeError: produto is not iterable</code>; quando tentou <code>{ nome } = produto</code> veio
+<code>SyntaxError: Unexpected token '='</code>. Nesta aula você vai ver o que a desestruturação faz de
+verdade: ela não "converte" nada, só diz de onde cada variável tira o seu valor — e cada tipo de caixa
+(objeto, array) tem a sua forma de abrir.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <code>const { nome } = obj</code> (por chave) e <code>const [a] = arr</code> (por posição).</li>
+  <li>Como renomear (<code>nome: produto</code>) e como dar valor padrão (<code>cor = 'sem cor'</code>).</li>
+  <li>Pular posições, pegar o resto com <code>...</code> e desestruturar aninhado.</li>
+  <li>Receber objeto direto no parâmetro da função, com defaults que evitam <code>undefined</code>.</li>
+  <li>Trocar duas variáveis sem variável auxiliar.</li>
+  <li>Os erros reais: <code>is not iterable</code>, <code>Cannot destructure</code> e o <code>SyntaxError</code> dos parênteses.</li>
+  <li>Quando desestruturar ajuda e quando só esconde de onde o dado veio.</li>
+</ul>
+</div>
+
+<h2>A ideia: abrir a caixa já sabendo o que tirar</h2>
+<p>A Ana recebe do fornecedor uma caixa de papelão fechada, com três etiquetas coladas por fora: <em>nome</em>,
+<em>preço</em> e <em>estoque</em>. Ela não precisa abrir a caixa, tirar tudo e olhar peça por peça: ela lê a
+etiqueta e tira exatamente o que quer. Se a etiqueta <em>cor</em> não estiver lá, ela anota "sem cor" na
+prancheta e segue.</p>
+<p>Desestruturar é isso: <strong>declarar os nomes e deixar o JavaScript buscar o valor no lugar certo</strong>.
+Num objeto, o lugar é a chave — <code>{ preco }</code> procura a propriedade chamada <code>preco</code>. Num
+array, o lugar é a posição — <code>[primeiro]</code> pega o índice zero. A caixa continua intacta: o objeto
+original não é alterado, e as variáveis novas são independentes dele (para número e texto; objeto dentro de
+objeto é outra história, e o guia chega lá em <a href="spread-e-rest.html">Spread e rest</a>).</p>
+<p>O detalhe que faz a sintaxe parecer estranha é que ela imita o lado direito. Você escreve à esquerda a
+"forma" do dado que espera: chaves para objeto, colchetes para array. Se a forma não bater com o que veio, o
+programa reclama — e é justamente por reclamar que a desestruturação é útil: ela documenta o formato do dado
+no próprio código.</p>
+
+<h2>1. O problema: o mesmo ponto repetido em cada linha</h2>
+<p>O primeiro programa da Ana funciona. Ele só é chato de ler e pior de manter: cada campo novo exige mais um
+<code>p.</code> na frente, e o olho precisa pular esse prefixo o tempo todo para achar o que importa.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+function resumo(p) {
+  return p.nome + ' — R$ ' + p.preco + ' — ' + p.estoque + ' un.';
+}
+
+console.log(resumo(produto));
+
+$ node resumo.js
+Caneca — R$ 29.9 — 12 un.</pre>
+<p>Funciona porque o parâmetro se chama <code>p</code> e o objeto tem as três propriedades. O defeito é de
+leitura: em uma função que mexe com seis campos, a linha vira uma sopa de <code>p.</code>. A desestruturação
+resolve isso na porta de entrada da função — e é onde ela é mais usada no código de Node que você vai ler por
+aí.</p>
+
+<h2>2. Objeto: <code>const { nome, preco } = produto</code></h2>
+<p>A forma curta declara as três variáveis de uma vez, lendo cada uma pela chave de mesmo nome.</p>
+<pre class="term">const produto = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+const { nome, preco, estoque } = produto;
+console.log(nome + ' custa R$ ' + preco.toFixed(2));
+console.log('estoque: ' + estoque + ' un.');
+
+$ node objeto.js
+Caneca custa R$ 29.90
+estoque: 12 un.</pre>
+<p>Nenhuma mágica aconteceu: o JavaScript fez <code>const nome = produto.nome</code>, depois
+<code>const preco = produto.preco</code> e assim por diante. A diferença é que agora o código diz, numa linha,
+quais campos ele usa — e um campo que não interessa não precisa ser escrito.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>const { … }</code></dt>
+  <dd>As chaves à esquerda <strong>não</strong> são um objeto sendo criado: são um <em>padrão</em>. O
+  JavaScript olha a forma e entende "vou tirar propriedades". Por isso não tem dois-pontos nem nome de
+  variável à direita.</dd>
+  <dt data-n="2"><code>nome, preco, estoque</code></dt>
+  <dd>Os nomes das variáveis <em>e</em> as chaves procuradas — são a mesma palavra. Se o objeto não tiver a
+  chave, a variável existe e vale <code>undefined</code>; não é erro.</dd>
+  <dt data-n="3"><code>= produto</code></dt>
+  <dd>O lado direito é qualquer expressão que devolva um objeto: uma variável, um <code>JSON.parse(…)</code>,
+  o retorno de uma função. O objeto original não é modificado nem consumido.</dd>
+</dl>
+<p>Repare no que <strong>não</strong> aconteceu: o programa não criou um objeto novo, não copiou o
+<code>produto</code> e não apagou as propriedades dele. São três variáveis soltas, cada uma com o valor que
+estava na chave correspondente.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca custa R$ 29.90 (12 un.)">
+<p class="try-task"><strong>Missão:</strong> troque as duas leituras de <code>pedido.nome</code> e
+<code>pedido.preco</code> por <strong>uma</strong> linha de desestruturação e acrescente o estoque no fim da
+frase, entre parênteses, como <code>(12 un.)</code>.</p>
+<pre class="net">
+const pedido = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+const nome = pedido.nome;
+const preco = pedido.preco;
+
+console.log(nome + ' custa R$ ' + preco.toFixed(2));
+</pre>
+<pre class="out">
+Caneca custa R$ 29.90
+</pre>
+<pre class="solucao">
+const pedido = { nome: 'Caneca', preco: 29.9, estoque: 12 };
+
+const { nome, preco, estoque } = pedido;
+
+console.log(nome + ' custa R$ ' + preco.toFixed(2) + ' (' + estoque + ' un.)');
+</pre>
+</div>
+
+<h2>3. Renomear e dar valor padrão</h2>
+<p>Dois ajustes resolvem quase todos os casos do dia a dia. O primeiro é quando o nome da chave não serve como
+nome de variável — <code>nome</code> já existe no escopo, ou o nome é genérico demais. Escreve-se
+<code>chave: novoNome</code>. O segundo é quando a chave pode faltar: <code>chave = padrão</code>.</p>
+<pre class="term">const pedido = { nome: 'Caneca', preco: 29.9 };
+
+const { nome: produto, preco: valor, cor = 'sem cor' } = pedido;
+console.log(produto + ' (' + cor + ') por R$ ' + valor);
+
+$ node renomear.js
+Caneca (sem cor) por R$ 29.9</pre>
+<p>A ordem dos dois-pontos importa e é a maior fonte de confusão: à <strong>esquerda</strong> do dois-pontos
+está a chave que existe no objeto; à <strong>direita</strong>, o nome da variável nova. Já o <code>=</code>
+funciona como em qualquer parâmetro: vale quando o valor é <code>undefined</code>.</p>
+<p>E "quando o valor é <code>undefined</code>" é literal. Se a chave existir com <code>null</code> dentro, o
+padrão <em>não</em> entra:</p>
+<pre class="term">const { cor = 'sem cor' } = { cor: null };
+console.log(cor);
+
+const { cor: outra = 'sem cor' } = {};
+console.log(outra);
+
+$ node padrao.js
+null
+sem cor</pre>
+<p>O primeiro caso devolveu <code>null</code> porque o campo estava lá — vazio, mas estava. O segundo devolveu
+o padrão porque a chave não existia. Guarde essa diferença: ela é a causa de muito <code>null</code> que
+aparece na tela quando o código esperava a string padrão.</p>
+
+<h2>4. Array: por posição, pulando e pegando o resto</h2>
+<p>Com array a forma é colchete, e o que manda é a ordem — não existe chave. A primeira posição vai para a
+primeira variável, a segunda para a segunda, e assim por diante.</p>
+<pre class="term">const pedido = ['Caneca', 29.9, 12, 'porcelana'];
+const [nome, preco, estoque] = pedido;
+
+console.log(nome, preco, estoque);
+
+$ node array.js
+Caneca 29.9 12</pre>
+<p>Para pular uma posição, deixa-se a vírgula vazia. Para pegar "tudo o que sobrou", usa-se <code>...</code>
+antes do último nome — o mesmo <code>...</code> do rest que aparece na <a href="spread-e-rest.html">aula seguinte</a>:</p>
+<pre class="term">const pedido = ['Caneca', 29.9, 12, 'porcelana', 'branca'];
+const [, preco, , ...extras] = pedido;
+
+console.log('preço:', preco);
+console.log('extras:', extras);
+
+const [a, b = 5] = [1];
+console.log(a, b);
+
+$ node pular.js
+preço: 29.9
+extras: [ 'porcelana', 'branca' ]
+1 5</pre>
+<p>A segunda linha é a prova de que a vírgula vazia funciona: o <code>preco</code> recebeu <code>29.9</code>,
+que é o índice 1, e a posição 3 (o índice 2) foi descartada sem nome. O <code>extras</code> virou um array
+novo com o que sobrou — ele não é uma "fatia" que compartilha memória com o original.</p>
+<p>Array também aceita valor padrão, e a regra é a mesma do objeto: só vale quando o valor é
+<code>undefined</code>. Como ele é iterável, texto também funciona — <code>const [letra] = 'Caneca'</code>
+guarda <code>C</code>. É curioso, mas raramente útil: prefira <code>texto.charAt(0)</code>, que diz na cara o
+que faz.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Camiseta: sem cor">
+<p class="try-task"><strong>Missão:</strong> a Camiseta não tem <code>cor</code> no cadastro e o programa
+imprime <code>undefined</code>. No laço, use desestruturação com valor padrão <code>'sem cor'</code> para a
+linha sair <code>Camiseta: sem cor</code>.</p>
+<pre class="net">
+const produtos = [
+  { nome: 'Caneca', cor: 'branca' },
+  { nome: 'Camiseta' },
+  { nome: 'Chaveiro', cor: 'prata' }
+];
+
+for (const p of produtos) {
+  console.log(p.nome + ': ' + p.cor);
+}
+</pre>
+<pre class="out">
+Caneca: branca
+Camiseta: undefined
+Chaveiro: prata
+</pre>
+<pre class="solucao">
+const produtos = [
+  { nome: 'Caneca', cor: 'branca' },
+  { nome: 'Camiseta' },
+  { nome: 'Chaveiro', cor: 'prata' }
+];
+
+for (const { nome, cor = 'sem cor' } of produtos) {
+  console.log(nome + ': ' + cor);
+}
+</pre>
+</div>
+
+<h2>5. Trocar duas variáveis sem variável auxiliar</h2>
+<p>O clássico que a Ana aprendeu na escola era com uma terceira variável: <code>aux = a; a = b; b = aux</code>.
+Com desestruturação, a troca cabe numa linha — porque o lado direito é calculado inteiro antes de qualquer
+atribuição.</p>
+<pre class="term">let caneca = 12;
+let camiseta = 5;
+
+[camiseta, caneca] = [caneca, camiseta];
+console.log('caneca:', caneca, 'camiseta:', camiseta);
+
+$ node troca.js
+caneca: 5 camiseta: 12</pre>
+<p>Repare que a linha <strong>não</strong> começa com <code>const</code> nem <code>let</code>: as duas
+variáveis já existem, e a desestruturação só atribui. O array da direita é montado primeiro
+(<code>[12, 5]</code>) e só depois distribuído — por isso a troca funciona sem perder valor no meio do
+caminho.</p>
+<p>Em objeto não existe esse atalho de troca, e a atribuição a variáveis já declaradas precisa de parênteses
+— o assunto de <em>Quando dá errado</em>.</p>
+
+<h2>6. No parâmetro da função, com defaults que evitam surpresa</h2>
+<p>É aqui que a desestruturação ganha o dia. Em vez de receber <code>pedido</code> e escrever
+<code>pedido.nome</code> dentro, a função declara o formato do que espera já na assinatura.</p>
+<pre class="term">function etiqueta({ nome, preco }) {
+  return nome + ' — R$ ' + preco.toFixed(2);
+}
+
+console.log(etiqueta({ nome: 'Caneca', preco: 29.9 }));
+console.log(etiqueta({ preco: 12.5 }));
+
+$ node etiqueta.js
+Caneca — R$ 29.90
+undefined — R$ 12.50</pre>
+<p>A segunda linha saiu com <code>undefined</code> porque o objeto não tinha <code>nome</code>. O padrão no
+parâmetro resolve:</p>
+<pre class="term">function etiqueta({ nome = 'sem nome', preco = 0 } = {}) {
+  return nome + ' — R$ ' + preco.toFixed(2);
+}
+
+console.log(etiqueta({ preco: 12.5 }));
+console.log(etiqueta());
+
+$ node etiqueta2.js
+sem nome — R$ 12.50
+sem nome — R$ 0.00</pre>
+<p>Tem dois níveis de padrão aí, e os dois são necessários. <code>nome = 'sem nome'</code> cobre a chave
+<em>faltando dentro</em> do objeto. O <code>= {}</code> no fim cobre o caso de <strong>ninguém passar
+argumento</strong>: sem ele, <code>etiqueta()</code> tenta desestruturar <code>undefined</code> e o programa
+para. Um cuida do objeto vazio; o outro, da chamada vazia.</p>
+<pre class="term">function total({ preco = 0, estoque = 0 }) {
+  return preco * estoque;
+}
+
+console.log(total());
+
+$ node semPadrao.js
+TypeError: Cannot read properties of undefined (reading 'preco')
+    at total (/home/ana/loja/app.js:3:18)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é sobre <code>preco</code>, mas a causa está na chamada sem argumento: não houve objeto nenhum
+para desestruturar. É por isso que biblioteca boa escreve <code>= {}</code> — ela não obriga quem chama a
+passar nada.</p>
+
+<h2>7. O laço que lê o arquivo da Ana</h2>
+<p>Juntando com a <a href="ler-arquivo.html">aula de arquivos</a>, o <code>for…of</code> aceita o padrão direto: cada produto do array é
+desestruturado antes de entrar no corpo do laço.</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+for (const { nome, preco, estoque } of produtos) {
+  console.log(nome.padEnd(9) + ' R$ ' + preco.toFixed(2) + '  ' + estoque + ' un.');
+}
+
+$ node prateleira.js
+Caneca    R$ 29.90  12 un.
+Camiseta  R$ 59.90  5 un.
+Chaveiro  R$ 9.90  40 un.</pre>
+<p><code>padEnd(9)</code> completa o nome com espaços até nove caracteres, e é o que alinha a coluna de preço —
+sem ele, cada linha começaria o valor num lugar diferente. O que veio do arquivo foi um array de objetos
+comuns; a desestruturação no <code>for</code> só batizou os campos.</p>
+
+<h2>Formas diferentes de tirar o valor</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O padrão e o que ele faz</caption>
+<thead>
+<tr><th>Escrita</th><th>O que acontece</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const { nome } = obj</code></td><td>pega a chave <code>nome</code></td><td><code>const { nome } = produto</code></td></tr>
+<tr><td><code>const { nome: apelido } = obj</code></td><td>pega <code>nome</code> e guarda em <code>apelido</code></td><td><code>const { nome: produto } = pedido</code></td></tr>
+<tr><td><code>const { cor = 'sem cor' } = obj</code></td><td>padrão quando o valor é <code>undefined</code></td><td><code>{ cor = 'sem cor' }</code></td></tr>
+<tr><td><code>const [a, b] = arr</code></td><td>posição 0 e 1</td><td><code>const [nome, preco] = pedido</code></td></tr>
+<tr><td><code>const [, b] = arr</code></td><td>pula a posição 0</td><td><code>const [, preco] = pedido</code></td></tr>
+<tr><td><code>const [a, ...resto] = arr</code></td><td>primeiro, e o resto em array novo</td><td><code>const [p, ...outros] = itens</code></td></tr>
+<tr><td><code>const { a: { b } } = obj</code></td><td>aninhado: chave dentro de chave</td><td><code>{ medidas: { altura } }</code></td></tr>
+<tr><td><code>function f({ a }) {}</code></td><td>o parâmetro já vem desestruturado</td><td><code>function total({ preco })</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A escolha é simples: use objeto quando o dado tem nome e array quando tem ordem. Se o dado vem de um
+<code>JSON.parse</code>, quase sempre é objeto; se vem de uma linha de CSV que já foi partida com
+<code>split</code>, é array.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>Cannot destructure property 'nome' of 'pedido' as it is null</code></strong>
+<p>O objeto veio de uma busca que não achou nada e o código desestruturou sem conferir.</p>
+<pre class="term">const pedido = null;
+const { nome } = pedido;
+console.log(nome);
+
+$ node nulo.js
+TypeError: Cannot destructure property 'nome' of 'pedido' as it is null.
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:9)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem diz três coisas: a propriedade pedida (<code>'nome'</code>), de quem (<code>'pedido'</code>) e
+o motivo (<code>as it is null</code>). Com <code>undefined</code> no lugar de <code>null</code>, a última
+parte vira <code>as it is undefined</code>. O conserto é garantir um objeto — <code>const { nome } = pedido ||
+{};</code> — ou tratar o caso antes, com <code>if (!pedido) { … }</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>SyntaxError: Unexpected token '='</code></strong>
+<p>A Ana declarou <code>nome</code> antes e quis atribuir depois, sem os parênteses:</p>
+<pre class="term">let nome;
+const pedido = { nome: 'Caneca' };
+{ nome } = pedido;
+console.log(nome);
+
+$ node semParens.js
+SyntaxError: Unexpected token '='
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O erro não é de lógica: para o JavaScript, uma linha que começa com <code>{</code> é um
+<strong>bloco</strong>, não um padrão de objeto — e um bloco não pode receber <code>=</code>. O conserto é
+um par de parênteses: <code>({ nome } = pedido);</code>. Com <code>const</code> ou <code>let</code> na frente
+o problema não existe, porque a palavra já avisa que aquilo é declaração.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>TypeError: pedido is not iterable</code></strong>
+<p>Usar colchete em objeto é o tropeço mais comum de quem veio de array:</p>
+<pre class="term">const pedido = { nome: 'Caneca', preco: 29.9 };
+const [nome, preco] = pedido;
+console.log(nome, preco);
+
+$ node colchete.js
+TypeError: pedido is not iterable
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:23)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><em>Iterable</em> é o que pode ser percorrido posição por posição: array, string, <code>Map</code>,
+<code>Set</code>. Objeto comum não é, então o colchete não tem o que percorrer. O conserto é trocar por
+chaves.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>ReferenceError: nome is not defined</code></strong>
+<p>Depois de renomear, o nome antigo deixa de existir:</p>
+<pre class="term">const pedido = { nome: 'Caneca' };
+const { nome: produto } = pedido;
+console.log(nome);
+
+$ node renomeou.js
+ReferenceError: nome is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ReferenceError</code> é "essa variável não existe", diferente do <code>TypeError</code> de antes. Se
+o programa precisa dos dois nomes, declare os dois: <code>const { nome } = pedido; const produto = nome;</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o padrão não entrou porque o campo veio <code>null</code></strong>
+<p>O banco devolveu <code>cor: null</code> e o código contava com <code>'sem cor'</code>. O valor padrão só
+entra em <code>undefined</code> — <code>null</code> atravessa. O conserto é explícito:
+<code>const cor = pedido.cor ?? 'sem cor';</code>, que trata <code>null</code> e <code>undefined</code> do
+mesmo jeito.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Objeto × array</caption>
+<thead>
+<tr><th></th><th>Objeto</th><th>Array</th></tr>
+</thead>
+<tbody>
+<tr><td>Sintaxe</td><td><code>const { a, b } = obj</code></td><td><code>const [a, b] = arr</code></td></tr>
+<tr><td>Critério</td><td>nome da chave</td><td>posição</td></tr>
+<tr><td>Renomear</td><td><code>{ a: novo }</code></td><td>não existe</td></tr>
+<tr><td>Pular</td><td>não se aplica</td><td><code>[, b]</code></td></tr>
+<tr><td>Resto</td><td><code>{ ...resto }</code></td><td><code>[a, ...resto]</code></td></tr>
+<tr><td>Valor padrão</td><td><code>{ a = 0 }</code></td><td><code>[a = 0]</code></td></tr>
+<tr><td>Sem parênteses</td><td>não compila na atribuição</td><td>funciona</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>… is not iterable</code></td><td>colchete usado em objeto</td><td>trocar por chaves</td></tr>
+<tr><td><code>Cannot destructure property 'x' of … as it is null</code></td><td>o objeto não existe</td><td>garantir objeto ou tratar antes</td></tr>
+<tr><td><code>Cannot read properties of undefined</code></td><td>parâmetro recebido é <code>undefined</code></td><td>pôr <code>= {}</code> no parâmetro</td></tr>
+<tr><td><code>SyntaxError: Unexpected token '='</code></td><td>atribuição a objeto sem parênteses</td><td><code>({ a } = obj);</code></td></tr>
+<tr><td><code>ReferenceError: x is not defined</code></td><td>renomeou e usou o nome antigo</td><td>usar o nome novo</td></tr>
+<tr><td>variável vale <code>undefined</code></td><td>a chave não existe no objeto</td><td>valor padrão na desestruturação</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>const { preco: valor } = produto</code> faz?</p>
+<label><input type="radio" name="q1"> Cria a variável <code>preco</code> com o valor de <code>valor</code></label>
+<label><input type="radio" name="q1"> Cria a variável <code>valor</code> com o valor de <code>produto.preco</code></label>
+<label><input type="radio" name="q1"> Renomeia a propriedade <code>preco</code> dentro do objeto</label>
+<label><input type="radio" name="q1"> Dá o valor padrão <code>valor</code> para <code>preco</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Qual é o valor de <code>cor</code> em <code>const { cor = 'sem cor' } = { cor: null }</code>?</p>
+<label><input type="radio" name="q2"> <code>'sem cor'</code></label>
+<label><input type="radio" name="q2"> <code>undefined</code></label>
+<label><input type="radio" name="q2"> <code>null</code></label>
+<label><input type="radio" name="q2"> O programa dá erro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que <code>const [, preco] = ['Caneca', 29.9]</code> guarda em <code>preco</code>?</p>
+<label><input type="radio" name="q3"> <code>29.9</code></label>
+<label><input type="radio" name="q3"> <code>'Caneca'</code></label>
+<label><input type="radio" name="q3"> Um array com os dois valores</label>
+<label><input type="radio" name="q3"> <code>undefined</code></label>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Tire <code>nome</code> e <code>preco</code> do objeto em uma linha:
+<code>const { <input data-answer="nome, preco|preco, nome"> } = produto;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Dê o padrão <code>'sem cor'</code> para a chave <code>cor</code>:
+<code>const { cor <input data-answer="= 'sem cor'|= &quot;sem cor&quot;|= 'sem cor',|=&quot;sem cor&quot;"> } = pedido;</code></div>
+</div>
+
+<h2>Missão final: a etiqueta que não pode imprimir undefined</h2>
+<p>A Ana imprimiu a etiqueta de um produto que veio sem <code>nome</code> e a linha saiu
+<code>undefined — R$ 12.50</code>. O programa não pode imprimir <code>undefined</code> em etiqueta nenhuma:
+quando o nome faltar, tem de sair <code>sem nome</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:sem nome — R$ 12.50;;nao:undefined">
+<p class="try-task"><strong>Missão:</strong> conserte a desestruturação do parâmetro para a segunda linha sair
+<code>sem nome — R$ 12.50</code>, mantendo a primeira igual.</p>
+<pre class="net">
+function etiqueta({ nome, preco }) {
+  return nome + ' — R$ ' + preco.toFixed(2);
+}
+
+console.log(etiqueta({ nome: 'Caneca', preco: 29.9 }));
+console.log(etiqueta({ preco: 12.5 }));
+</pre>
+<pre class="out">
+Caneca — R$ 29.90
+undefined — R$ 12.50
+</pre>
+<pre class="solucao">
+function etiqueta({ nome = 'sem nome', preco }) {
+  return nome + ' — R$ ' + preco.toFixed(2);
+}
+
+console.log(etiqueta({ nome: 'Caneca', preco: 29.9 }));
+console.log(etiqueta({ preco: 12.5 }));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Desestruturar é declarar variáveis cujo valor vem de um objeto (por chave) ou de um array (por posição).</li>
+  <li>O objeto e o array originais não mudam: a desestruturação lê, não consome nem copia a caixa.</li>
+  <li><code>chave: novoNome</code> renomeia; <code>chave = padrão</code> cobre o valor <code>undefined</code> — e só ele, <code>null</code> passa.</li>
+  <li>Em array, a vírgula vazia pula a posição e <code>...resto</code> guarda o que sobrou num array novo.</li>
+  <li><code>[a, b] = [b, a]</code> troca duas variáveis sem auxiliar, porque a direita é calculada antes.</li>
+  <li><code>function f({ a = 0 } = {})</code> é o padrão para parâmetro: um nível cobre a chave, o outro cobre a chamada sem argumento.</li>
+  <li>Colchete em objeto dá <code>is not iterable</code>; objeto <code>null</code> dá <code>Cannot destructure</code>; e <code>{ a } = obj</code> solto precisa de parênteses.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

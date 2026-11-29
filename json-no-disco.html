@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JSON no disco | Guia Node.js</title>
+<meta name="description" content="Ler, alterar e gravar JSON no disco com Node.js: JSON.parse e JSON.stringify, o null 2, o id novo, backup com copyFileSync e a troca atômica com arquivo temporário e rename.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>JSON <span class="hl">no disco</span></h1>
+<p class="intro">A Ana mudou o preço da caneca no programa, viu <code>27.9</code> na tela e foi dormir
+tranquila. No dia seguinte o preço era o antigo de novo. O programa tinha lido o arquivo, alterado o dado na
+memória e impresso o resultado — só não tinha feito a única coisa que importava: <em>gravar</em>. Nesta aula
+você vai fechar esse ciclo com a Ana, do arquivo para o objeto e do objeto de volta para o arquivo, e vai
+aprender as duas proteções que transformam um programa que grava em um programa em que se pode confiar:
+backup antes e troca atômica depois.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que alterar o objeto em memória não altera o arquivo no disco — e como fechar o ciclo.</li>
+  <li>O caminho completo: <code>readFileSync</code>, <code>JSON.parse</code>, a alteração,
+  <code>JSON.stringify</code> e <code>writeFileSync</code>.</li>
+  <li>O que <code>null, 2</code> faz com o arquivo, e por que a quebra de linha no fim importa.</li>
+  <li>Como acrescentar um registro sem repetir <code>id</code>.</li>
+  <li>Backup com <code>copyFileSync</code> e a troca atômica com <code>.tmp</code> + <code>renameSync</code>.</li>
+  <li>O que acontece quando dois programas gravam o mesmo arquivo.</li>
+  <li>A mesma tarefa com <code>await</code>, no lugar que o servidor usa.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno e a fotocópia</h2>
+<p>O caderno de preços da Ana fica atrás do balcão. Quando ela quer mudar um preço, ninguém escreve direto no
+caderno: ela abre, copia a página para um papel de rascunho, risca e reescreve no rascunho, confere a conta e
+só então passa a página nova para o caderno. O rascunho é a memória do programa; o caderno é o disco.</p>
+<p>A confusão do primeiro programa foi achar que mexer no rascunho mexia no caderno. Não mexe. O
+<code>readFileSync</code> tira uma <strong>fotocópia</strong> do caderno e entrega na mão do programa; o
+<code>JSON.parse</code> transforma essa fotocópia em algo que dá para editar. Enquanto o programa edita, o
+caderno continua fechado, intacto, com o preço velho. Gravar é o gesto de passar a página nova para o
+caderno — e é o único gesto que muda o mundo.</p>
+<p>E tem um detalhe de quem trabalha com papel: antes de passar a página nova, a Ana guarda a velha numa
+gaveta. Se a página nova sair errada, a loja não perde o preço de nada. No programa, essa gaveta é o arquivo
+de backup, e a página nova só entra no caderno depois de estar pronta e conferida — é o que esta aula chama de
+troca atômica.</p>
+
+<h2>1. O problema: mudou na memória, o disco não sabe</h2>
+<p>O primeiro programa lê, altera, imprime — e não grava. A saída parece certa até a segunda leitura:</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos[0].preco = 27.9;
+console.log('na memória:', produtos[0].preco);
+
+const noDisco = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('no disco:', noDisco[0].preco);
+
+$ node semGravar.js
+na memória: 27.9
+no disco: 29.9</pre>
+<p>Os dois números são verdadeiros ao mesmo tempo, e é isso que confunde: <code>produtos[0].preco</code> vale
+<code>27.9</code> na memória do programa, e o arquivo continua com <code>29.9</code>. O
+<code>readFileSync</code> da terceira linha tirou uma fotocópia <em>nova</em> do arquivo — nada do que foi
+editado está lá.</p>
+<p>Repare também no que <strong>não</strong> aconteceu: nenhum erro, nenhum aviso. O programa fez exatamente o
+que foi mandado, e o que foi mandado não incluía gravar. Esse é o defeito mais comum de quem está começando
+com arquivos — não é um bug de sintaxe, é uma etapa que faltou.</p>
+
+<h2>2. O ciclo completo: parse, alterar, stringify, gravar</h2>
+<p>Falta uma linha para o programa ficar certo — e ela tem duas partes: transformar o objeto em texto e
+escrever o texto no arquivo.</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos[0].preco = 27.9;
+fs.writeFileSync(caminho, JSON.stringify(produtos, null, 2) + '\n');
+
+console.log(fs.readFileSync(caminho, 'utf8'));
+
+$ node alterar.js
+[
+  {
+    "id": 1,
+    "nome": "Caneca",
+    "preco": 27.9,
+    "estoque": 12
+  },
+  {
+    "id": 2,
+    "nome": "Camiseta",
+    "preco": 59.9,
+    "estoque": 5
+  },
+  {
+    "id": 3,
+    "nome": "Chaveiro",
+    "preco": 9.9,
+    "estoque": 40
+  }
+]</pre>
+<p>Quatro etapas, e cada uma faz uma coisa só: <code>readFileSync</code> com <code>'utf8'</code> traz texto;
+<code>JSON.parse</code> transforma texto em array de objetos; a atribuição muda o dado; e
+<code>JSON.stringify</code> devolve texto, que o <code>writeFileSync</code> grava. O
+<code>console.log</code> do fim não é enfeite: ele lê o arquivo de novo, e é a prova de que o disco mudou.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>JSON.stringify(produtos, null, 2)</code></dt>
+  <dd>Transforma o array em texto. O segundo argumento (<code>null</code>) é o <em>replacer</em>, que aqui não
+  filtra nada; o terceiro (<code>2</code>) é a indentação em espaços. Sem o terceiro, o JSON sai numa linha
+  só.</dd>
+  <dt data-n="2"><code>+ '\n'</code></dt>
+  <dd>O <code>stringify</code> não põe quebra de linha no fim, e o arquivo do projeto tem. Sem esse
+  <code>'\n'</code>, o texto muda de 248 para 247 caracteres e qualquer comparação de arquivo passa a acusar
+  diferença em toda gravação.</dd>
+  <dt data-n="3"><code>fs.writeFileSync(caminho, texto)</code></dt>
+  <dd>Grava o texto no arquivo, substituindo o conteúdo anterior por inteiro. Se o arquivo não existir, ele é
+  criado; se existir, o que estava lá se perde. Não há append aqui — é substituição.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:no disco: 27.9">
+<p class="try-task"><strong>Missão:</strong> o programa muda o preço só na memória e o arquivo continua com o
+antigo. Termine o ciclo para que a segunda leitura mostre <code>no disco: 27.9</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos[0].preco = 27.9;
+const noDisco = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('no disco:', noDisco[0].preco);
+</pre>
+<pre class="out">
+no disco: 29.9
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos[0].preco = 27.9;
+fs.writeFileSync(caminho, JSON.stringify(produtos, null, 2) + '\n');
+const noDisco = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('no disco:', noDisco[0].preco);
+</pre>
+</div>
+
+<h2>3. <code>null, 2</code>: o arquivo é texto, não objeto</h2>
+<p>O terceiro argumento do <code>stringify</code> parece detalhe e não é: ele decide se o arquivo é legível por
+gente. Compare o mesmo dado nas duas formas:</p>
+<pre class="term">const fs = require('node:fs');
+
+const texto = fs.readFileSync('dados/produtos.json', 'utf8');
+const lista = JSON.parse(texto);
+const bonito = JSON.stringify(lista, null, 2);
+const compacto = JSON.stringify(lista);
+
+console.log('como está no disco:', texto.length, 'caracteres,', texto.split('\n').length, 'linhas');
+console.log('stringify(lista, null, 2):', bonito.length, 'caracteres');
+console.log('stringify(lista):', compacto.length, 'caracteres');
+
+$ node tamanhos.js
+como está no disco: 248 caracteres, 21 linhas
+stringify(lista, null, 2): 247 caracteres
+stringify(lista): 156 caracteres</pre>
+<p>Os três números contam a história. O arquivo tem 248 caracteres e o <code>null, 2</code> devolve 247: a
+diferença é a quebra de linha final que a Ana põe no arquivo e o <code>stringify</code> não. Sem o
+<code>null, 2</code>, o mesmo dado ocupa 156 caracteres, cabe numa linha e não dá para ler de olho.</p>
+<pre class="term">const fs = require('node:fs');
+
+const lista = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const compacto = JSON.stringify(lista);
+console.log(compacto);
+console.log('---');
+console.log(JSON.stringify(lista.length) + ' produtos');
+
+$ node compacto.js
+[{"id":1,"nome":"Caneca","preco":29.9,"estoque":12},{"id":2,"nome":"Camiseta","preco":59.9,"estoque":5},{"id":3,"nome":"Chaveiro","preco":9.9,"estoque":40}]
+---
+3 produtos</pre>
+<p>Qual usar? O compacto é 37% menor e serve para dado que ninguém vai abrir: resposta de API, arquivo de
+cache, pacote enviado por rede. O indentado serve para todo arquivo que alguém vai ler ou comparar no
+<code>git</code> — e, num projeto pequeno, é sempre. A regra prática do guia: <strong>arquivo que a Ana abre,
+<code>null, 2</code>; arquivo que só o programa abre, compacto</strong>.</p>
+
+<h2>4. Acrescentar um registro com <code>id</code> novo</h2>
+<p>Acrescentar é o mesmo ciclo com um passo a mais: o objeto novo precisa de um <code>id</code> que ainda não
+exista. Se o programa escrever <code>id: 4</code> na mão, na segunda vez que rodar haverá dois produtos com
+<code>id</code> 4 — e nenhum erro para avisar.</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+const proximoId = produtos.reduce((maior, p) =&gt; Math.max(maior, p.id), 0) + 1;
+produtos.push({ id: proximoId, nome: 'Boné', preco: 39.9, estoque: 8 });
+fs.writeFileSync(caminho, JSON.stringify(produtos, null, 2) + '\n');
+
+const depois = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('id novo:', proximoId);
+console.log(depois.map((p) =&gt; p.id + ' ' + p.nome).join('\n'));
+
+$ node acrescentar.js
+id novo: 4
+1 Caneca
+2 Camiseta
+3 Chaveiro
+4 Boné</pre>
+<p>O <code>reduce</code> percorre a lista guardando o maior <code>id</code> e soma um no fim. O <code>0</code>
+inicial importa: com a lista vazia, o maior é 0 e o primeiro <code>id</code> vira 1. É a mesma conta que a Ana
+faz no papel — "o último pedido foi o 3, então este é o 4" — escrita de um jeito que não erra quando a lista
+cresce, encolhe ou chega fora de ordem.</p>
+<p>Vale saber o que essa conta <em>não</em> resolve: dois programas acrescentando ao mesmo tempo podem escolher
+o mesmo <code>id</code>, porque os dois leram a lista antes de qualquer um gravar. O passo 6 volta a esse
+problema.</p>
+
+<h2>5. Gravar sem perder: backup e troca atômica</h2>
+<p>Até aqui, uma gravação ruim apaga o arquivo bom. O jeito de não perder é o mesmo da Ana com o caderno:
+guardar a página velha antes de escrever a nova, e escrever a nova num rascunho para só então passá-la a
+limpo.</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos[1].estoque = 3;
+
+fs.copyFileSync(caminho, caminho + '.bak');
+fs.writeFileSync(caminho + '.tmp', JSON.stringify(produtos, null, 2) + '\n');
+fs.renameSync(caminho + '.tmp', caminho);
+
+console.log('principal, Camiseta:', JSON.parse(fs.readFileSync(caminho, 'utf8'))[1].estoque);
+console.log('backup, Camiseta:', JSON.parse(fs.readFileSync(caminho + '.bak', 'utf8'))[1].estoque);
+console.log(fs.readdirSync('dados').join('\n'));
+
+$ node backup.js
+principal, Camiseta: 3
+backup, Camiseta: 5
+produtos.json
+produtos.json.bak</pre>
+<p>Quatro linhas, três fatos. O arquivo principal já tem <code>estoque: 3</code> porque o
+<code>renameSync</code> trocou o temporário por ele; o <code>.bak</code> guarda o estado anterior
+(<code>5</code>); e a pasta tem dois nomes — o temporário não ficou para trás, porque o rename o consumiu.</p>
+<p>Duas ideias, então. O <strong>backup</strong> (<code>copyFileSync</code> para <code>.bak</code>) é a página
+velha na gaveta: se a gravação nova sair errada, a Ana volta atrás copiando o <code>.bak</code> por cima. A
+<strong>troca atômica</strong> é o rascunho: o programa escreve o conteúdo novo em
+<code>produtos.json.tmp</code> e, quando o texto está completo, renomeia por cima do arquivo bom. O
+<code>renameSync</code> é uma operação só do sistema de arquivos — ou o arquivo antigo está lá, ou o novo está
+lá, nunca os dois pela metade.</p>
+<p>Se o programa cair antes do rename, o arquivo bom continua intacto e o rascunho fica sobrando:</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos.forEach((p) =&gt; { p.estoque = 0; });
+
+fs.writeFileSync(caminho + '.tmp', JSON.stringify(produtos, null, 2) + '\n');
+console.log('temporário escrito');
+
+const bom = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('o principal ainda tem', bom.length, 'produtos, e a Caneca com', bom[0].estoque);
+console.log(fs.readdirSync('dados').join('\n'));
+
+$ node caiu.js
+temporário escrito
+o principal ainda tem 3 produtos, e a Caneca com 12
+produtos.json
+produtos.json.tmp</pre>
+<p>O <code>estoque: 0</code> ficou só no temporário. É isso que "atômico" quer dizer na prática: o pior que
+acontece é sobrar um arquivo <code>.tmp</code> para apagar depois — nunca um <code>produtos.json</code>
+truncado ou pela metade.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:produtos: 4;;texto:backup: true">
+<p class="try-task"><strong>Missão:</strong> o programa acrescenta o Boné e grava por cima do arquivo, sem
+backup. Mude a gravação para o esquema seguro: copie <code>dados/produtos.json</code> para
+<code>dados/produtos.bak.json</code>, escreva num <code>.tmp</code> e renomeie. As duas linhas da saída têm de
+ser <code>produtos: 4</code> e <code>backup: true</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos.push({ id: 4, nome: 'Boné', preco: 39.9, estoque: 8 });
+fs.writeFileSync(caminho, JSON.stringify(produtos, null, 2) + '\n');
+
+console.log('produtos:', JSON.parse(fs.readFileSync(caminho, 'utf8')).length);
+console.log('backup:', fs.existsSync('dados/produtos.bak.json'));
+</pre>
+<pre class="out">
+produtos: 4
+backup: false
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+produtos.push({ id: 4, nome: 'Boné', preco: 39.9, estoque: 8 });
+
+fs.copyFileSync(caminho, 'dados/produtos.bak.json');
+fs.writeFileSync(caminho + '.tmp', JSON.stringify(produtos, null, 2) + '\n');
+fs.renameSync(caminho + '.tmp', caminho);
+
+console.log('produtos:', JSON.parse(fs.readFileSync(caminho, 'utf8')).length);
+console.log('backup:', fs.existsSync('dados/produtos.bak.json'));
+</pre>
+</div>
+
+<h2>6. Dois programas, o mesmo arquivo</h2>
+<p>Aqui está o limite do arquivo como banco de dados. Dois programas leem o mesmo arquivo, cada um muda o que
+lhe interessa e cada um grava a sua versão inteira:</p>
+<pre class="term">const fs = require('node:fs');
+const caminho = 'dados/produtos.json';
+
+const a = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+const b = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+
+a[0].estoque = 11;
+fs.writeFileSync(caminho, JSON.stringify(a, null, 2) + '\n');
+
+b[1].estoque = 4;
+fs.writeFileSync(caminho, JSON.stringify(b, null, 2) + '\n');
+
+const fim = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log('Caneca:', fim[0].estoque, '· Camiseta:', fim[1].estoque);
+
+$ node dois.js
+Caneca: 12 · Camiseta: 4</pre>
+<p>A Caneca devia estar com 11 e está com 12: a gravação de <code>b</code> partiu de uma leitura feita
+<em>antes</em> da gravação de <code>a</code>, e escreveu por cima. Chama-se <em>lost update</em> — a
+atualização perdida — e não é bug de código, é consequência de o arquivo inteiro ser a unidade de gravação.</p>
+<p>As saídas honestas, em ordem de simplicidade: (1) um programa só escreve naquele arquivo, e os outros pedem
+a ele; (2) cada programa grava um arquivo diferente e alguém junta depois; (3) o dado vai para um banco, que
+existe justamente para cuidar disso. O que não funciona é fingir que o problema não existe.</p>
+<p>Um hábito que reduz o estrago: <strong>reler antes de gravar</strong>, o mais perto possível do
+<code>writeFileSync</code>, e nunca guardar o objeto lido por minutos. Quanto menor a janela entre ler e
+gravar, menor a chance de alguém gravar no meio.</p>
+
+<h2>7. A mesma coisa com <code>await</code></h2>
+<p>Num servidor, a leitura e a gravação não podem travar o programa enquanto o disco responde. As funções são
+as mesmas, com <code>await</code> na frente e <code>fs/promises</code> no <code>require</code>:</p>
+<pre class="term">const fs = require('node:fs/promises');
+const caminho = 'dados/produtos.json';
+
+async function main() {
+  const produtos = JSON.parse(await fs.readFile(caminho, 'utf8'));
+  produtos[2].estoque = 44;
+  await fs.writeFile(caminho, JSON.stringify(produtos, null, 2) + '\n');
+  const conferido = JSON.parse(await fs.readFile(caminho, 'utf8'));
+  console.log('Chaveiro:', conferido[2].estoque);
+}
+
+main();
+
+$ node comAwait.js
+Chaveiro: 44</pre>
+<p>O ciclo é idêntico — ler, parse, alterar, stringify, gravar — e as três diferenças são de forma: o
+<code>require</code> é de <code>'node:fs/promises'</code>; toda operação devolve promessa e pede
+<code>await</code>; e o <code>await</code> só existe dentro de função <code>async</code>, daí o
+<code>main()</code>. Se a gravação falhar, o <code>await</code> lança — e sem <code>try/catch</code> em volta o
+processo cai, como qualquer promessa rejeitada.</p>
+
+<h2>Formas diferentes de gravar o mesmo JSON</h2>
+<p>Quatro jeitos, e a escolha depende de uma pergunta só: o que acontece se o programa morrer no meio?</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As gravações</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Se o programa cair no meio</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>direta</td><td><code>fs.writeFileSync(p, json)</code></td><td>o arquivo pode ficar pela metade</td><td>script curto, dado que se refaz</td></tr>
+<tr><td>com backup</td><td><code>copyFileSync(p, p + '.bak')</code> antes</td><td>existe uma cópia do estado anterior</td><td>arquivo que não pode ser perdido</td></tr>
+<tr><td>atômica</td><td><code>writeFileSync(p + '.tmp', …)</code> + <code>renameSync</code></td><td>o arquivo bom continua intacto</td><td>tudo que outro programa lê</td></tr>
+<tr><td>com await</td><td><code>await fs.writeFile(p, json)</code></td><td>igual à direta, sem travar o processo</td><td>servidor, CLI, código novo</td></tr>
+</tbody>
+</table>
+</div>
+<p>Backup e troca atômica não competem: eles resolvem problemas diferentes. O backup protege do conteúdo
+errado (o programa gravou besteira). A troca atômica protege da <em>gravação interrompida</em> (o programa morreu
+no meio). Um arquivo importante merece os dois.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o arquivo vazio e o <code>Unexpected end of JSON input</code></strong>
+<p>Um programa abria o arquivo com <code>writeFileSync(p, '')</code> "para limpar" e depois tentava ler. O
+<code>JSON.parse</code> de uma string vazia não devolve lista vazia: ele lança.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('vazio.json', '');
+try {
+  JSON.parse(fs.readFileSync('vazio.json', 'utf8'));
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node vazio.js
+SyntaxError: Unexpected end of JSON input</pre>
+<p>O conserto não é trocar <code>JSON.parse</code>: é nunca gravar <code>''</code> num arquivo de JSON. Para
+"começar do zero", grave <code>'[]'</code> (lista vazia) ou <code>'{}'</code> (objeto vazio) — os dois são JSON
+válido e o <code>parse</code> devolve o valor certo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o campo que sumiu no <code>stringify</code></strong>
+<p>A Ana gravou a lista de produtos e, no dia seguinte, todos estavam sem <code>id</code> e sem
+<code>estoque</code>. O programa tinha montado objetos novos com dois campos só:</p>
+<pre class="term">const fs = require('node:fs');
+
+const produtos = [{ id: 1, nome: 'Caneca', preco: 29.9, estoque: 12 }];
+fs.writeFileSync('dados/produtos.json', JSON.stringify(produtos, null, 2) + '\n');
+
+const lido = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const soNomeEPreco = lido.map((p) =&gt; ({ nome: p.nome, preco: p.preco }));
+fs.writeFileSync('dados/produtos.json', JSON.stringify(soNomeEPreco, null, 2) + '\n');
+console.log(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+$ node perdiCampos.js
+[
+  {
+    "nome": "Caneca",
+    "preco": 29.9
+  }
+]</pre>
+<p>O <code>JSON.stringify</code> grava exatamente as propriedades que o objeto tem — nem uma a mais. Montar um
+objeto novo a partir do antigo é uma forma silenciosa de apagar campo: quem escreve
+<code>{ nome: p.nome, preco: p.preco }</code> está dizendo que o resto não importa. O conserto é alterar o
+objeto recebido (<code>p.preco = …</code>) em vez de recriá-lo, ou usar
+<code>{ ...p, preco: novo }</code> para copiar tudo e mudar um campo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o arquivo que ainda não existe</strong>
+<p>O programa de pedidos rodava no primeiro dia do mês, quando <code>dados/pedidos.json</code> ainda não
+existia. Resultado:</p>
+<pre class="term">const fs = require('node:fs');
+
+const pedidos = JSON.parse(fs.readFileSync('dados/pedidos.json', 'utf8'));
+pedidos.push({ id: 1, total: 89.9 });
+
+$ node primeiroDia.js
+Error: ENOENT: no such file or directory, open 'dados/pedidos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:31)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>É <code>ENOENT</code>: o arquivo não está lá. Para um arquivo de dados que nasce vazio, o estado "não
+existe" deve ser tratado como "lista vazia", não como erro. Os dois jeitos de fazer isso estão na missão
+final.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: gravar por cima de uma alteração que o programa não viu</strong>
+<p>O programa da Ana lia o arquivo no começo, mostrava um menu, esperava a pessoa escolher e só então gravava.
+Entre a leitura e a gravação, o outro terminal gravou um preço novo — e o primeiro programa, sem saber, gravou
+a versão antiga com a alteração dele. O sintoma é o pior possível: "eu mudei, mas voltou". O conserto é
+reler imediatamente antes de gravar e comparar o que mudou, ou reduzir a janela: abrir, decidir, gravar,
+sair.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O ciclo, função por função</caption>
+<thead>
+<tr><th>Etapa</th><th>Código</th><th>Devolve</th><th>Cuidado</th></tr>
+</thead>
+<tbody>
+<tr><td>ler</td><td><code>fs.readFileSync(p, 'utf8')</code></td><td>string</td><td>sem <code>'utf8'</code> vem <code>Buffer</code></td></tr>
+<tr><td>interpretar</td><td><code>JSON.parse(texto)</code></td><td>objeto ou array</td><td>lança <code>SyntaxError</code> se o texto não for JSON</td></tr>
+<tr><td>alterar</td><td><code>obj.campo = valor</code></td><td>nada</td><td>mexe só na memória</td></tr>
+<tr><td>serializar</td><td><code>JSON.stringify(obj, null, 2)</code></td><td>string</td><td>não põe <code>\n</code> no fim</td></tr>
+<tr><td>gravar</td><td><code>fs.writeFileSync(p, texto)</code></td><td><code>undefined</code></td><td>substitui o arquivo inteiro</td></tr>
+<tr><td>conferir</td><td><code>fs.readFileSync(p, 'utf8')</code></td><td>string</td><td>sempre vale a pena na primeira execução</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>As opções do <code>stringify</code></caption>
+<thead>
+<tr><th>Argumento</th><th>Exemplo</th><th>O que faz</th></tr>
+</thead>
+<tbody>
+<tr><td>2º (<em>replacer</em>)</td><td><code>null</code></td><td>nada filtrado; um array de nomes mantém só esses campos</td></tr>
+<tr><td>3º (espaço)</td><td><code>2</code></td><td>indenta com 2 espaços; sem ele, tudo numa linha</td></tr>
+<tr><td>3º (espaço)</td><td><code>'\t'</code></td><td>indenta com tabulação, se o projeto usa tab</td></tr>
+<tr><td>fim do texto</td><td><code>+ '\n'</code></td><td>o arquivo termina com quebra de linha, como o editor faz</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>"mudei e voltou"</td><td>faltou o <code>writeFileSync</code></td><td>fechar o ciclo: stringify + write</td></tr>
+<tr><td><code>Unexpected end of JSON input</code></td><td>o arquivo está vazio ou foi truncado</td><td>gravar <code>'[]'</code>, não <code>''</code></td></tr>
+<tr><td>campos sumiram depois de gravar</td><td>o objeto foi recriado com menos campos</td><td>alterar o original, ou <code>{ ...p }</code></td></tr>
+<tr><td><code>ENOENT … open 'dados/x.json'</code></td><td>o arquivo ainda não existe</td><td>tratar como vazio e criar na primeira gravação</td></tr>
+<tr><td>alteração de outro programa desapareceu</td><td>dois leitores, duas gravações completas</td><td>reler antes de gravar; uma fonte só</td></tr>
+<tr><td>arquivo pela metade</td><td>gravação interrompida</td><td><code>.tmp</code> + <code>renameSync</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Transforme o objeto em texto indentado para gravar no arquivo:
+<code>const texto = JSON.<input data-answer="stringify">(produtos, null, <input data-answer="2">) + '\n';</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Grave o texto no arquivo de produtos:
+<code>fs.<input data-answer="writeFileSync">(caminho, texto)</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O programa leu o arquivo, mudou <code>produtos[0].preco</code> e imprimiu o valor novo. Por
+que o arquivo continua com o preço antigo?</p>
+<label><input type="radio" name="q1"> Porque o <code>JSON.parse</code> devolve uma cópia só para leitura</label>
+<label><input type="radio" name="q1"> Porque o Node guarda a gravação em memória por um minuto</label>
+<label><input type="radio" name="q1"> Porque faltou <code>JSON.stringify</code> + <code>writeFileSync</code></label>
+<label><input type="radio" name="q1"> Porque o arquivo está aberto em outro programa</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Qual é a vantagem de gravar em <code>produtos.json.tmp</code> e depois renomear por cima de
+<code>produtos.json</code>?</p>
+<label><input type="radio" name="q2"> O arquivo fica menor no disco</label>
+<label><input type="radio" name="q2"> Se o programa cair no meio, o arquivo bom continua intacto</label>
+<label><input type="radio" name="q2"> O <code>renameSync</code> faz backup automático do destino</label>
+<label><input type="radio" name="q2"> O Node só permite gravar arquivos com nome terminado em <code>.tmp</code></label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Para que serve o <code>2</code> em <code>JSON.stringify(produtos, null, 2)</code>?</p>
+<label><input type="radio" name="q3"> Para indentar o texto com 2 espaços, deixando o arquivo legível</label>
+<label><input type="radio" name="q3"> Para limitar o JSON a 2 níveis de profundidade</label>
+<label><input type="radio" name="q3"> Para gravar só 2 produtos</label>
+<label><input type="radio" name="q3"> Para ordenar as chaves em ordem alfabética</label>
+</div>
+
+<h2>Missão final: o arquivo do primeiro dia do mês</h2>
+<p>O programa de pedidos lê <code>dados/pedidos.json</code>, que ainda não existe. Sua tarefa: tratar a
+ausência como lista vazia, acrescentar o primeiro pedido e gravar o arquivo — sem deixar o programa cair.</p>
+<div class="trynode" data-modo="js" data-goal="ok:;;texto:pedidos: 1">
+<p class="try-task"><strong>Missão:</strong> faça o programa rodar mesmo quando <code>dados/pedidos.json</code>
+não existe. Ele deve imprimir <code>pedidos: 1</code> e criar o arquivo com o pedido dentro.</p>
+<pre class="net">
+const fs = require('node:fs');
+const caminho = 'dados/pedidos.json';
+
+const pedidos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+pedidos.push({ id: 1, total: 89.9 });
+fs.writeFileSync(caminho, JSON.stringify(pedidos, null, 2) + '\n');
+console.log('pedidos:', pedidos.length);
+</pre>
+<pre class="out">
+Error: ENOENT: no such file or directory, open 'dados/pedidos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:31)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const caminho = 'dados/pedidos.json';
+
+const pedidos = fs.existsSync(caminho)
+  ? JSON.parse(fs.readFileSync(caminho, 'utf8'))
+  : [];
+pedidos.push({ id: 1, total: 89.9 });
+fs.writeFileSync(caminho, JSON.stringify(pedidos, null, 2) + '\n');
+console.log('pedidos:', pedidos.length);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Alterar o objeto em memória não altera o arquivo: o ciclo só fecha com <code>JSON.stringify</code> e <code>writeFileSync</code>.</li>
+  <li>O ciclo é ler com <code>'utf8'</code>, <code>JSON.parse</code>, alterar, <code>JSON.stringify(obj, null, 2)</code> e gravar.</li>
+  <li>O <code>stringify</code> não põe quebra de linha no fim: some <code>+ '\n'</code> para o arquivo ficar igual ao que o editor escreve.</li>
+  <li><code>id</code> novo sai de <code>reduce</code> com <code>Math.max</code> + 1 — nunca escrito na mão.</li>
+  <li>Backup com <code>copyFileSync</code> protege do conteúdo errado; <code>.tmp</code> + <code>renameSync</code> protege da gravação interrompida.</li>
+  <li>Dois programas que leem e gravam o mesmo arquivo perdem atualização: releia antes de gravar ou tenha uma fonte só.</li>
+  <li>Arquivo que pode não existir se trata como lista vazia — <code>ENOENT</code> não é motivo para derrubar o programa.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

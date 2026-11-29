@@ -1,0 +1,889 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Encurtador | Guia Node.js</title>
+<meta name="description" content="Projeto de encurtador de links: código de seis caracteres com sha256, JSON no disco, redirect 302, contador de cliques e quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Encurtador</span>: links curtos que levam a algum lugar</h1>
+<p class="intro">A Ana vende canecas e manda o link do produto pelo celular. O endereço é uma linha
+comprida, com acento, <code>?</code> e <code>&amp;</code>, e no aplicativo de mensagens ele quebra em três
+pedaços — o cliente clica no pedaço errado e cai numa página que não existe. Ela quer um endereço curto
+da própria loja, do tipo <code>http://loja.test:3000/a74a3a</code>, que ela possa ditar no balcão, imprimir
+no cartão e colar em qualquer lugar. É o projeto em que o programa precisa <strong>inventar um nome
+curto</strong> para uma coisa que já tem nome longo, guardar a ligação entre os dois e desfazer o caminho
+quando alguém clicar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Gerar um código curto e estável com <code>crypto.createHash('sha256')</code> — <a href="buffer.html">Buffer</a> e <a href="resposta-json.html">Responder JSON</a>.</li>
+  <li>Ler a URL longa da query string com <code>searchParams.get('url')</code> — <a href="querystring.html">Query string</a>.</li>
+  <li>Responder com redirecionamento: <code>writeHead(302, { location })</code> — <a href="status-e-headers.html">Status e cabeçalhos</a>.</li>
+  <li>Guardar pares de código e URL num arquivo JSON e reler a cada pedido — <a href="json-no-disco.html">JSON no disco</a>.</li>
+  <li>Cuidar da ordem das rotas para <code>/links</code> não ser lido como um código — <a href="rotas.html">Rotas</a> e <a href="nao-encontrado.html">O 404</a>.</li>
+  <li>Contar cliques e devolver estatísticas ordenadas — <a href="map-filter-reduce.html">Map, filter e reduce</a>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o talão de cupons numerados</h2>
+<p>Numa loja antiga, cada promoção ganhava um cupom com número: o cliente levava o cupom, e o número era
+tudo o que ele precisava lembrar. Atrás do balcão, um caderno dizia a que cada número correspondia —
+"182: caneca azul, lote de inverno". O cupom é curto porque o número é curto; o caderno é que guarda o
+significado.</p>
+<p>O encurtador é exatamente isso. O <strong>código</strong> é o número do cupom
+(<code>a74a3a</code>); o <strong>arquivo</strong> é o caderno, com uma linha por código dizendo qual URL
+ele representa; e o <strong>redirecionamento</strong> é o atendente lendo o número, indo ao caderno e
+mandando o cliente para a prateleira certa. Um link encurtado tem sempre quatro campos:</p>
+<pre class="term">{ "codigo": "a74a3a", "url": "https://loja.test/canecas", "cliques": 0 }</pre>
+<p>Duas decisões definem o projeto. A primeira é <em>como o número é escolhido</em>: aleatório (e aí o
+mesmo link ganha número novo a cada pedido) ou derivado do conteúdo (e aí o mesmo link ganha sempre o
+mesmo número). A segunda é <em>como o número volta a virar URL</em>: com uma resposta
+<code>302</code> que manda o navegador para o endereço guardado. As duas aparecem já na Versão 1, porque
+sem elas o programa não é um encurtador — é um gerador de números.</p>
+
+<h2>O que vamos construir</h2>
+<p>A sessão abaixo é a do programa pronto — o <code>encurtador.js</code> da Versão 4 — rodando: dois links
+encurtados, dois acessos ao primeiro e a lista final com as estatísticas. Como na agenda, o bloco de
+<code>fetch</code> do fim do arquivo muda de uma seção para outra: aqui ele mostra o caminho completo; na
+Versão 4 ele ataca as recusas.</p>
+<pre class="term">$ node encurtador.js
+1) encurtar canecas → 201
+{
+  "codigo": "a74a3a",
+  "url": "https://loja.test/canecas",
+  "cliques": 0
+}
+2) encurtar camiseta → 201
+3) abrir /a74a3a → 302 | location: https://loja.test/canecas
+4) abrir /a74a3a de novo → 302
+5) GET /links → 200
+{
+  "total": 2,
+  "links": [
+    {
+      "codigo": "a74a3a",
+      "url": "https://loja.test/canecas",
+      "cliques": 2
+    },
+    {
+      "codigo": "653aab",
+      "url": "https://loja.test/camiseta",
+      "cliques": 0
+    }
+  ]
+}</pre>
+<p>Repare no <code>302</code> com <code>location: https://loja.test/canecas</code>: o servidor não devolve
+a página, devolve o <em>endereço</em> dela. Quem busca o conteúdo é o cliente, num segundo pedido — e é por
+isso que um encurtador é barato: ele não copia site nenhum, só aponta. O
+<code>cliques: 2</code> no fim é o efeito de duas visitas ao <code>/a74a3a</code>.</p>
+<p>O <code>fetch</code> do fim do arquivo pede com <code>{ redirect: 'manual' }</code>. Sem essa opção, o
+próprio <code>fetch</code> seguiria o redirecionamento e a resposta seria a da página de destino — o
+<code>302</code> nunca apareceria na tela. Navegador faz o mesmo que o <code>fetch</code> padrão: segue. É
+por isso que, para o cliente, o link curto "funciona" sem ele ver status nenhum.</p>
+
+<h2>Antes da versão 1: dois códigos para o mesmo link</h2>
+<p>O primeiro rascunho sorteava o código, que é o jeito mais óbvio de inventar um nome curto:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const alvo = url.searchParams.get('url');
+  const codigo = Math.random().toString(36).slice(2, 8);
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ url: alvo, codigo }, null, 2));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 2; i++) {
+    const r = await fetch('http://loja.test:3000/encurtar?url=https://loja.test/canecas');
+    console.log('pedido ' + i + ' →', r.status);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node encurtador.js
+pedido 1 → 200
+{
+  "url": "https://loja.test/canecas",
+  "codigo": "4lfcz5"
+}
+pedido 2 → 200
+{
+  "url": "https://loja.test/canecas",
+  "codigo": "70yf53"
+}</pre>
+<p>Dois pedidos idênticos, dois códigos diferentes. O problema não é o sorteio em si: é que o sorteio
+acontece <strong>a cada pedido</strong>. A Ana manda o link <code>/4lfcz5</code> para uma cliente, a página
+recarrega, ela pede o link de novo e recebe <code>/70yf53</code> — que não está gravado em lugar nenhum e,
+portanto, responde <code>404</code>. Um código precisa ser <em>derivado</em> da URL: mesma entrada, mesma
+saída, sempre.</p>
+<p>O segundo rascunho tentou ler a URL longa cortando a string do pedido no <code>=</code>:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const alvo = req.url.split('url=')[1];
+  res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ url: alvo }, null, 2));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const alvo = 'https://loja.test/canecas?cor=azul';
+  const r = await fetch('http://loja.test:3000/encurtar?url=' + encodeURIComponent(alvo));
+  console.log('GET /encurtar?url=' + encodeURIComponent(alvo), '→', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node encurtador.js
+GET /encurtar?url=https%3A%2F%2Floja.test%2Fcanecas%3Fcor%3Dazul → 201
+{
+  "url": "https%3A%2F%2Floja.test%2Fcanecas%3Fcor%3Dazul"
+}</pre>
+<p>O valor guardado é <code>https%3A%2F%2Floja.test%2Fcanecas%3Fcor%3Dazul</code>. A URL que a Ana digitou
+estava <em>codificada</em> na query string — <code>:</code> virou <code>%3A</code>, <code>/</code> virou
+<code>%2F</code> —, e o <code>split</code> devolve o texto exatamente como veio. Guardar isso é guardar um
+endereço que nenhum navegador abre, e o <code>302</code> apontaria para o nada.</p>
+<p>As duas lições ficam para o resto do projeto: <strong>o código é derivado da URL</strong>
+(<code>sha256</code>) e <strong>a query string é lida com <code>searchParams</code></strong>, que decodifica
+sozinho. A partir da Versão 1, ninguém mais corta <code>req.url</code> na mão.</p>
+
+<h2>Versão 1: o código sai do hash</h2>
+<p>A primeira versão faz uma coisa só: transforma uma URL num código de seis caracteres, sem guardar nada.
+É a peça que faltava para o código ser estável.</p>
+<pre class="term">const http = require('node:http');
+const crypto = require('node:crypto');
+
+const codigoDe = (url) =&gt; crypto.createHash('sha256').update(url).digest('hex').slice(0, 6);
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  if (url.pathname === '/encurtar') {
+    const alvo = url.searchParams.get('url');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ url: alvo, codigo: codigoDe(alvo) }, null, 2));
+  } else {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ erro: 'rota não encontrada' }, null, 2));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const alvo of ['https://loja.test/canecas', 'https://loja.test/camiseta', 'https://loja.test/canecas']) {
+    const r = await fetch('http://loja.test:3000/encurtar?url=' + alvo);
+    console.log('GET /encurtar?url=' + alvo, '→', r.status);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node encurtador.js
+GET /encurtar?url=https://loja.test/canecas → 200
+{
+  "url": "https://loja.test/canecas",
+  "codigo": "a74a3a"
+}
+GET /encurtar?url=https://loja.test/camiseta → 200
+{
+  "url": "https://loja.test/camiseta",
+  "codigo": "653aab"
+}
+GET /encurtar?url=https://loja.test/canecas → 200
+{
+  "url": "https://loja.test/canecas",
+  "codigo": "a74a3a"
+}</pre>
+<p>Três pedidos: canecas, camiseta, canecas de novo. O primeiro e o terceiro devolvem
+<code>a74a3a</code>, porque a entrada é a mesma — o <code>sha256</code> é uma função determinística: para
+cada texto existe sempre o mesmo resumo de 64 caracteres hexadecimais, e o
+<code>.slice(0, 6)</code> pega os seis primeiros.</p>
+<p>Por que cortar? Porque o resumo inteiro tem 64 caracteres, mais longo que muita URL original. Seis
+caracteres hexadecimais dão <code>16^6</code> — cerca de 16 milhões de combinações. Parece muito e não é:
+pela lógica do aniversário, com alguns milhares de links a chance de dois caírem no mesmo código já
+incomoda. O código desta versão não confere colisão; a Versão 4 é o lugar de pensar nisso.</p>
+
+<h2>Versão 2: o código vira uma linha no caderno</h2>
+<p>Gerar o código não basta: alguém precisa lembrar a que ele corresponde. A Versão 2 grava o par
+<code>codigo</code> e <code>url</code> em <code>dados/links.json</code> e usa a segunda rota — a que pega o
+código no caminho e responde <code>302</code>.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+
+const codigoDe = (url) =&gt; crypto.createHash('sha256').update(url).digest('hex').slice(0, 6);
+const ler = () =&gt; (fs.existsSync(caminho) ? JSON.parse(fs.readFileSync(caminho, 'utf8')) : []);
+const gravar = (lista) =&gt; fs.writeFileSync(caminho, JSON.stringify(lista, null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const responder = (codigo, dados) =&gt; {
+    res.writeHead(codigo, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(dados, null, 2));
+  };
+
+  if (url.pathname === '/encurtar') {
+    const alvo = url.searchParams.get('url');
+    const codigo = codigoDe(alvo);
+    const links = ler();
+    if (!links.some((l) =&gt; l.codigo === codigo)) {
+      links.push({ codigo, url: alvo, cliques: 0 });
+      gravar(links);
+    }
+    responder(201, { codigo, url: alvo });
+  } else {
+    const codigo = url.pathname.slice(1);
+    const link = ler().find((l) =&gt; l.codigo === codigo);
+    if (!link) return responder(404, { erro: 'código não encontrado', codigo });
+    res.writeHead(302, { location: link.url });
+    res.end();
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  let r = await fetch('http://loja.test:3000/encurtar?url=https://loja.test/canecas');
+  console.log('GET /encurtar →', r.status);
+  const { codigo } = await r.json();
+  console.log('código:', codigo);
+
+  r = await fetch('http://loja.test:3000/' + codigo, { redirect: 'manual' });
+  console.log('GET /' + codigo, '→', r.status);
+  console.log('location:', r.headers.get('location'));
+
+  r = await fetch('http://loja.test:3000/zzzzzz', { redirect: 'manual' });
+  console.log('GET /zzzzzz →', r.status);
+  console.log(await r.text());
+  console.log('no arquivo:');
+  console.log(fs.readFileSync(caminho, 'utf8'));
+  servidor.close();
+});
+
+$ node encurtador.js
+GET /encurtar → 201
+código: a74a3a
+GET /a74a3a → 302
+location: https://loja.test/canecas
+GET /zzzzzz → 404
+{
+  "erro": "código não encontrado",
+  "codigo": "zzzzzz"
+}
+no arquivo:
+[
+  {
+    "codigo": "a74a3a",
+    "url": "https://loja.test/canecas",
+    "cliques": 0
+  }
+]</pre>
+<p>O primeiro pedido cria o registro e responde <code>201</code>; o segundo abre o código e recebe
+<code>302</code> com <code>location</code>; o terceiro, um código que não existe, recebe <code>404</code>
+com o código repetido no corpo — útil para quem está depurando. No fim, o arquivo com o registro
+completo.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>crypto.createHash('sha256').update(url).digest('hex')</code></dt>
+  <dd>Cria o resumo: <code>update</code> recebe o texto, <code>digest('hex')</code> fecha o cálculo e
+  devolve os 64 caracteres em hexadecimal. Depois desse <code>digest</code>, o objeto não pode ser usado
+  outra vez — cada URL precisa de um <code>createHash</code> novo.</dd>
+  <dt data-n="2"><code>url.pathname.slice(1)</code></dt>
+  <dd>O caminho chega com barra na frente (<code>/a74a3a</code>), e o código gravado não tem barra. O
+  <code>slice(1)</code> tira a primeira posição — funciona para <code>/a74a3a</code> e é a origem do
+  cenário da barra no fim, mais adiante.</dd>
+  <dt data-n="3"><code>res.writeHead(302, { location: link.url })</code></dt>
+  <dd>O status <code>302</code> é "encontrado em outro lugar", e o cabeçalho <code>location</code> é o
+  outro lugar. O corpo fica vazio: quem lê o cabeçalho é o cliente, não uma pessoa.</dd>
+  <dt data-n="4"><code>if (!links.some((l) =&gt; l.codigo === codigo))</code></dt>
+  <dd>Antes de gravar, confere se o código já está lá. É o que faz o segundo pedido do mesmo link não criar
+  uma linha repetida — e é o que a Versão 4 transforma em resposta <code>200</code> em vez de
+  <code>201</code>.</dd>
+</dl>
+<p>O <code>fs.mkdirSync('dados', { recursive: true })</code> no começo do arquivo resolve o
+<code>ENOENT</code> de pasta inexistente, como no projeto de notas. O <code>gravar</code> reescreve o
+arquivo inteiro com <code>writeFileSync</code>: não existe "acrescentar uma linha" num JSON.</p>
+
+<h2>Versão 3: contar cliques e listar</h2>
+<p>Um encurtador sem número de cliques é um caderno sem marcação: a Ana não sabe qual link vale a pena
+repetir. A Versão 3 acrescenta o contador e a rota <code>/links</code>.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+
+const codigoDe = (url) =&gt; crypto.createHash('sha256').update(url).digest('hex').slice(0, 6);
+const ler = () =&gt; (fs.existsSync(caminho) ? JSON.parse(fs.readFileSync(caminho, 'utf8')) : []);
+const gravar = (lista) =&gt; fs.writeFileSync(caminho, JSON.stringify(lista, null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const responder = (codigo, dados) =&gt; {
+    res.writeHead(codigo, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(dados, null, 2));
+  };
+
+  if (url.pathname === '/encurtar') {
+    const alvo = url.searchParams.get('url');
+    const codigo = codigoDe(alvo);
+    const links = ler();
+    if (!links.some((l) =&gt; l.codigo === codigo)) {
+      links.push({ codigo, url: alvo, cliques: 0 });
+      gravar(links);
+    }
+    responder(201, { codigo, url: alvo });
+  } else if (url.pathname === '/links') {
+    const links = ler().sort((a, b) =&gt; b.cliques - a.cliques);
+    responder(200, { total: links.length, links });
+  } else {
+    const codigo = url.pathname.slice(1);
+    const links = ler();
+    const link = links.find((l) =&gt; l.codigo === codigo);
+    if (!link) return responder(404, { erro: 'código não encontrado', codigo });
+    link.cliques += 1;
+    gravar(links);
+    res.writeHead(302, { location: link.url });
+    res.end();
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  let r = await fetch('http://loja.test:3000/encurtar?url=https://loja.test/canecas');
+  console.log('GET /encurtar →', r.status);
+  for (let i = 1; i &lt;= 2; i++) {
+    r = await fetch('http://loja.test:3000/a74a3a', { redirect: 'manual' });
+    console.log('clique ' + i + ' →', r.status, '| location:', r.headers.get('location'));
+  }
+  r = await fetch('http://loja.test:3000/links');
+  console.log('GET /links →', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node encurtador.js
+GET /encurtar → 201
+clique 1 → 302 | location: https://loja.test/canecas
+clique 2 → 302 | location: https://loja.test/canecas
+GET /links → 200
+{
+  "total": 1,
+  "links": [
+    {
+      "codigo": "a74a3a",
+      "url": "https://loja.test/canecas",
+      "cliques": 2
+    }
+  ]
+}</pre>
+<p>Dois acessos ao código, e a lista mostra <code>"cliques": 2</code>. A linha que faz isso é
+<code>link.cliques += 1</code> antes do <code>gravar</code> — e o detalhe que derruba muita gente está na
+ordem: é preciso gravar <strong>a mesma lista que foi alterada</strong>. Um
+<code>gravar(ler())</code> relê o arquivo do zero e joga o incremento no lixo; é a missão da segunda caixa
+desta seção.</p>
+<p>A rota <code>/links</code> ordena por cliques com <code>sort((a, b) =&gt; b.cliques - a.cliques)</code>,
+do mais visitado para o menos visitado. E ela precisa ser conferida <strong>antes</strong> da rota do
+código: para o programa, <code>/links</code> é só um caminho de sete letras, e a rota do código aceitaria
+<code>links</code> como código — respondendo <code>404</code> com
+<code>"codigo": "links"</code>. É a missão da primeira caixa.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:&quot;total&quot;: 1">
+<p class="try-task"><strong>Missão:</strong> <code>GET /links</code> está respondendo <code>404</code> com
+<code>"codigo": "links"</code>, porque a rota do código atende primeiro. Faça a listagem responder
+<code>200</code> com <code>"total": 1</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync(caminho, JSON.stringify([{ codigo: 'a74a3a', url: 'https://loja.test/canecas', cliques: 0 }], null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  const codigo = url.pathname.slice(1);
+  const links = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+  const link = links.find((l) =&gt; l.codigo === codigo);
+  if (!link) {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ erro: 'código não encontrado', codigo }, null, 2));
+  }
+  res.writeHead(302, { location: link.url });
+  res.end();
+
+  if (url.pathname === '/links') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ total: links.length, links }, null, 2));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/links', { redirect: 'manual' });
+  console.log('GET /links →', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+GET /links → 404
+{
+  "erro": "código não encontrado",
+  "codigo": "links"
+}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync(caminho, JSON.stringify([{ codigo: 'a74a3a', url: 'https://loja.test/canecas', cliques: 0 }], null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const links = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+
+  if (url.pathname === '/links') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ total: links.length, links }, null, 2));
+  }
+
+  const codigo = url.pathname.slice(1);
+  const link = links.find((l) =&gt; l.codigo === codigo);
+  if (!link) {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ erro: 'código não encontrado', codigo }, null, 2));
+  }
+  res.writeHead(302, { location: link.url });
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/links', { redirect: 'manual' });
+  console.log('GET /links →', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<div class="trynode" data-modo="js" data-goal="texto:&quot;cliques&quot;: 2">
+<p class="try-task"><strong>Missão:</strong> o link foi aberto duas vezes e a listagem continua mostrando
+<code>"cliques": 0</code>. Faça o contador chegar a <code>2</code> — gravando a mesma lista que foi
+alterada.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync(caminho, JSON.stringify([{ codigo: 'a74a3a', url: 'https://loja.test/canecas', cliques: 0 }], null, 2) + '\n');
+
+const ler = () =&gt; JSON.parse(fs.readFileSync(caminho, 'utf8'));
+const gravar = (lista) =&gt; fs.writeFileSync(caminho, JSON.stringify(lista, null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  if (url.pathname === '/links') {
+    const links = ler();
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ total: links.length, links }, null, 2));
+  }
+
+  const link = ler().find((l) =&gt; l.codigo === url.pathname.slice(1));
+  link.cliques += 1;
+  gravar(ler());
+  res.writeHead(302, { location: link.url });
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 2; i++) {
+    await fetch('http://loja.test:3000/a74a3a', { redirect: 'manual' });
+  }
+  const r = await fetch('http://loja.test:3000/links');
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+{
+  "total": 1,
+  "links": [
+    {
+      "codigo": "a74a3a",
+      "url": "https://loja.test/canecas",
+      "cliques": 0
+    }
+  ]
+}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+fs.writeFileSync(caminho, JSON.stringify([{ codigo: 'a74a3a', url: 'https://loja.test/canecas', cliques: 0 }], null, 2) + '\n');
+
+const ler = () =&gt; JSON.parse(fs.readFileSync(caminho, 'utf8'));
+const gravar = (lista) =&gt; fs.writeFileSync(caminho, JSON.stringify(lista, null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  if (url.pathname === '/links') {
+    const links = ler();
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({ total: links.length, links }, null, 2));
+  }
+
+  const links = ler();
+  const link = links.find((l) =&gt; l.codigo === url.pathname.slice(1));
+  link.cliques += 1;
+  gravar(links);
+  res.writeHead(302, { location: link.url });
+  res.end();
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (let i = 1; i &lt;= 2; i++) {
+    await fetch('http://loja.test:3000/a74a3a', { redirect: 'manual' });
+  }
+  const r = await fetch('http://loja.test:3000/links');
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Versão 4: conferir a URL e não zerar o que existe</h2>
+<p>A última versão não cria rota nova: cria <strong>regras</strong>. URL que não começa com
+<code>http://</code> ou <code>https://</code> é recusada, link repetido devolve <code>200</code> com o
+registro que já existe (e os cliques intactos) e código desconhecido continua <code>404</code>.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const crypto = require('node:crypto');
+
+const caminho = 'dados/links.json';
+fs.mkdirSync('dados', { recursive: true });
+
+const codigoDe = (url) =&gt; crypto.createHash('sha256').update(url).digest('hex').slice(0, 6);
+const ler = () =&gt; (fs.existsSync(caminho) ? JSON.parse(fs.readFileSync(caminho, 'utf8')) : []);
+const gravar = (lista) =&gt; fs.writeFileSync(caminho, JSON.stringify(lista, null, 2) + '\n');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const responder = (codigo, dados) =&gt; {
+    res.writeHead(codigo, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(dados, null, 2));
+  };
+
+  if (url.pathname === '/encurtar') {
+    const alvo = url.searchParams.get('url');
+    if (!alvo) return responder(400, { erro: 'faltou o parâmetro url' });
+    if (!/^https?:\/\//.test(alvo)) {
+      return responder(400, { erro: 'a url precisa começar com http:// ou https://', url: alvo });
+    }
+    const codigo = codigoDe(alvo);
+    const links = ler();
+    const existente = links.find((l) =&gt; l.codigo === codigo);
+    if (existente) return responder(200, existente);
+    const novo = { codigo, url: alvo, cliques: 0 };
+    links.push(novo);
+    gravar(links);
+    responder(201, novo);
+  } else if (url.pathname === '/links') {
+    const links = ler().sort((a, b) =&gt; b.cliques - a.cliques);
+    responder(200, { total: links.length, links });
+  } else {
+    const codigo = url.pathname.slice(1);
+    const links = ler();
+    const link = links.find((l) =&gt; l.codigo === codigo);
+    if (!link) return responder(404, { erro: 'código não encontrado', codigo });
+    link.cliques += 1;
+    gravar(links);
+    res.writeHead(302, { location: link.url });
+    res.end();
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const chamar = async (pedido, opcoes) =&gt; {
+    const r = await fetch('http://loja.test:3000' + pedido, opcoes);
+    console.log('GET', pedido, '→', r.status);
+    const texto = await r.text();
+    if (texto) console.log(texto);
+  };
+  await chamar('/encurtar');
+  await chamar('/encurtar?url=loja.test/canecas');
+  await chamar('/encurtar?url=https://loja.test/canecas');
+  await chamar('/a74a3a', { redirect: 'manual' });
+  await chamar('/a74a3a', { redirect: 'manual' });
+  await chamar('/encurtar?url=https://loja.test/canecas');
+  await chamar('/zzzzzz');
+  await chamar('/links');
+  servidor.close();
+});
+
+$ node encurtador.js
+GET /encurtar → 400
+{
+  "erro": "faltou o parâmetro url"
+}
+GET /encurtar?url=loja.test/canecas → 400
+{
+  "erro": "a url precisa começar com http:// ou https://",
+  "url": "loja.test/canecas"
+}
+GET /encurtar?url=https://loja.test/canecas → 201
+{
+  "codigo": "a74a3a",
+  "url": "https://loja.test/canecas",
+  "cliques": 0
+}
+GET /a74a3a → 302
+GET /a74a3a → 302
+GET /encurtar?url=https://loja.test/canecas → 200
+{
+  "codigo": "a74a3a",
+  "url": "https://loja.test/canecas",
+  "cliques": 2
+}
+GET /zzzzzz → 404
+{
+  "erro": "código não encontrado",
+  "codigo": "zzzzzz"
+}
+GET /links → 200
+{
+  "total": 1,
+  "links": [
+    {
+      "codigo": "a74a3a",
+      "url": "https://loja.test/canecas",
+      "cliques": 2
+    }
+  ]
+}</pre>
+<p>Leia a sequência: sem <code>url</code> → <code>400</code>; com endereço sem protocolo →
+<code>400</code>; com endereço completo → <code>201</code>; dois acessos ao código; o mesmo link encurtado
+de novo → <code>200</code> com <code>"cliques": 2</code> preservado; código inventado →
+<code>404</code>; e a listagem final com o total.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>if (!alvo) return responder(400, …)</code></dt>
+  <dd>O <code>searchParams.get</code> devolve <code>null</code> quando o parâmetro não veio. Recusar antes
+  de calcular o código evita gravar <code>sha256</code> da string <code>"null"</code>, que é o tipo de
+  registro fantasma que ninguém encontra depois.</dd>
+  <dt data-n="2"><code>/^https?:\/\//.test(alvo)</code></dt>
+  <dd>Confere se o endereço começa com <code>http://</code> ou <code>https://</code>. Sem essa conferência,
+  <code>loja.test/canecas</code> é aceito e o <code>302</code> manda o cliente para um caminho
+  relativo.</dd>
+  <dt data-n="3"><code>if (existente) return responder(200, existente)</code></dt>
+  <dd>Mesmo link, mesmo código: em vez de criar outro registro, devolve o que já estava lá com status
+  <code>200</code>. É o que preserva o contador — e o que diferencia "criei agora" de "já
+  existia".</dd>
+  <dt data-n="4"><code>const codigo = url.pathname.slice(1)</code>, depois do <code>/links</code></dt>
+  <dd>A rota do código é a última da cadeia, de propósito: ela aceita qualquer coisa, e por isso só pode
+  ser testada quando as rotas fixas (<code>/encurtar</code> e <code>/links</code>) já não
+  casaram.</dd>
+</dl>
+<p>Sobre colisão, a conversa honesta: dois links diferentes podem gerar os mesmos seis caracteres. Com
+<code>some</code> conferindo o código e o registro guardando a URL, o programa simplesmente trata o segundo
+como "já existe" e devolve o link do primeiro — errado, mas silencioso. A correção de verdade é guardar
+também a URL no registro e, se o código já existir com <em>outra</em> URL, aumentar o código
+(<code>.slice(0, 7)</code>, <code>.slice(0, 8)</code>…) até achar um livre. Fica como desafio.</p>
+
+<h2>Formas diferentes de gerar o código</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de inventar o número do cupom</caption>
+<thead>
+<tr><th>Forma</th><th>No código</th><th>Mesmo link, mesmo código?</th><th>Problema</th></tr>
+</thead>
+<tbody>
+<tr><td>hash truncado</td><td><code>createHash('sha256').update(url).digest('hex').slice(0, 6)</code></td><td>sim</td><td>colisão possível; não dá para "encurtar mais tarde"</td></tr>
+<tr><td>sorteio</td><td><code>Math.random().toString(36).slice(2, 8)</code></td><td>não</td><td>o link muda a cada pedido e o antigo morre</td></tr>
+<tr><td>uuid</td><td><code>crypto.randomUUID()</code></td><td>não</td><td>36 caracteres: mais longo que muita URL</td></tr>
+<tr><td>contador</td><td><code>(links.length + 1).toString(36)</code></td><td>não</td><td>previsível: qualquer um adivinha o próximo código</td></tr>
+</tbody>
+</table>
+</div>
+<p>O hash truncado ganha por um motivo simples: o código nasce da URL, então a mesma cliente que pede o
+link duas vezes recebe o mesmo cupom — e a Ana não acumula cinco códigos para a mesma caneca. O preço é a
+colisão, que se resolve aumentando o tamanho. O contador é o único que garante código livre sempre, mas
+entrega a numeração de graça para quem quiser bisbilhotar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: encurtar de novo zera os cliques</strong>
+<p>Um programa que "atualiza" o registro existente em vez de devolvê-lo:</p>
+<pre class="term">$ node teste-recriar.js
+encurtar → 201
+cliques depois de dois acessos: 2
+encurtar de novo → 201
+cliques agora: 0</pre>
+<p>Dois acessos contados e, no pedido seguinte, o contador volta a zero. A causa é o
+<code>filter</code> + <code>push</code> de um registro novo com <code>cliques: 0</code>: o antigo é
+descartado inteiro. Como consertar: quando o código já existe, devolver o registro guardado sem tocar nele
+— é o <code>existente</code> da Versão 4. A regra geral é a mesma da agenda: antes de gravar, pergunte se
+o que você está gravando já não estava lá.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: URL sem protocolo</strong>
+<p>A Ana digita o endereço como ela fala — sem <code>https://</code>:</p>
+<pre class="term">$ node teste-sem-protocolo.js
+GET /encurtar?url=loja.test/canecas → 201
+{
+  "codigo": "a14a9b",
+  "url": "loja.test/canecas"
+}
+GET /a14a9b → 302
+location: loja.test/canecas</pre>
+<p><code>201</code>, tudo "certo", e o <code>location</code> é <code>loja.test/canecas</code>. O navegador
+lê isso como caminho <em>relativo</em> e procura
+<code>http://loja.test:3000/loja.test/canecas</code> — <code>404</code> na cara do cliente. Como
+consertar: recusar com <code>400</code> o que não começa com <code>http</code> (a Versão 4 faz isso) ou
+completar com <code>https://</code> antes de gravar, avisando quem pediu.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a barra no fim do código</strong>
+<p>O link foi copiado com a barra que alguns aplicativos acrescentam:</p>
+<pre class="term">$ node teste-barra.js
+GET /a74a3a → 302
+GET /a74a3a/ → 404
+{
+  "erro": "código não encontrado",
+  "codigo": "a74a3a/"
+}</pre>
+<p>Um caractere a mais e o cupom deixa de existir: <code>url.pathname.slice(1)</code> devolve
+<code>a74a3a/</code>, que não é <code>a74a3a</code>. O <code>404</code> pelo menos é honesto — mas quem
+colou o link não tem como saber. Como consertar: limpar as barras das pontas antes de procurar
+(<code>url.pathname.replace(/^\/|\/$/g, '')</code>), do mesmo jeito que se limpam espaços de um campo
+de texto.</p>
+</div>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Código livre:</strong> se o código já existir apontando para <em>outra</em> URL, tentar
+  <code>slice(0, 7)</code>, <code>slice(0, 8)</code> até achar um que não esteja no arquivo.</li>
+  <li><strong>Apagar:</strong> <code>DELETE /links/a74a3a</code>, com <code>204</code> quando apagar e
+  <code>404</code> quando o código não existir.</li>
+  <li><strong>Domínio curto:</strong> trocar o <code>loja.test:3000</code> por um domínio de verdade e
+  devolver o link completo pronto para copiar, em vez de só o código.</li>
+  <li><strong>Expiração:</strong> guardar uma data limite por link e responder <code>410</code> quando ela
+  passar — <a href="datas.html">Datas</a>.</li>
+  <li><strong>Um clique por IP:</strong> guardar o endereço de origem em <code>req.socket.remoteAddress</code>
+  e não contar duas visitas seguidas do mesmo lugar.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As rotas do encurtador</caption>
+<thead>
+<tr><th>Método e rota</th><th>O que faz</th><th>Resposta</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET /encurtar?url=…</code></td><td>calcula o código e grava se for novo</td><td><code>201</code> com <code>codigo</code>, <code>url</code> e <code>cliques</code></td></tr>
+<tr><td><code>GET /encurtar?url=…</code> (já existe)</td><td>devolve o registro guardado</td><td><code>200</code> com o registro e os cliques intactos</td></tr>
+<tr><td><code>GET /encurtar</code> sem <code>url</code></td><td>recusa o pedido incompleto</td><td><code>400</code> com <code>"faltou o parâmetro url"</code></td></tr>
+<tr><td><code>GET /encurtar?url=loja.test</code></td><td>recusa endereço sem protocolo</td><td><code>400</code> com <code>"a url precisa começar com http:// ou https://"</code></td></tr>
+<tr><td><code>GET /:codigo</code></td><td>conta o clique e redireciona</td><td><code>302</code> com <code>location</code> e corpo vazio</td></tr>
+<tr><td><code>GET /links</code></td><td>lista tudo, do mais clicado ao menos</td><td><code>200</code> com <code>total</code> e <code>links</code></td></tr>
+<tr><td><code>GET /:codigo</code> desconhecido</td><td>diz que o cupom não existe</td><td><code>404</code> com <code>"código não encontrado"</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os status, e por que cada um</caption>
+<thead>
+<tr><th>Status</th><th>Significa</th><th>Quando o encurtador usa</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>ok, aqui está</td><td>o link já existia; a listagem de <code>/links</code></td></tr>
+<tr><td><code>201</code></td><td>criei agora</td><td>código novo gravado no arquivo</td></tr>
+<tr><td><code>302</code></td><td>está em outro lugar</td><td>o clique no código curto</td></tr>
+<tr><td><code>400</code></td><td>seu pedido está errado</td><td>sem <code>url</code> ou sem protocolo</td></tr>
+<tr><td><code>404</code></td><td>não existe</td><td>código desconhecido, inclusive com barra no fim</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o código muda a cada pedido</td><td>código sorteado com <code>Math.random</code></td><td>derivar do <code>sha256</code> da URL</td></tr>
+<tr><td>URL guardada cheia de <code>%3A</code></td><td><code>req.url.split('url=')</code></td><td><code>searchParams.get('url')</code></td></tr>
+<tr><td><code>/links</code> responde <code>404</code> com <code>"codigo": "links"</code></td><td>a rota do código veio antes</td><td>conferir as rotas fixas primeiro</td></tr>
+<tr><td>cliques sempre em zero</td><td><code>gravar(ler())</code> em vez da lista alterada</td><td>uma variável só para ler, alterar e gravar</td></tr>
+<tr><td><code>302</code> para um caminho relativo</td><td>URL guardada sem <code>https://</code></td><td>validar o protocolo antes de gravar</td></tr>
+<tr><td>contador zerado ao reencurtar</td><td>registro recriado em vez de reaproveitado</td><td>devolver o <code>existente</code> com <code>200</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete o código de seis caracteres a partir da URL:
+<code>const codigo = crypto.createHash('sha256').update(url).<input data-answer="digest">('hex').slice(0, 6);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o redirecionamento para a URL guardada:
+<code>res.writeHead(302, { <input data-answer="location">: link.url });</code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Por que o código sai de um hash da URL, e não de um sorteio?</p>
+<label><input type="radio" name="q1"> Porque o hash é mais rápido que o sorteio</label>
+<label><input type="radio" name="q1"> Porque o hash nunca se repete, em nenhuma hipótese</label>
+<label><input type="radio" name="q1"> Porque a mesma URL gera sempre o mesmo código, e o link não muda</label>
+<label><input type="radio" name="q1"> Porque o sorteio só funciona no navegador</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">2. O que o status <code>302</code> com <code>location</code> faz?</p>
+<label><input type="radio" name="q2"> Manda o cliente fazer outro pedido, agora ao endereço indicado</label>
+<label><input type="radio" name="q2"> Devolve o conteúdo da página de destino no mesmo pedido</label>
+<label><input type="radio" name="q2"> Grava o clique e fecha a conexão sem resposta</label>
+<label><input type="radio" name="q2"> Cria o registro no arquivo e responde <code>201</code></label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Encurtar é dar um nome curto a um endereço longo: código no cupom, URL no caderno.</li>
+  <li>O código precisa ser derivado da URL — <code>sha256</code> e <code>slice(0, 6)</code> — para o mesmo link receber sempre o mesmo cupom.</li>
+  <li>Seis caracteres hexadecimais são 16 milhões de combinações: colisão existe, e o programa precisa saber o que fazer quando ela aparece.</li>
+  <li>O redirecionamento é <code>302</code> + <code>location</code>, com corpo vazio: o cliente faz o segundo pedido.</li>
+  <li><code>searchParams</code> decodifica a URL da query string; <code>split('url=')</code> devolve <code>%3A</code> e <code>%2F</code> no lugar de <code>:</code> e <code>/</code>.</li>
+  <li>Rotas fixas antes da rota do código, e a lista alterada é a lista gravada — os dois erros que mais aparecem neste projeto.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

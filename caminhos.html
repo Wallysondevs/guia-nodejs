@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Caminhos | Guia Node.js</title>
+<meta name="description" content="Caminhos de arquivo no Node.js: path.join, resolve, dirname, extname e __dirname explicados com a saída real, os erros ENOENT e EISDIR e o caminho que funciona de qualquer pasta.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Os <span class="hl">caminhos</span></h1>
+<p class="intro">O script de backup da Ana funcionava no terminal dela e falhou no dia em que a amiga
+agendou a mesma tarefa para rodar de madrugada: o programa disse que
+<code>dados/produtos.json</code> não existia, e o arquivo estava lá, intocado. No mesmo dia ela montou
+outro caminho com <code>+</code> e o programa procurou um arquivo chamado
+<code>dadosprodutos.json</code>. Nenhum dos dois erros era de digitação: os dois eram de
+<strong>endereço</strong>. Nesta aula você vai aprender a montar caminho com as peças do
+<code>path</code>, a descobrir onde o programa está rodando e a escrever um caminho que funcione de
+qualquer pasta — do terminal da Ana, do cron e do serviço.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>'dados' + 'produtos.json'</code> vira <code>dadosprodutos.json</code> e derruba o programa.</li>
+  <li><code>path.join</code>: o separador certo, sem barra duplicada e com <code>..</code> resolvido.</li>
+  <li><code>path.resolve</code>, o caminho <strong>absoluto</strong> a partir da pasta onde o comando rodou.</li>
+  <li>As três perguntas de um caminho: <code>dirname</code>, <code>basename</code> e <code>extname</code>.</li>
+  <li>A diferença entre <code>process.cwd()</code> e <code>__dirname</code>, e por que ela quebra roteiro agendado.</li>
+  <li><code>path.parse</code> e <code>path.relative</code> para ler e comparar caminhos.</li>
+  <li>O formato que funciona de qualquer pasta: <code>path.join(__dirname, …)</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o endereço da casa</h2>
+<p>Um arquivo no disco é uma casa numa cidade grande, e o caminho é o endereço dela. Existem duas
+maneiras de dizer onde a casa fica. A primeira é o <strong>endereço completo</strong>: rua, número,
+bairro, cidade — funciona em qualquer lugar do mundo, e é grande. A segunda é a <strong>instrução a
+partir de onde você está</strong>: “siga dois quarteirões, vire à direita, é a terceira casa” — é curta,
+e só funciona se quem estiver lendo estiver no mesmo ponto de partida.</p>
+<p>Caminho absoluto (<code>/home/ana/loja/dados/produtos.json</code>) é o endereço completo. Caminho
+relativo (<code>dados/produtos.json</code>) é a instrução a partir de onde o programa foi chamado. O
+Node aceita os dois, e é aí que mora o problema: quando a Ana digita <code>node contar.js</code> de
+dentro de <code>/home/ana/loja</code>, “dados/produtos.json” começa bem. Quando o cron chama
+<code>node /home/ana/loja/contar.js</code> a partir de outra pasta, a mesma instrução começa no lugar
+errado — e o arquivo “desaparece” sem ter saído do disco.</p>
+<p>Juntar pedaços de endereço à mão, com <code>+</code>, é o equivalente a colar “Rua das Flores” e “12”
+sem o espaço: o resultado é uma rua que ninguém conhece. O módulo <code>path</code>, que já vem com o
+Node, sabe colar os pedaços com o separador do sistema, tirar a barra que sobrou, resolver o
+“volte um quarteirão” do <code>..</code> e responder perguntas sobre um caminho pronto. É o que esta
+aula percorre, peça por peça.</p>
+
+<h2>1. O problema: o caminho colado com <code>+</code></h2>
+<p>Este é o programa que a Ana escreveu para contar os produtos da loja. A pasta e o nome do arquivo
+estão em variáveis separadas, porque um dia ela vai querer trocar a pasta — e aí ela colou os dois
+com <code>+</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const pasta = 'dados';
+const arquivo = 'produtos.json';
+const caminho = pasta + arquivo;
+
+console.log(caminho);
+const texto = fs.readFileSync(caminho, 'utf8');
+console.log(texto.length, 'caracteres');
+
+$ node juntar.js
+dadosprodutos.json
+Error: ENOENT: no such file or directory, open 'dadosprodutos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>console.log</code> mostrou o defeito antes de o programa quebrar:
+<code>dadosprodutos.json</code>, sem barra nenhuma. O <code>+</code> de string não sabe que está
+montando um caminho; ele só emenda letras. E o erro que vem depois é honesto: o arquivo procurado tem
+esse nome esquisito, porque foi esse o caminho entregue ao <code>fs</code>.</p>
+<p>O primeiro conserto que vem à cabeça é colar a barra à mão: <code>pasta + '/' + arquivo</code>.
+Funciona no Linux e no macOS; no Windows o separador é outro (<code>\</code>), e o texto
+<code>'dados/produtos.json'</code> chega ao sistema sem sentido. Pior: se um dia a pasta vier com barra
+no fim, a barra dobra (<code>dados//produtos.json</code>). O caminho deixa de ser um dado e passa a ser
+um texto que precisa de manutenção. Quem sabe montar caminho é o <code>path</code>.</p>
+
+<h2>2. <code>path.join</code>: o separador certo, sempre</h2>
+<p>A mesma montagem, agora com <code>path.join</code>. Repare que a função não só põe a barra: ela
+limpa o que sobra e resolve o <code>..</code> do caminho.</p>
+<pre class="term">const path = require('node:path');
+
+console.log(path.join('dados', 'produtos.json'));
+console.log(path.join('/home/ana/loja', 'dados', 'produtos.json'));
+console.log(path.join('/home/ana/loja/', 'dados/', 'produtos.json'));
+console.log(path.join('/home/ana/loja', 'dados', '..', 'app.js'));
+
+$ node juntar.js
+dados/produtos.json
+/home/ana/loja/dados/produtos.json
+/home/ana/loja/dados/produtos.json
+/home/ana/loja/app.js</pre>
+<p>Quatro linhas, quatro lições. A primeira é que a barra apareceu sozinha entre os pedaços. A segunda
+é que o caminho absoluto continua absoluto. A terceira mostra que a barra sobrando em
+<code>'/home/ana/loja/'</code> e em <code>'dados/'</code> não vira barra dupla — o <code>join</code>
+junta os pedaços e normaliza o resultado. A quarta é a mais útil no dia a dia: o <code>..</code> volta
+uma pasta, e o <code>join</code> já entrega o caminho final, sem <code>/dados/../</code> no meio.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>path</code></dt>
+  <dd>O módulo de caminhos do Node. Como o <code>fs</code>, ele já vem embutido — não se instala nada.
+  Ele não toca no disco: só trabalha com texto. Por isso <code>path.join</code> responde na hora e
+  nunca dá <code>ENOENT</code>.</dd>
+  <dt data-n="2"><code>.join(…)</code></dt>
+  <dd>Recebe quantos pedaços você quiser, em ordem, e devolve um caminho só. Os pedaços vazios
+  (<code>''</code>) são ignorados, o que é útil quando uma variável pode não ter valor.</dd>
+  <dt data-n="3"><code>'..'</code></dt>
+  <dd>Não é um pedaço de texto como os outros: é a instrução “volte uma pasta”. Vale para o
+  <code>join</code> e para o sistema operacional. Um <code>..</code> a mais e o caminho aponta para
+  fora do projeto — a seção <em>Quando dá errado</em> mostra o erro que isso dá.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:/home/ana/loja/dados/produtos.json;;texto:3 produtos">
+<p class="try-task"><strong>Missão:</strong> o programa lê o arquivo certo, mas imprime o caminho
+relativo — e a Ana quer ver o endereço completo, do jeito que ele sai de qualquer pasta. Monte o
+caminho com <code>path.join(__dirname, …)</code> e faça a primeira linha da saída ser
+<code>/home/ana/loja/dados/produtos.json</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const caminho = 'dados/produtos.json';
+console.log(caminho);
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log(produtos.length, 'produtos');
+</pre>
+<pre class="out">
+dados/produtos.json
+3 produtos
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const path = require('node:path');
+
+const caminho = path.join(__dirname, 'dados', 'produtos.json');
+console.log(caminho);
+const produtos = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+console.log(produtos.length, 'produtos');
+</pre>
+</div>
+
+<h2>3. <code>path.resolve</code>: o endereço completo</h2>
+<p>O <code>join</code> cola pedaços; o <code>resolve</code> faz isso <em>e</em> devolve um caminho
+absoluto. Se o que você passou já começa com <code>/</code>, ele devolve como está; se é relativo, ele
+pendura o caminho na pasta onde o processo está rodando.</p>
+<pre class="term">const path = require('node:path');
+
+console.log(path.resolve('dados', 'produtos.json'));
+console.log(path.resolve('..'));
+console.log(path.resolve('/home/ana/loja', 'dados'));
+
+$ node resolver.js
+/home/ana/loja/dados/produtos.json
+/home/ana
+/home/ana/loja/dados</pre>
+<p>A primeira linha é o que o <code>join</code> não faz: o relativo virou absoluto, com
+<code>/home/ana/loja</code> na frente — o <code>cwd</code> do processo, que você vê com
+<code>process.cwd()</code>. A segunda mostra o <code>..</code> aplicado a uma pasta só: subiu de
+<code>/home/ana/loja</code> para <code>/home/ana</code>. A terceira junta um absoluto com um relativo e
+não muda o começo.</p>
+<p>Isso define quando usar cada um. <strong><code>join</code> é para montar</strong>: você tem as
+partes e quer o caminho daquele jeito, relativo ou absoluto como veio. <strong><code>resolve</code> é
+para descobrir o endereço</strong>: você tem uma referência e quer saber em que arquivo do disco ela
+dá. A regra que evita confusão: <strong>quando você tem as partes, use <code>join</code>; quando tem
+uma referência e quer o endereço, use <code>resolve</code></strong>. Misturar os dois na mesma conta é
+o caminho mais curto para um caminho que ninguém entende.</p>
+
+<h2>4. Três perguntas sobre um caminho: <code>dirname</code>, <code>basename</code>, <code>extname</code></h2>
+<p>Metade do trabalho com arquivos é responder “qual é a pasta?”, “qual é o nome?” e “qual é a
+extensão?”. O <code>path</code> responde as três sem você procurar barra nem ponto no texto:</p>
+<pre class="term">const path = require('node:path');
+
+const caminho = '/home/ana/loja/dados/produtos.json';
+console.log(path.dirname(caminho));
+console.log(path.basename(caminho));
+console.log(path.extname(caminho));
+console.log(path.basename(caminho, '.json'));
+
+$ node perguntas.js
+/home/ana/loja/dados
+produtos.json
+.json
+produtos</pre>
+<p><code>dirname</code> é a pasta, <code>basename</code> é o nome do arquivo com a extensão e
+<code>extname</code> é a extensão — com o ponto, que é o detalhe que pega todo mundo na primeira vez:
+<code>'.json'</code>, não <code>'json'</code>. A comparação certa é
+<code>path.extname(nome) === '.json'</code>. A última linha mostra o segundo argumento do
+<code>basename</code>: ele tira a extensão que você mandar tirar, e é assim que se monta o nome de um
+relatório sem o sufixo.</p>
+<p>Essas três funções são o que permite escrever código que não depende do nome exato do arquivo —
+trocar a extensão de <code>produtos.json</code> para <code>produtos.txt</code> é
+<code>basename(caminho, '.json') + '.txt'</code>, sem nenhum <code>.replace</code> que quebra quando o
+nome tem outro ponto dentro.</p>
+
+<h2>5. <code>__dirname</code>: a pasta do arquivo, não a do comando</h2>
+<p>Aqui está o segundo susto da Ana, e ele é sutil porque no terminal dela as duas coisas dão o mesmo
+resultado:</p>
+<pre class="term">const path = require('node:path');
+
+console.log(process.cwd());
+console.log(__dirname);
+console.log(path.join(__dirname, 'dados', 'produtos.json'));
+
+$ node onde.js
+/home/ana/loja
+/home/ana/loja
+/home/ana/loja/dados/produtos.json</pre>
+<p><code>process.cwd()</code> é a pasta onde o comando foi digitado. <code>__dirname</code> é a pasta do
+arquivo do programa. A Ana roda <code>node onde.js</code> de dentro de <code>/home/ana/loja</code>,
+então os dois valores coincidem — e é por isso que o defeito demora a aparecer. No dia em que o cron
+chama <code>node /home/ana/loja/onde.js</code> a partir de outra pasta, o <code>cwd</code> é outra
+coisa, e todo caminho relativo do programa passa a apontar para o lugar errado.</p>
+<p>Para ver a diferença dentro do próprio projeto, basta um módulo em subpasta. Cada arquivo tem o seu
+<code>__dirname</code>, e ele nunca muda, não importa de onde o programa foi chamado:</p>
+<pre class="term">// lib/info.js
+const path = require('node:path');
+console.log('dirname:', __dirname);
+console.log('arquivo:', __filename);
+console.log('produtos:', path.join(__dirname, '..', 'dados', 'produtos.json'));
+
+// app.js
+require('./lib/info');
+console.log('cwd:', process.cwd());
+
+$ node app.js
+dirname: /home/ana/loja/lib
+arquivo: /home/ana/loja/lib/info.js
+produtos: /home/ana/loja/dados/produtos.json
+cwd: /home/ana/loja</pre>
+<p>Leia as duas primeiras linhas juntas: <code>__dirname</code> terminou em <code>/lib</code> e
+<code>__filename</code> é o arquivo lá dentro. O <code>cwd</code> continuou sendo
+<code>/home/ana/loja</code>, porque ele é do processo, não do módulo. É por isso que o
+<code>path.join(__dirname, '..', 'dados', 'produtos.json')</code> da terceira linha funciona: a partir
+de <code>/home/ana/loja/lib</code>, o <code>..</code> volta para <code>/home/ana/loja</code>.</p>
+
+<h2>6. <code>path.parse</code> e <code>path.relative</code></h2>
+<p>Quando o caminho é grande e vem de fora — de uma variável de ambiente, de um argumento, de um
+registro de log — vale desmontar antes de usar. O <code>parse</code> devolve todas as peças de uma vez,
+e o <code>relative</code> responde “como eu vou daqui até ali”:</p>
+<pre class="term">const path = require('node:path');
+
+const caminho = '/home/ana/loja/dados/produtos.json';
+console.log(path.parse(caminho));
+console.log(path.relative('/home/ana/loja/dados', '/home/ana/loja/app.js'));
+console.log(path.relative('/home/ana/loja', '/home/ana/loja/dados/produtos.json'));
+
+$ node desmontar.js
+{
+  root: '/',
+  dir: '/home/ana/loja/dados',
+  base: 'produtos.json',
+  ext: '.json',
+  name: 'produtos'
+}
+../app.js
+dados/produtos.json</pre>
+<p>O objeto do <code>parse</code> tem as cinco peças: <code>root</code> (a raiz),
+<code>dir</code> (a pasta), <code>base</code> (o nome com extensão), <code>ext</code> (a extensão) e
+<code>name</code> (o nome sem extensão). É a mesma informação das três funções da seção 4, só que
+toda junta — útil quando você precisa de duas ou três peças ao mesmo tempo.</p>
+<p>O <code>relative</code> é o inverso do <code>join</code>: ele não monta, ele compara. De
+<code>/home/ana/loja/dados</code> até <code>/home/ana/loja/app.js</code> o caminho é
+<code>../app.js</code> — subiu uma pasta e pegou o arquivo. No segundo caso, de
+<code>/home/ana/loja</code> até <code>/home/ana/loja/dados/produtos.json</code>, desceu sem precisar
+voltar. É a função certa para mostrar um caminho bonito na tela, sem o
+<code>/home/ana</code> na frente.</p>
+
+<h2>7. O caminho que funciona de qualquer pasta</h2>
+<p>Juntando as peças da aula: o programa que grava o relatório da Ana vai usar
+<code>__dirname</code> para saber onde ele mesmo mora, e <code>join</code> para montar os dois
+caminhos. Assim ele roda do terminal, do cron e do serviço, sempre no mesmo arquivo:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const origem = path.join(__dirname, 'dados', 'produtos.json');
+const destino = path.join(__dirname, 'dados', 'relatorio.txt');
+
+const produtos = JSON.parse(fs.readFileSync(origem, 'utf8'));
+const linhas = produtos.map((p) =&gt; p.nome + ' x' + p.estoque);
+fs.writeFileSync(destino, linhas.join('\n') + '\n');
+
+console.log(destino);
+console.log(fs.readFileSync(destino, 'utf8').trim());
+
+$ node relatorio.js
+/home/ana/loja/dados/relatorio.txt
+Caneca x12
+Camiseta x5
+Chaveiro x40</pre>
+<p>O <code>console.log(destino)</code> não é enfeite: é o que confirma que o caminho é o que você
+pensou. Programas que gravam no arquivo errado raramente quebram — eles gravam com sucesso num lugar
+que ninguém vai ler, e o defeito só aparece dias depois, quando alguém procura o relatório. Imprimir o
+caminho absoluto na primeira execução custa uma linha e poupa uma tarde.</p>
+<p>Repare também que a leitura usou <code>'utf8'</code> e a escrita recebeu uma string: o
+<code>writeFileSync</code> grava os bytes do texto que você deu, e o <code>fs</code> só devolve texto
+quando você pede texto. Quem precisa relembrar essa parte tem a aula
+<a href="ler-arquivo.html">Ler um arquivo</a> e a <a href="gravar-arquivo.html">Gravar um arquivo</a>.</p>
+
+<h2>Formas diferentes de montar o mesmo caminho</h2>
+<p>Existem quatro maneiras de chegar a <code>/home/ana/loja/dados/produtos.json</code>, e a escolha não
+é estilo: é saber se o programa pode depender da pasta de onde foi chamado.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro montagens e o que cada uma garante</caption>
+<thead>
+<tr><th>Escrita</th><th>Resultado</th><th>Depende do <code>cwd</code>?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>'dados' + '/' + 'produtos.json'</code></td><td><code>dados/produtos.json</code></td><td>sim</td><td>nunca: quebra com barra sobrando e no Windows</td></tr>
+<tr><td><code>path.join('dados', 'produtos.json')</code></td><td><code>dados/produtos.json</code></td><td>sim</td><td>caminho relativo de propósito</td></tr>
+<tr><td><code>path.resolve('dados', 'produtos.json')</code></td><td><code>/home/ana/loja/dados/produtos.json</code></td><td>sim</td><td>quando precisa do endereço completo a partir daqui</td></tr>
+<tr><td><code>path.join(__dirname, 'dados', 'produtos.json')</code></td><td><code>/home/ana/loja/dados/produtos.json</code></td><td>não</td><td>script, CLI e serviço — o padrão que funciona sempre</td></tr>
+</tbody>
+</table>
+</div>
+<p>A última linha é a que o resto do guia usa. Ela é mais comprida e paga o preço: o caminho passa a
+depender da posição do arquivo, que é justamente a parte do programa que não muda de lugar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>+</code> sem a barra</strong>
+<p>A pasta e o nome vinham de duas variáveis e a Ana colou as duas com <code>+</code>. O programa
+procurou um arquivo que não existe, com um nome que existe só na tela:</p>
+<pre class="term">const pasta = 'dados';
+const arquivo = 'produtos.json';
+const caminho = pasta + arquivo;
+const texto = require('node:fs').readFileSync(caminho, 'utf8');
+
+$ node juntar.js
+Error: ENOENT: no such file or directory, open 'dadosprodutos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:6:34)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia o caminho dentro das aspas: <code>'dadosprodutos.json'</code>. O erro mostra o caminho
+<strong>como o programa passou</strong>, e é essa a pista. <strong>Como consertar:</strong>
+<code>path.join('dados', 'produtos.json')</code>, que põe o separador do sistema e não deixa emendar
+letras.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>dirname</code> usado onde se esperava o arquivo</strong>
+<p>A Ana queria ler o arquivo e passou a pasta dele — porque a função se chama
+<code>dirname</code> e ela leu “diretório do nome”:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const caminho = 'dados/produtos.json';
+const texto = fs.readFileSync(path.dirname(caminho), 'utf8');
+
+$ node pasta.js
+Error: EISDIR: illegal operation on a directory, read
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>EISDIR</code> é “operação ilegal num diretório”: o Node abriu <code>dados</code>, que existe,
+e não conseguiu ler a pasta como se fosse um arquivo. A mensagem não traz o caminho, o que atrapalha.
+<strong>Como consertar:</strong> ler o caminho inteiro, ou usar
+<code>path.join(path.dirname(caminho), 'produtos.json')</code> quando você só tem a pasta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: um <code>..</code> a mais</strong>
+<p>O script estava na raiz do projeto e a Ana pôs um <code>..</code> “para garantir” — subiu uma pasta
+a mais. O caminho ficou perfeito na forma e errado no endereço:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const caminho = path.join(__dirname, '..', 'produtos.json');
+console.log(caminho);
+const texto = fs.readFileSync(caminho, 'utf8');
+
+$ node relatorio.js
+/home/ana/produtos.json
+Error: ENOENT: no such file or directory, open '/home/ana/produtos.json'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:8:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O <code>console.log</code> mostra o endereço que o programa montou, e é ali que se vê o
+<code>/home/ana</code> — uma pasta acima da loja. Sem essa linha, a mensagem de erro seria a única
+pista. <strong>Como consertar:</strong> o <code>..</code> só entra quando o arquivo a procurar está
+mesmo na pasta de cima; aqui o caminho era <code>path.join(__dirname, 'dados', 'produtos.json')</code>,
+sem <code>..</code> nenhum.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o espaço invisível no fim do nome</strong>
+<p>O nome do arquivo veio de uma planilha e trouxe um espaço no fim. O caminho impresso parece o
+certo, e o erro insiste que o arquivo não existe:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const caminho = path.join(__dirname, 'dados', 'produtos.json ');
+const texto = fs.readFileSync(caminho, 'utf8');
+
+$ node espaco.js
+Error: ENOENT: no such file or directory, open '/home/ana/loja/dados/produtos.json '
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:7:18)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O espaço está lá dentro das aspas, depois do <code>json</code>, e para o sistema operacional
+<code>produtos.json</code> e <code>produtos.json␠</code> são arquivos diferentes.
+<strong>Como consertar:</strong> limpar o dado na entrada, com <code>.trim()</code>, antes de montar o
+caminho — e não depois, porque o <code>path.join</code> respeita o espaço de propósito.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções do <code>path</code> que aparecem nesta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>path.join(…)</code></td><td>um caminho montado e normalizado</td><td><code>join('dados', 'x.json')</code> → <code>dados/x.json</code></td></tr>
+<tr><td><code>path.resolve(…)</code></td><td>o mesmo caminho, absoluto</td><td><code>resolve('dados')</code> → <code>/home/ana/loja/dados</code></td></tr>
+<tr><td><code>path.dirname(p)</code></td><td>a pasta do caminho</td><td><code>/home/ana/loja/dados</code></td></tr>
+<tr><td><code>path.basename(p, ext?)</code></td><td>o nome do arquivo</td><td><code>produtos.json</code> / <code>produtos</code></td></tr>
+<tr><td><code>path.extname(p)</code></td><td>a extensão, com o ponto</td><td><code>.json</code></td></tr>
+<tr><td><code>path.parse(p)</code></td><td>as cinco peças do caminho</td><td><code>{ root, dir, base, ext, name }</code></td></tr>
+<tr><td><code>path.relative(a, b)</code></td><td>como ir de <code>a</code> até <code>b</code></td><td><code>../app.js</code></td></tr>
+<tr><td><code>path.sep</code></td><td>o separador do sistema</td><td><code>/</code> no Linux</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption><code>join</code> ou <code>resolve</code>?</caption>
+<thead>
+<tr><th>Você tem</th><th>Você quer</th><th>Use</th></tr>
+</thead>
+<tbody>
+<tr><td>as partes do caminho</td><td>um caminho do jeito que as partes mandarem</td><td><code>path.join</code></td></tr>
+<tr><td>uma referência relativa</td><td>saber em que arquivo do disco ela dá</td><td><code>path.resolve</code></td></tr>
+<tr><td>um arquivo que fica ao lado do script</td><td>que funcione de qualquer pasta</td><td><code>path.join(__dirname, …)</code></td></tr>
+<tr><td>um caminho para mostrar na tela</td><td>curto, sem a pasta do usuário</td><td><code>path.relative(process.cwd(), p)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ENOENT … 'dadosprodutos.json'</code></td><td>pedaços colados com <code>+</code></td><td>montar com <code>path.join</code></td></tr>
+<tr><td><code>ENOENT</code> com um caminho que parece certo</td><td>espaço, acento ou extensão trocada na string</td><td>imprimir o caminho e comparar caractere por caractere</td></tr>
+<tr><td><code>ENOENT</code> só quando roda agendado</td><td>caminho relativo ao <code>cwd</code>, que mudou</td><td><code>path.join(__dirname, …)</code></td></tr>
+<tr><td><code>EISDIR … read</code></td><td>o caminho é uma pasta, não um arquivo</td><td>acrescentar o nome do arquivo</td></tr>
+<tr><td>o caminho tem <code>/dados/../</code> no meio</td><td><code>join</code> não foi usado</td><td><code>path.join</code> normaliza <code>..</code> sozinho</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a montagem do caminho do arquivo que fica ao lado do script:
+<code>const caminho = path.<input data-answer="join">(<input data-answer="__dirname">, 'dados', 'produtos.json');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a função que devolve só a extensão de um caminho:
+<code>path.<input data-answer="extname">('/home/ana/loja/dados/produtos.json')</code> → <code>.json</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. O que <code>path.join('/home/ana/loja/', 'dados/', 'produtos.json')</code> devolve?</p>
+<label><input type="radio" name="q1"> <code>/home/ana/loja//dados//produtos.json</code></label>
+<label><input type="radio" name="q1"> <code>/home/ana/loja/dados/produtos.json</code></label>
+<label><input type="radio" name="q1"> <code>dados/produtos.json</code></label>
+<label><input type="radio" name="q1"> Um erro, porque sobra barra</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">4. O programa funciona no terminal e falha no cron. Qual é a explicação mais provável?</p>
+<label><input type="radio" name="q2"> O cron não tem permissão de ler arquivos</label>
+<label><input type="radio" name="q2"> O Node do cron é uma versão mais antiga</label>
+<label><input type="radio" name="q2"> O caminho é relativo ao <code>cwd</code>, que mudou</label>
+<label><input type="radio" name="q2"> O <code>path</code> não existe fora do terminal</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Qual é a diferença entre <code>process.cwd()</code> e <code>__dirname</code>?</p>
+<label><input type="radio" name="q3"> <code>cwd</code> é onde o comando foi digitado; <code>__dirname</code> é a pasta do arquivo</label>
+<label><input type="radio" name="q3"> <code>cwd</code> é a pasta do arquivo; <code>__dirname</code> é onde o comando foi digitado</label>
+<label><input type="radio" name="q3"> Os dois são sempre iguais</label>
+<label><input type="radio" name="q3"> <code>__dirname</code> só existe em módulo ES</label>
+</div>
+
+<h2>Missão final: o nome do arquivo, só ele</h2>
+<p>O relatório da Ana vai numa tabela e a coluna é estreita: cabe o nome do arquivo, não o caminho
+inteiro. A caixa abaixo imprime o endereço completo; sua tarefa é imprimir só
+<code>produtos.json</code>, sem nenhuma pasta na frente.</p>
+<div class="trynode" data-modo="js" data-goal="texto:produtos.json;;nao:/home">
+<p class="try-task"><strong>Missão:</strong> use o <code>path</code> para tirar do caminho completo
+apenas o nome do arquivo, com a extensão. A saída tem de ser <code>produtos.json</code>, sem
+<code>/home</code> em lugar nenhum.</p>
+<pre class="net">
+const path = require('node:path');
+
+const caminho = '/home/ana/loja/dados/produtos.json';
+console.log(caminho);
+</pre>
+<pre class="out">
+/home/ana/loja/dados/produtos.json
+</pre>
+<pre class="solucao">
+const path = require('node:path');
+
+const caminho = '/home/ana/loja/dados/produtos.json';
+console.log(path.basename(caminho));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Caminho é endereço: o absoluto começa em <code>/</code> e funciona de qualquer pasta; o relativo depende de onde o processo está.</li>
+  <li><code>'dados' + 'produtos.json'</code> emenda letras e produz <code>dadosprodutos.json</code>; quem monta caminho é o <code>path</code>.</li>
+  <li><code>path.join</code> cola os pedaços com o separador do sistema, tira a barra sobrando e resolve o <code>..</code>.</li>
+  <li><code>path.resolve</code> devolve sempre um caminho absoluto, pendurado no <code>cwd</code> quando o pedaço é relativo.</li>
+  <li><code>dirname</code>, <code>basename</code> e <code>extname</code> respondem pasta, nome e extensão — com o ponto em <code>.json</code>.</li>
+  <li><code>process.cwd()</code> é a pasta do comando; <code>__dirname</code> é a pasta do arquivo, e só ela não muda quando o cron chama o script.</li>
+  <li>O formato que funciona sempre é <code>path.join(__dirname, 'dados', 'produtos.json')</code>; imprimir o caminho na primeira execução evita caçar o arquivo no lugar errado.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

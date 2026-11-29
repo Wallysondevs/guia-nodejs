@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site estático | Guia Node.js</title>
+<meta name="description" content="Site estático no Node.js: servir a pasta public com content-type por extensão, 404 de verdade, caminho seguro contra .., stream e 405 — em quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Site estático</span></h1>
+<p class="intro">O site da Ana tinha uma página só, e essa página morava dentro de uma string no servidor: para
+mudar o preço, ela editava o JavaScript e reiniciava o programa. O sobrinho dela desenhou um layout novo em
+<code>public/index.html</code> e <code>public/style.css</code>, mas o servidor continuou respondendo a frase
+antiga — os arquivos estavam lá, e ninguém os lia. Neste projeto você vai construir, em quatro versões que
+rodam, o servidor que entrega a pasta <code>public</code> com o tipo certo, procura o <code>index.html</code>
+quando o pedido é <code>/</code> e responde 404 quando o arquivo não existe — sem deixar ninguém sair da
+pasta.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A tirar o HTML de dentro do código e ler o arquivo do disco a cada pedido.</li>
+  <li>O mapa de <code>content-type</code> por extensão — e por que o CSS não aplica sem ele.</li>
+  <li>O 404 que nasce de <code>fs.existsSync</code>, não de uma frase fixa.</li>
+  <li>Como fechar a pasta: <code>path.join</code>, <code>decodeURIComponent</code> e o teste de prefixo.</li>
+  <li>Servir com <code>createReadStream().pipe(res)</code> em vez de carregar o arquivo inteiro.</li>
+  <li><code>content-length</code>, <code>cache-control</code> e o 405 para quem não pediu GET.</li>
+  <li>Como testar tudo isso com <code>fetch</code>, sem abrir o navegador.</li>
+</ul>
+</div>
+
+<h2>O que vamos construir</h2>
+<p>No fim, a pasta da Ana tem dois arquivos e o servidor sabe entregar os dois, recusar o que não existe e
+recusar o verbo errado. Esta é a execução do programa pronto, com o teste rápido que ele mesmo faz ao subir:</p>
+<pre class="term">$ mkdir public
+$ ls public
+index.html  style.css
+$ node servidor.js
+/ → 200 text/html; charset=utf-8
+/style.css → 200 text/css; charset=utf-8
+/nao-existe → 404 text/plain; charset=utf-8
+POST / → 405 GET só GET</pre>
+<p>Quatro passos separam o servidor de hoje desse resultado: ler o arquivo do disco, escolher o
+<code>content-type</code>, fechar a pasta e servir por stream. Cada versão acrescenta <strong>uma</strong>
+coisa e termina rodando — você nunca fica com um programa quebrado no meio do caminho.</p>
+
+<h2>Você vai praticar</h2>
+<p>As aulas que sustentam este projeto, na ordem em que você vai precisar delas:</p>
+<ul>
+  <li><a href="primeiro-servidor.html">O primeiro servidor</a> — <code>http.createServer</code>,
+  <code>req</code>, <code>res</code> e <code>listen</code>.</li>
+  <li><a href="ler-arquivo.html">Ler um arquivo</a> — <code>readFileSync</code> com <code>'utf8'</code>.</li>
+  <li><a href="caminhos.html">Caminhos</a> — <code>path.join</code>, <code>__dirname</code>,
+  <code>path.extname</code>.</li>
+  <li><a href="status-e-headers.html">Status e cabeçalhos</a> — <code>res.writeHead</code> e o mapa de
+  cabeçalhos.</li>
+  <li><a href="nao-encontrado.html">O 404</a> — quando responder “não achei” em vez de inventar.</li>
+  <li><a href="stream-leitura.html">Stream de leitura</a> e <a href="pipe.html">pipe</a> — o arquivo que
+  passa aos pedaços.</li>
+  <li><a href="metodos.html">Métodos</a> — o 405 para o verbo que a rota não aceita.</li>
+</ul>
+
+<h2>Antes da versão 1: o caminho que vem da rua</h2>
+<p>Antes de escrever qualquer coisa, olhe para o dado que o servidor recebe: <code>req.url</code> é texto
+digitado por um estranho. Ele chega com a query string colada, com acentos codificados e — o que importa
+aqui — com <code>..</code> quando alguém quer subir de pasta. O <code>path.join</code> não reclama: ele
+resolve o <code>..</code> e devolve um caminho limpo, apontando para fora.</p>
+<pre class="term">const path = require('node:path');
+
+const PUBLICO = '/home/ana/loja/public';
+
+for (const url of ['/style.css', '/../package.json']) {
+  console.log(url, '→', path.join(PUBLICO, url));
+}
+
+$ node caminhos.js
+/style.css → /home/ana/loja/public/style.css
+/../package.json → /home/ana/loja/package.json</pre>
+<p>O segundo caminho é o <code>package.json</code> da loja, com o nome do projeto, os scripts e todas as
+dependências. Quem pedir <code>/../package.json</code> a um servidor que só faz <code>join</code> recebe esse
+arquivo. É por isso que a versão 3 existe, e é por isso que ela vem antes de qualquer coisa que leia arquivo
+do disco.</p>
+<p>O outro detalhe do <code>req.url</code> é a query string: <code>/style.css?v=2</code> não é o nome de um
+arquivo no disco. Quem separa o caminho da pergunta é o <code>split('?')</code>, e quem desfaz os
+<code>%20</code> da vida é o <code>decodeURIComponent</code>.</p>
+
+<h2>Versão 1 — o index sai do disco</h2>
+<p>A primeira versão troca a string pela leitura do arquivo. O caminho é montado uma vez, com
+<code>__dirname</code>, para funcionar de qualquer pasta de onde o programa for chamado:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const pagina = fs.readFileSync(path.join(PUBLICO, 'index.html'), 'utf8');
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(pagina);
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/');
+  console.log(r.status, r.headers.get('content-type'), (await r.text()).length, 'bytes');
+  servidor.close();
+});
+
+
+$ node servidor.js
+200 text/html; charset=utf-8 271 bytes</pre>
+<p>O navegador recebe o HTML de verdade, com o título e os parágrafos que o sobrinho escreveu. Ainda há dois
+defeitos, e os dois aparecem no primeiro clique: qualquer caminho devolve o mesmo arquivo (o
+<code>/style.css</code> pedido pelo <code>&lt;link&gt;</code> recebe HTML), e uma leitura de arquivo que não
+existe derruba o processo. As duas coisas se resolvem na versão 2.</p>
+
+<h2>Versão 2 — cada arquivo com o seu tipo</h2>
+<p><code>content-type</code> é a etiqueta que diz ao navegador o que ele acabou de receber. Sem ela — ou com
+ela errada — o navegador trata o CSS como texto e não aplica o estilo. O mapa por extensão resolve:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png'
+};
+
+function tipoDe(arquivo) {
+  return TIPOS[path.extname(arquivo)] || 'application/octet-stream';
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const nome = req.url === '/' ? 'index.html' : req.url.split('?')[0];
+  const arquivo = path.join(PUBLICO, nome);
+  if (!fs.existsSync(arquivo)) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('não encontrei ' + req.url);
+    return;
+  }
+  res.writeHead(200, { 'content-type': tipoDe(arquivo) });
+  res.end(fs.readFileSync(arquivo));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/style.css', '/nao-existe']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, r.headers.get('content-type'));
+  }
+  servidor.close();
+});
+
+
+$ node servidor.js
+/ → 200 text/html; charset=utf-8
+/style.css → 200 text/css; charset=utf-8
+/nao-existe → 404 text/plain; charset=utf-8</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>res.writeHead(200, { … })</code></dt>
+  <dd>O primeiro argumento é o status; o segundo é o mapa de cabeçalhos. Escrever os dois juntos evita o
+  esquecimento de mandar o <code>content-type</code> depois do primeiro pedaço do corpo.</dd>
+  <dt data-n="2"><code>path.extname(arquivo)</code></dt>
+  <dd>Devolve a extensão com o ponto — <code>'.css'</code>, <code>'.html'</code> — e é a chave do mapa. O
+  <code>path</code> já sabe fazer isso sem você procurar o último ponto na mão.</dd>
+  <dt data-n="3"><code>TIPOS[ext] || 'application/octet-stream'</code></dt>
+  <dd>O padrão para o que não está no mapa é o tipo binário genérico. É melhor o navegador baixar o arquivo do
+  que tentar interpretá-lo como HTML.</dd>
+  <dt data-n="4"><code>fs.existsSync(arquivo)</code></dt>
+  <dd>A checagem antes da leitura. Sem ela, um caminho que não existe vira exceção; com ela, vira
+  <code>404</code> — que é a resposta honesta.</dd>
+</dl>
+<div class="trynode" data-modo="js" data-goal="texto:style.css → text/css; charset=utf-8;;texto:foto.png → image/png">
+<p class="try-task"><strong>Missão:</strong> a função <code>tipoDe</code> devolve HTML para qualquer arquivo,
+e por isso o CSS da loja não aplica no navegador. Monte o mapa por extensão e faça
+<code>style.css</code> sair como <code>text/css; charset=utf-8</code> e <code>foto.png</code> como
+<code>image/png</code>.</p>
+<pre class="net">
+const path = require('node:path');
+
+const tipoDe = (arquivo) =&gt; 'text/html; charset=utf-8';
+
+for (const nome of ['index.html', 'style.css', 'foto.png']) {
+  console.log(nome, '→', tipoDe(nome));
+}
+</pre>
+<pre class="out">
+index.html → text/html; charset=utf-8
+style.css → text/html; charset=utf-8
+foto.png → text/html; charset=utf-8
+</pre>
+<pre class="solucao">
+const path = require('node:path');
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png'
+};
+
+const tipoDe = (arquivo) =&gt; TIPOS[path.extname(arquivo)] || 'application/octet-stream';
+
+for (const nome of ['index.html', 'style.css', 'foto.png']) {
+  console.log(nome, '→', tipoDe(nome));
+}
+</pre>
+</div>
+
+<h2>Versão 3 — a pasta fechada</h2>
+<p>Agora o caminho ganha uma função só dele. Ela decodifica a URL, separa a query string, monta o caminho e
+confere se o resultado continua dentro de <code>public</code>:</p>
+<pre class="term">const path = require('node:path');
+
+const PUBLICO = '/home/ana/loja/public';
+
+function resolver(url) {
+  const caminho = decodeURIComponent(url.split('?')[0]);
+  const nome = caminho === '/' ? 'index.html' : caminho;
+  const alvo = path.join(PUBLICO, nome);
+  if (!alvo.startsWith(PUBLICO + path.sep)) return null;
+  return alvo;
+}
+
+for (const url of ['/', '/style.css', '/../package.json', '/%2e%2e/package.json']) {
+  console.log(url, '→', resolver(url));
+}
+
+
+$ node servidor.js
+/ → /home/ana/loja/public/index.html
+/style.css → /home/ana/loja/public/style.css
+/../package.json → null
+/%2e%2e/package.json → null</pre>
+<p>A linha que faz o trabalho é o <code>startsWith(PUBLICO + path.sep)</code>. Repare no <code>path.sep</code>
+no fim: sem ele, uma pasta irmã chamada <code>publica</code> passaria no teste, porque o texto começaria com
+“public”. O <code>+ path.sep</code> exige a barra depois do nome da pasta.</p>
+<div class="trynode" data-modo="js" data-goal="texto:/style.css OK;;texto:/../package.json BLOQUEADO">
+<p class="try-task"><strong>Missão:</strong> o <code>resolver</code> abaixo monta o caminho sem conferir nada,
+e <code>/../package.json</code> sai como <code>/home/ana/loja/package.json</code>, fora da pasta. Use o teste
+de prefixo com <code>path.sep</code> e imprima <code>OK</code> para o que fica dentro e <code>BLOQUEADO</code>
+para o que sai.</p>
+<pre class="net">
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+function resolver(url) {
+  return path.join(PUBLICO, url === '/' ? 'index.html' : url);
+}
+
+for (const url of ['/style.css', '/../package.json']) {
+  const alvo = resolver(url);
+  console.log(url, alvo.startsWith(PUBLICO) ? 'OK' : 'FORA');
+}
+</pre>
+<pre class="out">
+/style.css OK
+/../package.json FORA
+</pre>
+<pre class="solucao">
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+function resolver(url) {
+  const caminho = decodeURIComponent(url.split('?')[0]);
+  const alvo = path.join(PUBLICO, caminho === '/' ? 'index.html' : caminho);
+  if (!alvo.startsWith(PUBLICO + path.sep)) return null;
+  return alvo;
+}
+
+for (const url of ['/style.css', '/../package.json']) {
+  const alvo = resolver(url);
+  console.log(url, alvo ? 'OK' : 'BLOQUEADO');
+}
+</pre>
+</div>
+
+<h2>Versão 4 — stream, cache e 405</h2>
+<p>A última versão troca <code>readFileSync</code> por <code>createReadStream</code>, aproveita o
+<code>statSync</code> para mandar o <code>content-length</code> e recusa verbo diferente de GET com
+<code>405</code> e o cabeçalho <code>Allow</code>:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+const TIPOS = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8'
+};
+
+const tipoDe = (arquivo) =&gt; TIPOS[path.extname(arquivo)] || 'application/octet-stream';
+
+function resolver(url) {
+  const caminho = decodeURIComponent(url.split('?')[0]);
+  const alvo = path.join(PUBLICO, caminho === '/' ? 'index.html' : caminho);
+  return alvo.startsWith(PUBLICO + path.sep) ? alvo : null;
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  if (req.method !== 'GET') {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET' });
+    res.end('só GET');
+    return;
+  }
+  const arquivo = resolver(req.url);
+  if (!arquivo || !fs.existsSync(arquivo)) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('não encontrei ' + req.url);
+    return;
+  }
+  const info = fs.statSync(arquivo);
+  res.writeHead(200, {
+    'content-type': tipoDe(arquivo),
+    'content-length': info.size,
+    'cache-control': 'public, max-age=60'
+  });
+  fs.createReadStream(arquivo).pipe(res);
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const caminho of ['/', '/style.css', '/nao-existe']) {
+    const r = await fetch('http://loja.test:3000' + caminho);
+    console.log(caminho, '→', r.status, r.headers.get('content-type'));
+  }
+
+  const b = await fetch('http://loja.test:3000/', { method: 'POST' });
+  console.log('POST / →', b.status, b.headers.get('allow'), await b.text());
+  servidor.close();
+});
+
+
+$ node servidor.js
+/ → 200 text/html; charset=utf-8
+/style.css → 200 text/css; charset=utf-8
+/nao-existe → 404 text/plain; charset=utf-8
+POST / → 405 GET só GET</pre>
+<p>Com o stream, o arquivo não precisa caber inteiro na memória: o Node lê um pedaço, entrega, lê o próximo.
+Para os dois arquivos da Ana isso não muda nada; para o vídeo de apresentação da loja, muda. O
+<code>content-length</code> veio do <code>statSync</code>, e o <code>cache-control</code> diz ao navegador
+quanto tempo ele pode guardar a resposta antes de perguntar de novo.</p>
+<div class="trynode" data-modo="http" data-goal="status:200;;texto:Bem-vinda">
+<p class="try-task"><strong>Missão:</strong> o servidor responde a frase fixa e ignora o arquivo. Faça ele
+responder o conteúdo de <code>public/index.html</code> com <code>200</code> e
+<code>content-type: text/html; charset=utf-8</code>. A caixa não tem a pasta <code>public</code>, então o
+programa cria o arquivo antes de subir.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+fs.mkdirSync(PUBLICO, { recursive: true });
+fs.writeFileSync(
+  path.join(PUBLICO, 'index.html'),
+  '&lt;!doctype html&gt;&lt;h1&gt;Bem-vinda à Loja da Ana&lt;/h1&gt;'
+);
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000);
+</pre>
+<pre class="out">
+GET / HTTP/1.1
+Host: loja.test
+
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 11
+
+Loja da Ana
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+fs.mkdirSync(PUBLICO, { recursive: true });
+fs.writeFileSync(
+  path.join(PUBLICO, 'index.html'),
+  '&lt;!doctype html&gt;&lt;h1&gt;Bem-vinda à Loja da Ana&lt;/h1&gt;'
+);
+
+const servidor = http.createServer((req, res) =&gt; {
+  const pagina = fs.readFileSync(path.join(PUBLICO, 'index.html'), 'utf8');
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(pagina);
+});
+
+servidor.listen(3000);
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o CSS que o navegador não aplica</strong>
+<p>O arquivo foi entregue, o status é 200 e o corpo é o CSS certo — mas o cabeçalho diz
+<code>text/plain</code>. O navegador lê isso como texto e mostra o código na tela em vez de pintar a
+página:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(PUBLICO, req.url);
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(fs.readFileSync(arquivo));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/style.css');
+  console.log('status:', r.status);
+  console.log('content-type:', r.headers.get('content-type'));
+  console.log('corpo:', await r.text());
+  servidor.close();
+});
+
+$ node errado.js
+status: 200
+content-type: text/plain; charset=utf-8
+corpo: body { font-family: sans-serif; margin: 2rem; }
+h1 { color: #7a3cff; }</pre>
+<p>O <code>200</code> só diz que a entrega deu certo; o <code>content-type</code> diz o que foi entregue.
+<strong>Como consertar:</strong> o mapa da versão 2, com <code>path.extname</code> escolhendo a chave e
+<code>application/octet-stream</code> como padrão.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o 200 vazio</strong>
+<p>Sem a checagem de existência, o servidor responde <code>200</code> e não escreve nada quando o arquivo
+não existe:</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const arquivo = path.join(PUBLICO, req.url === '/' ? 'index.html' : req.url);
+  if (!fs.existsSync(arquivo)) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end();
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(fs.readFileSync(arquivo));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/nao-existe');
+  console.log('status:', r.status);
+  console.log('bytes:', (await r.text()).length);
+  servidor.close();
+});
+
+$ node vazio.js
+status: 200
+bytes: 0</pre>
+<p>Um <code>200</code> com zero bytes é pior do que um erro: o navegador acha que a página é vazia e o
+cliente acha que deu certo. <strong>Como consertar:</strong> <code>fs.existsSync</code> antes de ler e
+<code>404</code> com uma mensagem curta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o package.json servido sem querer</strong>
+<p>Com o caminho montado no <code>join</code> e sem o teste de prefixo, o pedido
+<code>/../package.json</code> sai do <code>public</code> e chega na raiz do projeto:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const PUBLICO = path.join(__dirname, 'public');
+const alvo = path.join(PUBLICO, '/../package.json');
+
+console.log(alvo);
+console.log(fs.readFileSync(alvo, 'utf8').split('\n').slice(0, 4).join('\n'));
+
+$ node fuga.js
+/home/ana/loja/package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",</pre>
+<p>O arquivo existe, é legível e o servidor o entrega com <code>200</code>. <strong>Como consertar:</strong> a
+função <code>resolver</code> da versão 3 — decodificar, juntar, conferir o prefixo com
+<code>path.sep</code> e devolver <code>null</code> quando sair.</p>
+</div>
+
+<h2>Formas diferentes de servir um arquivo</h2>
+<p>O mesmo problema tem quatro soluções, e a escolha depende de onde o servidor roda e do tamanho dos
+arquivos.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de entregar um arquivo</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Memória</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>tudo de uma vez</td><td><code>res.end(fs.readFileSync(p))</code></td><td>o arquivo inteiro</td><td>arquivo pequeno e já esperado, como o index</td></tr>
+<tr><td>stream</td><td><code>fs.createReadStream(p).pipe(res)</code></td><td>um pedaço por vez</td><td>qualquer tamanho; é o padrão de um servidor de arquivos</td></tr>
+<tr><td>biblioteca</td><td><code>res.sendFile(p)</code></td><td>um pedaço por vez</td><td>quando já se usa Express e não se quer escrever o mapa</td></tr>
+<tr><td>servidor dedicado</td><td><code>nginx</code> na frente</td><td>—</td><td>produção: ele faz cache, gzip e TLS melhor do que o Node</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>sendFile</code> é do Express, não do Node puro — a caixa do guia não tem Express, e é por isso que
+o projeto escreve o mapa na mão. Em produção, o mais comum é o nginx entregar os arquivos e o Node cuidar só
+das rotas dinâmicas: são dois programas, cada um fazendo o que sabe.</p>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>301 para o index explícito:</strong> se a URL for <code>/index.html</code>, responda
+  <code>301</code> com <code>location: /</code> — um endereço por página.</li>
+  <li><strong>ETag barato:</strong> use <code>statSync(arquivo).size</code> e <code>mtime</code> para montar
+  um <code>etag</code> e responder <code>304</code> quando o cliente mandar <code>if-none-match</code>.</li>
+  <li><strong>Pasta sem barra:</strong> quando o caminho for uma pasta, procure <code>index.html</code> dentro
+  dela antes de desistir.</li>
+  <li><strong>Log de acesso:</strong> imprima <code>método url status</code> a cada resposta — é o insumo do
+  projeto <a href="projeto-log.html">Analisador de log</a>.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada pedido devolve</caption>
+<thead>
+<tr><th>Pedido</th><th>Status</th><th>Corpo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET /</code></td><td><code>200</code></td><td><code>public/index.html</code>, <code>text/html</code></td></tr>
+<tr><td><code>GET /style.css</code></td><td><code>200</code></td><td>o CSS, <code>text/css</code></td></tr>
+<tr><td><code>GET /nao-existe</code></td><td><code>404</code></td><td><code>não encontrei /nao-existe</code></td></tr>
+<tr><td><code>GET /../package.json</code></td><td><code>404</code></td><td>o caminho é recusado antes da leitura</td></tr>
+<tr><td><code>POST /</code></td><td><code>405</code></td><td><code>só GET</code>, com <code>allow: GET</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Extensão → <code>content-type</code></caption>
+<thead>
+<tr><th>Extensão</th><th>Cabeçalho</th><th>Quem lê</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.html</code></td><td><code>text/html; charset=utf-8</code></td><td>o navegador, como página</td></tr>
+<tr><td><code>.css</code></td><td><code>text/css; charset=utf-8</code></td><td>o navegador, como estilo</td></tr>
+<tr><td><code>.js</code></td><td><code>text/javascript; charset=utf-8</code></td><td>o navegador, como script</td></tr>
+<tr><td><code>.json</code></td><td><code>application/json; charset=utf-8</code></td><td>o cliente, como dado</td></tr>
+<tr><td><code>.png</code></td><td><code>image/png</code></td><td>o navegador, como imagem</td></tr>
+<tr><td>outra</td><td><code>application/octet-stream</code></td><td>ninguém interpreta: baixa o arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o CSS aparece como texto</td><td><code>content-type</code> errado</td><td>mapa por <code>path.extname</code></td></tr>
+<tr><td>toda URL devolve a mesma página</td><td>o código ignora <code>req.url</code></td><td>montar o caminho com o pedido</td></tr>
+<tr><td><code>200</code> com a página em branco</td><td>faltou o 404</td><td><code>existsSync</code> antes de ler</td></tr>
+<tr><td>o <code>package.json</code> aparece no navegador</td><td>o caminho escapou da pasta</td><td>teste de prefixo com <code>path.sep</code></td></tr>
+<tr><td>o processo cai no primeiro 404</td><td><code>readFileSync</code> sem checagem</td><td><code>existsSync</code> e resposta 404</td></tr>
+<tr><td>o navegador não acha o CSS</td><td>a URL tem query string e virou nome de arquivo</td><td><code>split('?')</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para o caminho ficar dentro da pasta:
+<code>if (!alvo.startsWith(PUBLICO + path.<input data-answer="sep">)) return null;</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para escolher o tipo pela extensão:
+<code>const tipo = TIPOS[path.<input data-answer="extname">(arquivo)];</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que acontece com o CSS quando o servidor responde <code>text/plain</code>?</p>
+<label><input type="radio" name="q1"> O navegador aplica mesmo assim</label>
+<label><input type="radio" name="q1"> O arquivo não chega</label>
+<label><input type="radio" name="q1"> O navegador mostra o código e não aplica o estilo</label>
+<label><input type="radio" name="q1"> O status vira 404</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Por que <code>/../package.json</code> precisa ser barrado?</p>
+<label><input type="radio" name="q2"> Porque o <code>package.json</code> é grande demais</label>
+<label><input type="radio" name="q2"> Porque o <code>..</code> sobe de pasta e alcança arquivos fora do site</label>
+<label><input type="radio" name="q2"> Porque o navegador não entende <code>..</code></label>
+<label><input type="radio" name="q2"> Porque o Node proíbe <code>..</code> em URLs</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um servidor estático lê o arquivo do disco a cada pedido, em vez de guardar o HTML dentro do código.</li>
+  <li><code>content-type</code> é a etiqueta do que foi entregue: sem ela, o navegador não aplica CSS nem executa script.</li>
+  <li><code>path.extname</code> e um mapa de extensões resolvem o tipo; <code>application/octet-stream</code> é o padrão seguro.</li>
+  <li>Arquivo que não existe vira <code>404</code> com <code>existsSync</code>, nunca um <code>200</code> vazio.</li>
+  <li><code>req.url</code> é entrada de estranho: decodifique, tire a query string e confira o prefixo com <code>path.sep</code>.</li>
+  <li><code>createReadStream().pipe(res)</code> entrega aos pedaços e não carrega o arquivo inteiro na memória.</li>
+  <li><code>405</code> com <code>allow</code> é a resposta certa para o verbo que a rota não aceita.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

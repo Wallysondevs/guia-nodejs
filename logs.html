@@ -1,0 +1,641 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logs de requisição | Guia Node.js</title>
+<meta name="description" content="Logs de requisição no Node.js: registrar método, url, status e duração com performance.now, gravar uma linha por pedido com appendFileSync e contar os status do dia.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Logs de <span class="hl">requisição</span></h1>
+<p class="intro">O servidor da Ana atendia bem: a página abria, o JSON vinha certo, o formulário funcionava.
+O problema era depois. Na segunda-feira alguém reclamou que a promoção dava erro, e a Ana não tinha como
+saber: o terminal do servidor só mostrava a linha que ela mesma tinha escrito no dia em que ligou o
+programa. Ela tentou <code>console.log('pedido recebido')</code> e ficou com quarenta linhas iguais, sem
+saber qual pedido, qual endereço, qual resposta e qual demorou. Nesta aula o servidor da Ana passa a
+escrever uma linha por pedido — método, url, status e duração — e essa linha vira a resposta para as
+perguntas dela.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Registrar <strong>método, url, status e duração</strong> numa linha só.</li>
+  <li>Medir a duração com <code>performance.now()</code> e o que o número quer dizer.</li>
+  <li>Por que o log tem de sair <em>depois</em> de a rota decidir o status.</li>
+  <li>Gravar uma linha por pedido no disco com <code>appendFileSync</code>.</li>
+  <li>Log em <strong>JSON</strong>: uma linha por pedido, com campos de nome fixo.</li>
+  <li>Responder perguntas ao log: quantos <code>200</code>, quantos <code>404</code>, quantos lentos.</li>
+  <li>Os tropeços que estragam o registro, e como reconhecer cada um.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno da portaria</h2>
+<p>Todo prédio com portaria tem um caderno na mesa. O porteiro não decora quem entrou nem confia na
+memória: ele escreve uma linha por visita. A linha tem sempre o mesmo formato — a hora, o nome de quem
+chegou, o que a pessoa queria, o que ele respondeu e quanto tempo ela ficou. No fim do mês, quem lê o
+caderno consegue responder perguntas que ninguém pensou em fazer na hora: quantas visitas foram recusadas,
+que dia teve fila, quem voltou três vezes.</p>
+<p>Um servidor precisava do mesmo caderno, e por um motivo a mais: ele não tem memória nenhuma do que
+aconteceu. Cada requisição chega, é atendida e desaparece. Se ninguém escreveu, não houve. O log é a única
+prova de que aquele <code>404</code> existiu, e é por isso que ele é a primeira coisa que se olha quando
+um cliente diz “não funcionou aqui”.</p>
+<p>A linha de log que esta aula monta tem cinco pedaços: a <strong>hora</strong>, o <strong>método</strong>,
+a <strong>url</strong>, o <strong>status</strong> e a <strong>duração</strong>. Cinco pedaços cabem numa
+linha, e uma linha cabe em um milhão de pedidos. O resto é consequência: se a linha tem campo fixo, dá
+para contar, filtrar e comparar; se a linha é uma frase solta, não dá.</p>
+
+<h2>1. O problema: o servidor responde e o caderno fica vazio</h2>
+<p>Comece vendo o tamanho do buraco. O programa abaixo é o servidor da Ana atendendo dois pedidos de
+verdade, e é tudo o que o terminal mostra:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.end('Loja da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  console.log('servidor no ar na porta 3000');
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/produtos/7');
+  console.log('dois pedidos atendidos, e nenhum registro deles');
+  servidor.close();
+});
+
+$ node servidor.js
+servidor no ar na porta 3000
+dois pedidos atendidos, e nenhum registro deles</pre>
+<p>Duas pessoas entraram na loja e o caderno está em branco. O <code>fetch</code> é só o cliente do
+laboratório fazendo o papel do navegador: o que interessa é que o <code>createServer</code> chamou a função
+duas vezes e que, dentro dela, nada foi escrito.</p>
+<p>O primeiro instinto — <code>console.log('pedido recebido')</code> — tem um defeito silencioso: todas as
+linhas ficam iguais. Quarenta pedidos viram quarenta linhas idênticas, e a pergunta “qual deles falhou?”
+continua sem resposta. O log só serve se cada linha contar <strong>o que aconteceu naquele</strong>
+pedido.</p>
+
+<h2>2. A primeira linha: método e url</h2>
+<p>Quem sempre sabe o que chegou é o objeto <code>req</code>, o primeiro argumento da função do servidor.
+Ele traz o método (<code>req.method</code>) e o endereço (<code>req.url</code>) do pedido, prontos desde o
+primeiro instante:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log(req.method, req.url);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/produtos/7');
+  servidor.close();
+});
+
+$ node servidor.js
+GET /produtos
+GET /produtos/7</pre>
+<p>Agora o caderno tem duas linhas diferentes, e já respondem a pergunta mais comum de todas: “alguém está
+pedindo <code>/produtos/7</code>?”. O que ainda falta é o mais importante — <em>o que o servidor
+respondeu</em> e <em>quanto demorou</em>. Sem o status, um pedido que deu certo e um que deu erro ficam
+iguais na tela.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.method</code></dt>
+  <dd>O verbo do pedido, em maiúsculas: <code>GET</code>, <code>POST</code>, <code>DELETE</code>. É o que
+  diferencia “consultar a lista” de “cadastrar um produto” no mesmo endereço.</dd>
+  <dt data-n="2"><code>req.url</code></dt>
+  <dd>O caminho como o cliente pediu, com a busca junto (<code>/produtos?ordem=preco</code>). Vem cru: quem
+  precisa só do caminho corta com <code>new URL(req.url, 'http://loja.test').pathname</code>.</dd>
+  <dt data-n="3"><code>console.log(a, b)</code></dt>
+  <dd>Com vírgulas, o <code>console.log</code> põe um espaço entre os valores e não junta nada em uma
+  string. Com <code>+</code>, você é quem decide os separadores — e é o que a linha completa vai
+  precisar.</dd>
+</dl>
+
+<h2>3. A linha completa: status e duração</h2>
+<p>Para a linha ficar completa, faltam dois dados que só existem perto do fim do pedido: o
+<code>res.statusCode</code> — que a rota decide — e o tempo decorrido. O tempo se mede com um par de
+<code>performance.now()</code>, que devolve milissegundos com fração (é global no Node, não precisa de
+<code>require</code>). Junte tudo numa função só:</p>
+<pre class="term">const http = require('node:http');
+
+function registrar(req, res, inicio) {
+  const ms = (performance.now() - inicio).toFixed(1);
+  console.log(new Date().toISOString() + ' ' + req.method + ' ' + req.url + ' ' +
+    res.statusCode + ' ' + ms + 'ms');
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const inicio = performance.now();
+  if (req.url === '/produtos') {
+    res.statusCode = 200;
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei ' + req.url);
+  }
+  registrar(req, res, inicio);
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+
+$ node servidor.js
+2024-11-29T03:13:20.000Z GET /produtos 200 0.0ms
+2024-11-29T03:13:20.000Z GET /promo 404 0.0ms</pre>
+<p>Cinco campos, sempre na mesma ordem, e agora dá para ler de relance: a segunda linha pediu
+<code>/promo</code> e levou <code>404</code>. Repare na posição da chamada: <code>registrar</code> vem
+<strong>depois</strong> de <code>res.end</code>, porque é a rota que decide o status — registrar no começo
+grava o <code>200</code> que é o padrão do Node, mesmo quando a resposta foi <code>404</code> (a seção
+“Quando dá errado” mostra isso acontecendo).</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new Date().toISOString()</code></dt>
+  <dd>A hora em ISO 8601, no fuso UTC: <code>2024-11-29T03:13:20.000Z</code>. Texto ordenável e sem
+  ambiguidade — em São Paulo são 00:13:20, e quem lê converte na hora de mostrar. Formatar data é assunto
+  de <a href="datas.html">Datas</a>.</dd>
+  <dt data-n="2"><code>req.method + ' ' + req.url</code></dt>
+  <dd>Quem pediu e o quê. O espaço entre os campos não é enfeite: é o que faz <code>linha.split(' ')</code>
+  devolver um array na ordem certa, e é assim que o relatório do passo 7 lê o log.</dd>
+  <dt data-n="3"><code>res.statusCode</code></dt>
+  <dd>O número que o cliente vai receber. Vale <code>200</code> até alguém mudar; a rota muda com
+  <code>res.statusCode = 404</code> ou <code>res.writeHead(404, {…})</code>.</dd>
+  <dt data-n="4"><code>(performance.now() - inicio).toFixed(1) + 'ms'</code></dt>
+  <dd>A diferença entre dois instantes em milissegundos, com uma casa decimal. O <code>inicio</code> fica
+  guardado no começo do pedido — sem ele não há o que subtrair.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:GET /produtos 200;;texto:GET /promo 404">
+<p class="try-task"><strong>Missão:</strong> o servidor abaixo imprime só a url, e as duas linhas saem
+diferentes mas não dizem se deu certo. Complete o <code>console.log</code> para a linha ter
+<strong>método, url e status</strong>: ela tem de conter <code>GET /produtos 200</code> e
+<code>GET /promo 404</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log(req.url);
+  res.statusCode = req.url === '/produtos' ? 200 : 404;
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+</pre>
+<pre class="out">
+/produtos
+/promo
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.statusCode = req.url === '/produtos' ? 200 : 404;
+  console.log(req.method + ' ' + req.url + ' ' + res.statusCode);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>4. A duração mede espera, não esforço</h2>
+<p>Os dois <code>0.0ms</code> do exemplo anterior incomodam, e o incômodo é a lição. Um pedido que só
+monta uma string e responde não gasta tempo nenhum: não houve disco, não houve rede, não houve espera. O
+número só fica interessante quando o servidor <em>espera</em> por alguma coisa. Para ver isso acontecer, o
+programa abaixo finge uma consulta lenta com <code>timers/promises</code> — no servidor de verdade, esse
+tempo seria o banco respondendo:</p>
+<pre class="term">const http = require('node:http');
+const timers = require('node:timers/promises');
+
+function registrar(req, res, inicio) {
+  const ms = (performance.now() - inicio).toFixed(1);
+  console.log(req.method + ' ' + req.url + ' ' + res.statusCode + ' ' + ms + 'ms');
+}
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  const inicio = performance.now();
+  if (req.url === '/produtos') {
+    await timers.setTimeout(120);      // a consulta ao banco de verdade demora
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.end('promoção');
+  }
+  registrar(req, res, inicio);
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+
+$ node servidor.js
+GET /produtos 200 120.0ms
+GET /promo 200 0.0ms</pre>
+<p>O número não é sobre CPU: é sobre <strong>espera</strong>. <code>/produtos</code> levou 120 ms porque a
+função parou no <code>await</code> e só respondeu depois; <code>/promo</code> respondeu na hora. É esse
+contraste que faz a coluna de duração valer a pena — e é ele que aponta o vilão quando o site fica lento.
+Se todos os pedidos de uma rota medem entre 300 e 900 ms, o problema não é o Node: é a consulta, o arquivo
+ou o serviço externo daquela rota.</p>
+<p>Também vale saber o que a coluna <em>não</em> mede. O número é o tempo que o servidor levou entre o começo
+do handler e o fim da resposta: ele não diz se a demora foi a consulta ao banco, a leitura do arquivo ou uma
+chamada a outro serviço. Para separar, é preciso marcar pontos dentro do handler — assunto de
+<a href="medir-tempo.html">Medir tempo</a>.</p>
+
+<h2>5. Log em JSON: uma linha, campos fixos</h2>
+<p>Quando o log vai ser lido por um programa — e ele vai —, a linha com espaços começa a atrapalhar: a url
+pode ter espaço, a mensagem de erro pode ter vírgula, e o <code>split(' ')</code> quebra. O formato que
+não quebra é o JSON, um objeto por linha:</p>
+<pre class="term">const http = require('node:http');
+const timers = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  const inicio = performance.now();
+  await timers.setTimeout(120);
+  res.statusCode = req.url === '/produtos' ? 200 : 404;
+  res.end('ok');
+  console.log(JSON.stringify({
+    hora: new Date().toISOString(),
+    metodo: req.method,
+    url: req.url,
+    status: res.statusCode,
+    ms: Number((performance.now() - inicio).toFixed(1))
+  }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+
+$ node servidor.js
+{"hora":"2024-11-29T03:13:20.000Z","metodo":"GET","url":"/produtos","status":200,"ms":120}
+{"hora":"2024-11-29T03:13:20.000Z","metodo":"GET","url":"/promo","status":404,"ms":120}</pre>
+<p>Continua sendo uma linha por pedido, só que agora cada campo tem nome. Quem lê o arquivo faz
+<code>JSON.parse(linha)</code> e recebe um objeto com <code>status</code> e <code>ms</code> prontos, sem
+depender de posição nem de espaço. O <code>ms</code> é número, não texto: <code>toFixed</code> devolve
+string, e o <code>Number(…)</code> em volta devolve número de novo — em JSON, <code>"120"</code> e
+<code>120</code> são coisas diferentes.</p>
+<p>O preço do formato compacto é a leitura humana: ninguém olha um JSON de 200 caracteres e entende. Por
+isso a escolha é por destino, não por gosto: terminal de desenvolvimento pede a linha com espaços; arquivo
+que outra ferramenta vai ler pede o JSON. As duas formas guardam a mesma informação.</p>
+
+<h2>6. Guardar: uma linha por pedido, para sempre</h2>
+<p><code>console.log</code> escreve na tela e a tela rola. Quando o processo reinicia, o histórico vai
+junto. Para o log sobreviver, ele tem de ir para o disco, e a função é <code>appendFileSync</code>: ela
+<strong>acrescenta</strong> ao fim do arquivo sem apagar o que estava lá. O programa abaixo é um
+<code>servidor.js</code> de verdade, atendendo três pedidos (um <code>GET</code>, um <code>POST</code> e um
+endereço que não existe) e gravando cada um:</p>
+<pre class="term">$ cat &gt; servidor.js &lt;&lt;'JS'
+const http = require('node:http');
+const fs = require('node:fs');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const inicio = performance.now();
+  if (req.method === 'POST' &amp;&amp; req.url === '/produtos') {
+    res.statusCode = 201;
+    res.end('criado');
+  } else if (req.url === '/produtos') {
+    res.end('Caneca, Camiseta, Chaveiro');
+  } else {
+    res.statusCode = 404;
+    res.end('não achei');
+  }
+  const linha = new Date().toISOString() + ' ' + req.method + ' ' + req.url + ' ' +
+    res.statusCode + ' ' + (performance.now() - inicio).toFixed(1) + 'ms';
+  fs.appendFileSync('acessos.log', linha + '\n');
+  console.log(linha);
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/produtos', { method: 'POST', body: '{"nome":"Caneca"}' });
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+JS
+$ node servidor.js
+2024-11-29T03:13:20.000Z GET /produtos 200 0.0ms
+2024-11-29T03:13:20.000Z POST /produtos 201 0.0ms
+2024-11-29T03:13:20.000Z GET /promo 404 0.0ms
+$ cat acessos.log
+2024-11-29T03:13:20.000Z GET /produtos 200 0.0ms
+2024-11-29T03:13:20.000Z POST /produtos 201 0.0ms
+2024-11-29T03:13:20.000Z GET /promo 404 0.0ms</pre>
+<p>O <code>cat</code> no fim prova duas coisas: as linhas estão no arquivo e o <code>appendFileSync</code>
+não apagou nenhuma. O <code>\n</code> no fim de cada linha é o que separa um pedido do outro — sem ele, o
+arquivo vira uma linha gigante e o relatório do próximo passo lê tudo como um registro só.</p>
+<p>Para um servidor pequeno, escrever de forma síncrona em cada pedido é aceitável: a escrita é curta e o
+arquivo é um só. Num servidor com muita gente ao mesmo tempo, a versão certa é a assíncrona
+(<code>fs.appendFile</code>, sem o <code>Sync</code>) ou um stream aberto uma vez — bloquear o processo
+inteiro por causa de uma linha de log é caro. O formato e a decisão de onde colocar a chamada não mudam; só
+muda como a escrita é entregue ao sistema.</p>
+
+<h2>7. O log é dado: contar o que aconteceu</h2>
+<p>Com uma linha por pedido e campos fixos, o log deixa de ser texto e passa a ser dado. O programa abaixo
+lê quatro linhas como as que o servidor gravou e responde às perguntas da Ana — quantos pedidos, quantos de
+cada status, quantos passaram de meio milissegundo:</p>
+<pre class="term">const log = [
+  '2024-11-29T03:13:20.000Z GET /produtos 200 0.0ms',
+  '2024-11-29T03:13:20.000Z POST /produtos 201 0.0ms',
+  '2024-11-29T03:13:21.000Z GET /promo 404 0.1ms',
+  '2024-11-29T03:13:22.000Z GET /produtos 200 2.4ms'
+];
+
+const porStatus = {};
+let lentos = 0;
+for (const linha of log) {
+  const [, , , status, ms] = linha.split(' ');
+  porStatus[status] = (porStatus[status] || 0) + 1;
+  if (parseFloat(ms) &gt; 0.5) lentos++;
+}
+
+console.log('pedidos: ' + log.length);
+for (const [status, n] of Object.entries(porStatus)) console.log(status + ': ' + n);
+console.log('acima de 0.5ms: ' + lentos);
+
+$ node relatorio.js
+pedidos: 4
+200: 2
+201: 1
+404: 1
+acima de 0.5ms: 1</pre>
+<p>Este é o motivo de o formato importar tanto. O <code>split(' ')</code> funciona porque a linha tem
+campos separados por espaço, na ordem combinada; a desestruturação <code>[, , , status, ms]</code> pula a
+hora, o método e a url e pega só o que a conta precisa. Se o log fosse
+<code>console.log('pedido recebido')</code>, não haveria o que contar.</p>
+<p>Num arquivo grande, o mesmo programa troca o array por um stream, linha a linha, para não carregar o log
+inteiro na memória — é a aula de <a href="stream-leitura.html">Stream de leitura</a>. A ideia, porém, já está
+toda aqui: <strong>linha de formato fixo entra, número sai</strong>.</p>
+
+<h2>Formas diferentes de registrar o mesmo pedido</h2>
+<p>Existem quatro lugares para pendurar o registro, e a diferença entre eles é a hora em que a linha é
+escrita:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde colocar a linha de log</caption>
+<thead>
+<tr><th>Forma</th><th>Onde fica a chamada</th><th>Status já decidido?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>No começo do handler</td><td>primeira linha da função</td><td>não (sai <code>200</code>)</td><td>só para saber que o pedido chegou</td></tr>
+<tr><td>No fim do handler</td><td>depois de <code>res.end</code></td><td>sim</td><td>o caso desta aula: rota única, resposta curta</td></tr>
+<tr><td>Em volta de <code>res.end</code></td><td>embrulhando a função</td><td>sim</td><td>quando há muitas rotas e você não quer repetir</td></tr>
+<tr><td><code>res.on('finish', …)</code></td><td>no evento de fim da resposta</td><td>sim</td><td>a forma de produção — <strong>não roda na caixa do guia</strong>, que não emite <code>finish</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>O jeito de produção é o <code>finish</code>: o Node avisa quando a resposta terminou de ser escrita, e a
+linha sai uma vez só, sem você lembrar de chamar nada em cada rota. O laboratório não emite esse evento, e
+por isso os exemplos desta página chamam <code>registrar</code> na mão — o formato da linha e a conta da
+duração são os mesmos.</p>
+<p>Embrulhar <code>res.end</code> é o meio-termo que funciona em qualquer lugar: você guarda a função
+original, substitui por uma que registra e chama a original.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o log chamou de <code>200</code> um pedido que respondeu <code>404</code></strong>
+<p>A linha foi escrita no começo do handler, quando o status ainda era o padrão do Node:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const inicio = performance.now();
+  console.log(req.method + ' ' + req.url + ' ' + res.statusCode + ' ' +
+    (performance.now() - inicio).toFixed(1) + 'ms');
+  res.statusCode = 404;
+  res.end('não achei');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/promo');
+  servidor.close();
+});
+
+$ node servidor.js
+GET /promo 200 0.0ms</pre>
+<p>O cliente recebeu <code>404</code> e o caderno diz <code>200</code>. O log não está errado: ele foi
+escrito antes da decisão, quando <code>res.statusCode</code> valia <code>200</code>. O conserto é mover a
+chamada para depois de <code>res.end</code> — ou registrar dentro do <code>finish</code>, que só dispara
+quando a resposta já saiu.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>writeFileSync</code> no lugar de <code>appendFileSync</code></strong>
+<p>As duas funções gravam texto; uma apaga o que estava lá. O log do dia inteiro vira o último pedido:</p>
+<pre class="term">const fs = require('node:fs');
+
+for (const linha of ['GET /produtos 200', 'GET /promo 404', 'POST /produtos 201']) {
+  fs.writeFileSync('acessos.log', linha + '\n');
+}
+const linhas = fs.readFileSync('acessos.log', 'utf8').trim().split('\n');
+console.log('linhas: ' + linhas.length);
+console.log(linhas.join('\n'));
+
+$ node perder.js
+linhas: 1
+POST /produtos 201</pre>
+<p><code>writeFile</code> é “escreva este arquivo do zero”; <code>appendFile</code> é “acrescente ao fim”.
+Trocar uma pela outra é o erro mais silencioso desta aula, porque nada falha: o programa roda, o arquivo
+existe, e só o histórico desapareceu. Se o log tem sempre uma linha, desconfie dessa troca.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> vazio, o <code>500</code> que ninguém viu</strong>
+<p>O tratamento do erro respondeu ao cliente e não registrou nada:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  try {
+    JSON.parse(req.body);
+    res.end('ok');
+  } catch (e) {
+    res.statusCode = 500;
+    res.end('deu erro');
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', { method: 'POST', body: '{"nome":}' });
+  console.log('cliente viu: ' + r.status);
+  servidor.close();
+});
+
+$ node servidor.js
+cliente viu: 500</pre>
+<p>A linha <code>cliente viu: 500</code> é do cliente do exemplo, não do servidor: dentro do
+<code>catch</code> não há um <code>console.log</code>. O erro aconteceu, o cliente levou um
+<code>500</code> e o caderno ficou em branco — o pior dos mundos, porque o problema existiu sem deixar
+rastro. Todo <code>catch</code> de servidor precisa de duas coisas: responder ao cliente e registrar, com
+o status, o código do erro e o pedido.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: log sem o método — dois pedidos, uma linha só</strong>
+<p>Sem <code>req.method</code>, consultar e cadastrar no mesmo endereço ficam idênticos:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  console.log(req.url + ' ' + res.statusCode);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  await fetch('http://loja.test:3000/produtos');
+  await fetch('http://loja.test:3000/produtos', { method: 'POST', body: '{}' });
+  servidor.close();
+});
+
+$ node servidor.js
+/produtos 200
+/produtos 200</pre>
+<p>Duas operações diferentes, duas linhas iguais. Quem lê o log não sabe se o cliente consultou ou tentou
+cadastrar — e, quando o cadastro começa a falhar, o log não ajuda a separar os dois casos. É por isso que a
+linha tem método <em>e</em> url: o par identifica a operação, não o endereço.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos da linha de log</caption>
+<thead>
+<tr><th>Campo</th><th>De onde vem</th><th>Exemplo</th><th>Responde</th></tr>
+</thead>
+<tbody>
+<tr><td>hora</td><td><code>new Date().toISOString()</code></td><td><code>2024-11-29T03:13:20.000Z</code></td><td>quando</td></tr>
+<tr><td>método</td><td><code>req.method</code></td><td><code>GET</code></td><td>o que pediu</td></tr>
+<tr><td>url</td><td><code>req.url</code></td><td><code>/produtos</code></td><td>para onde</td></tr>
+<tr><td>status</td><td><code>res.statusCode</code></td><td><code>404</code></td><td>deu certo?</td></tr>
+<tr><td>duração</td><td><code>performance.now() - inicio</code></td><td><code>120.0ms</code></td><td>demorou?</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que esta aula usa</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>performance.now()</code></td><td>número em ms</td><td>fração de milissegundo; global no Node</td></tr>
+<tr><td><code>Date.now()</code></td><td>número em ms</td><td>inteiro; para diferença de poucos ms dá sempre <code>0</code></td></tr>
+<tr><td><code>new Date().toISOString()</code></td><td>string</td><td>formato <code>2024-11-29T03:13:20.000Z</code>, em UTC</td></tr>
+<tr><td><code>fs.appendFileSync(p, texto)</code></td><td><code>undefined</code></td><td>acrescenta; não apaga o que existia</td></tr>
+<tr><td><code>fs.writeFileSync(p, texto)</code></td><td><code>undefined</code></td><td>apaga e escreve do zero</td></tr>
+<tr><td><code>JSON.stringify(obj)</code></td><td>string</td><td>uma linha, sem quebra — pronta para o arquivo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>todos os status saem <code>200</code></td><td>log escrito antes da decisão da rota</td><td>registrar depois de <code>res.end</code></td></tr>
+<tr><td>o arquivo tem uma linha só</td><td><code>writeFileSync</code> no lugar de <code>appendFileSync</code></td><td>trocar para <code>appendFile</code></td></tr>
+<tr><td>o arquivo tem uma linha gigante</td><td>faltou <code>'\n'</code> no fim</td><td>terminar cada linha com <code>'\n'</code></td></tr>
+<tr><td>duração sempre <code>0.0ms</code></td><td>nada de I/O no caminho, ou <code>Date.now()</code></td><td>medir com <code>performance.now()</code></td></tr>
+<tr><td>lentidão sem pista no log</td><td>a espera acontece antes do <code>registrar</code></td><td>medir do começo do handler até o fim</td></tr>
+<tr><td>o erro não aparece no log</td><td><code>catch</code> sem registro</td><td>registrar status, código e url</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a conta da duração, em milissegundos:
+<code>const ms = (<input data-answer="performance">.now() - inicio).toFixed(1);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função do <code>fs</code> acrescenta uma linha ao fim do arquivo, sem apagar as
+outras?<br><code>fs.<input data-answer="appendFileSync|appendFile">('acessos.log', linha + '\n')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Por que a chamada de <code>registrar</code> fica depois de <code>res.end</code>?</p>
+<label><input type="radio" name="q1"> Porque antes de <code>res.end</code> o <code>req.url</code> ainda não existe</label>
+<label><input type="radio" name="q1"> Porque é a rota que decide o <code>res.statusCode</code></label>
+<label><input type="radio" name="q1"> Porque o <code>console.log</code> apaga a resposta</label>
+<label><input type="radio" name="q1"> Porque o Node só aceita um log por resposta</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Um pedido gastou 40 ms esperando o banco. O que a linha de log mostra?</p>
+<label><input type="radio" name="q2"> <code>0.0ms</code>, porque a CPU trabalhou pouco</label>
+<label><input type="radio" name="q2"> <code>40ms</code> só se o banco estiver no mesmo processo</label>
+<label><input type="radio" name="q2"> Cerca de <code>40ms</code>: a duração conta a espera</label>
+<label><input type="radio" name="q2"> Nada, porque <code>performance.now()</code> é síncrono</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é a vantagem do log em JSON sobre a linha com espaços?</p>
+<label><input type="radio" name="q3"> Os campos têm nome, então não dependem da posição nem de espaço</label>
+<label><input type="radio" name="q3"> O arquivo fica menor</label>
+<label><input type="radio" name="q3"> O Node grava mais rápido</label>
+<label><input type="radio" name="q3"> O status deixa de ser necessário</label>
+</div>
+
+<h2>Missão final: o log que só guarda a última linha</h2>
+<p>A Ana rodou o servidor num dia movimentado e o arquivo <code>acessos.log</code> apareceu com uma linha
+só. O programa abaixo reproduz o defeito com dois pedidos: cada iteração passa por cima da anterior.
+Troque a escrita para <strong>acrescentar</strong> e faça a saída dizer
+<code>linhas: 2</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:linhas: 2">
+<p class="try-task"><strong>Missão:</strong> mantenha as duas linhas no arquivo e imprima
+<code>linhas: 2</code>. A função que apaga antes de escrever é o problema.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+fs.writeFileSync('acessos.log', 'GET /produtos 200\n');
+fs.writeFileSync('acessos.log', 'GET /promo 404\n');
+const linhas = fs.readFileSync('acessos.log', 'utf8').trim().split('\n');
+console.log('linhas: ' + linhas.length);
+</pre>
+<pre class="out">
+linhas: 1
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+fs.appendFileSync('acessos.log', 'GET /produtos 200\n');
+fs.appendFileSync('acessos.log', 'GET /promo 404\n');
+const linhas = fs.readFileSync('acessos.log', 'utf8').trim().split('\n');
+console.log('linhas: ' + linhas.length);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um servidor sem log não deixa rastro: a requisição chega, é atendida e desaparece.</li>
+  <li>A linha útil tem cinco campos fixos — hora, método, url, status e duração — e nenhum deles é opcional.</li>
+  <li><code>res.statusCode</code> só está decidido no fim do handler: registre depois de <code>res.end</code>.</li>
+  <li>A duração sai de <code>performance.now()</code> medido do começo do pedido, e ela conta espera, não esforço de CPU.</li>
+  <li>Use <code>appendFileSync</code> (ou <code>appendFile</code>) para guardar uma linha por pedido; <code>writeFile</code> apaga o histórico.</li>
+  <li>Log em JSON é o formato de quem vai ler com programa: campo com nome, <code>JSON.parse</code> devolve objeto.</li>
+  <li>Com campo fixo, o log vira dado: <code>split</code> e um contador respondem quantos <code>200</code>, quantos <code>404</code> e quantos lentos.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

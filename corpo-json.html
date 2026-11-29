@@ -1,0 +1,756 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corpo JSON | Guia Node.js</title>
+<meta name="description" content="Receber JSON no Node.js: o corpo como texto, JSON.parse com try/catch, o limite de tamanho, a validação com 422 e o 400 com motivo — com a saída real de cada resposta.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Corpo <span class="hl">JSON</span></h1>
+<p class="intro">O fornecedor da Ana modernizou o sistema dele: em vez de preencher o formulário da loja,
+ele agora manda o produto como JSON, no corpo do <code>POST</code>. A Ana comemorou antes da hora. Na
+primeira tentativa, o servidor respondeu <code>200</code> e cadastrou um produto sem nome e sem preço — o
+JSON tinha chegado inteiro, mas ninguém o tinha transformado em objeto. Na segunda, o fornecedor mandou
+uma vírgula sobrando e o programa caiu. Na terceira, alguém enviou uma imagem de 3 MB no mesmo endereço e
+o servidor tentou ler aquilo como se fosse texto. Nesta aula você vai receber JSON de verdade: ler o
+corpo, conferir o <code>content-type</code>, transformar com <code>JSON.parse</code>, recusar o que veio
+malformado com <code>400</code> e explicar ao cliente o que fazer.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que o corpo chega como texto e o que acontece quando o código trata texto como objeto.</li>
+  <li>O <code>content-type</code> como aviso de quem manda: JSON se anuncia como JSON.</li>
+  <li><code>JSON.parse</code> dentro de <code>try/catch</code>: a diferença entre <code>400</code> e processo morto.</li>
+  <li>Um limite de tamanho para o corpo, antes de guardar qualquer coisa na memória.</li>
+  <li><code>422</code> para o JSON válido com campo errado, e <code>400</code> para o JSON inválido.</li>
+  <li>Como o cliente lê o erro: <code>r.ok</code>, <code>r.status</code> e <code>await r.json()</code>.</li>
+  <li>As quatro formas de ler o corpo — e por que a do Node puro é a dos eventos.</li>
+</ul>
+</div>
+
+<h2>A ideia: a encomenda com etiqueta</h2>
+<p>A Ana recebe caixas do fornecedor todos os meses. Cada caixa tem uma <strong>etiqueta</strong> dizendo
+o que vem dentro: “cerâmica, frágil”, “tecido”, “papelaria”. Quem abre a caixa sem ler a etiqueta pode
+tratar a cerâmica como tecido e empilhar tudo no mesmo canto. E há a caixa que chega amassada, sem
+etiqueta, ou com o conteúdo derramado: essas não se guardam — devolvem-se com um bilhete explicando o
+problema, para o fornecedor mandar de novo.</p>
+<p>No HTTP é igual. O <code>content-type</code> é a etiqueta; o corpo é o conteúdo; o <code>POST</code> é
+o caminhão que trouxe. Quando o cliente escreve <code>content-type: application/json</code>, está dizendo
+“o que vem dentro é JSON”. Quando não escreve nada, ou escreve outra coisa, o servidor não deve adivinhar:
+deve recusar com um bilhete — o status <code>400</code> — dizendo o que esperava.</p>
+<p>A diferença em relação à caixa de papelão é que o corpo <em>não chega pronto</em>. Ele chega aos
+pedaços, como uma fita que vai passando; juntar os pedaços é trabalho do seu código. E o texto juntado
+ainda não é objeto: é uma string, do mesmo jeito que o conteúdo de um arquivo é uma string antes do
+<code>JSON.parse</code>. O caminho é sempre o mesmo: juntar → conferir a etiqueta → transformar →
+validar. Cada etapa tem o seu jeito de dar errado, e é por isso que os <code>400</code> desta aula têm
+motivo escrito.</p>
+
+<h2>1. O problema: o corpo chega como texto, não como objeto</h2>
+<p>O primeiro servidor da Ana recebeu o JSON e respondeu <code>200</code>. Funcionou? Veja o que ele
+imprimiu:</p>
+<pre class="term">const http = require('node:http');
+
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  const corpo = corpoDe(req);
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  console.log('tipo:', typeof corpo);
+  console.log('corpo:', corpo);
+  console.log('nome no corpo:', corpo.nome);
+  res.end('recebi');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Caneca', preco: 29.9 })
+  });
+  console.log('resposta:', r.status, await r.text());
+  servidor.close();
+});
+
+$ node corpoCru.js
+tipo: string
+corpo: {"nome":"Caneca","preco":29.9}
+nome no corpo: undefined
+resposta: 200 recebi</pre>
+<p>Está tudo ali: o JSON inteiro, com nome e preço. Mas <code>typeof corpo</code> diz
+<strong>string</strong>, e uma string não tem <code>.nome</code> — por isso <code>undefined</code>. O
+programa respondeu <code>200</code> com “recebi” e o produto foi cadastrado vazio, porque o código que
+grava leu <code>corpo.nome</code> e recebeu <code>undefined</code> sem nenhum aviso.</p>
+<p>Esse é o defeito silencioso da aula: em JavaScript, acessar uma propriedade que não existe devolve
+<code>undefined</code> em vez de reclamar. Quem transforma o texto em objeto é o
+<code>JSON.parse</code> — o mesmo que você usou em <em>Ler um arquivo</em> e em <em>JSON no disco</em>,
+agora aplicado a um dado que veio da rede.</p>
+<div class="note">
+<strong>A caixa e a sua máquina</strong>
+<p>Nesta página, os programas usam a função <code>corpoDe(req)</code>, que devolve
+<code>req.body</code> — na caixa, o corpo já chega juntinho quando o seu código começa, e é isso que ela
+oferece. No Node puro <code>req.body</code> <strong>não existe</strong>: o corpo vem pelos eventos
+<code>data</code> e <code>end</code>, como você viu em <a href="formulario.html">Formulário</a>. O código
+de verdade aparece na seção <em>Formas diferentes de ler o corpo</em>, e é ele que você leva para o seu
+projeto.</p>
+</div>
+
+<h2>2. <code>JSON.parse</code>: de texto para objeto</h2>
+<p>Com o objeto na mão, o cadastro passa a funcionar. O programa abaixo confere a etiqueta
+(<code>content-type</code>), transforma o texto e responde <code>201</code> com o produto criado:</p>
+<pre class="term">const http = require('node:http');
+
+const produtos = [
+  { id: 1, nome: 'Caneca', preco: 29.9 },
+  { id: 2, nome: 'Camiseta', preco: 59.9 }
+];
+let proximo = 3;
+
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  const tipo = req.headers['content-type'] || '';
+  if (!tipo.startsWith('application/json')) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'content-type precisa ser application/json' }));
+    return;
+  }
+
+  const dados = JSON.parse(corpoDe(req));
+  const novo = { id: proximo++, nome: dados.nome, preco: dados.preco };
+  produtos.push(novo);
+  res.statusCode = 201;
+  res.end(JSON.stringify(novo));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Caneca', preco: 29.9 })
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  console.log('agora a lista tem', produtos.length, 'produtos');
+  servidor.close();
+});
+
+$ node criaProduto.js
+POST → 201 | {"id":3,"nome":"Caneca","preco":29.9}
+agora a lista tem 3 produtos</pre>
+<p>A resposta inteira nasceu do corpo: <code>dados.nome</code> e <code>dados.preco</code> só existem
+porque o <code>JSON.parse</code> transformou o texto em objeto. E repare no primeiro
+<code>if</code>: sem ele, o servidor tentaria ler como JSON qualquer coisa que chegasse — inclusive o
+formulário antigo, que o navegador manda como <code>text/plain</code> ou
+<code>application/x-www-form-urlencoded</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>req.headers['content-type']</code></dt>
+  <dd>A etiqueta do corpo, em minúsculas no objeto <code>headers</code> (o Node normaliza os nomes). Vem
+  com parâmetros colados, como <code>application/json; charset=utf-8</code> — por isso a comparação usa
+  <code>startsWith</code>, e não <code>===</code>.</dd>
+  <dt data-n="2"><code>JSON.parse(corpoDe(req))</code></dt>
+  <dd>Transforma o texto em objeto. Se o texto não for JSON válido, <strong>lança</strong>
+  <code>SyntaxError</code> — e uma exceção sem <code>try/catch</code> não vira <code>400</code>: no Node
+  de verdade derruba o processo inteiro. É o assunto da próxima seção.</dd>
+  <dt data-n="3"><code>res.statusCode = 201</code></dt>
+  <dd>O produto nasceu, então o status é <code>201 Created</code>, e o corpo traz o recurso com o
+  <code>id</code> que o servidor escolheu. <code>200</code> aqui faria o cliente procurar um recurso que
+  ele não sabe onde está.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:201;;texto:&quot;nome&quot;:&quot;Caneca&quot;">
+<p class="try-task"><strong>Missão:</strong> o servidor recebe o JSON do fornecedor e responde
+<code>200</code> com <code>{"ok":true}</code>, sem olhar o corpo. Faça ele transformar o corpo em objeto e
+responder <code>201</code> com <code>{"id":4,"nome":"Caneca","preco":29.9}</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify({ ok: true }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Caneca', preco: 29.9 })
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+POST → 200 | {"ok":true}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const dados = JSON.parse(corpoDe(req));
+  res.statusCode = 201;
+  res.end(JSON.stringify({ id: 4, nome: dados.nome, preco: dados.preco }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ nome: 'Caneca', preco: 29.9 })
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>3. O JSON quebrado: <code>400</code> com motivo</h2>
+<p>O fornecedor mandou o pedido com uma vírgula sobrando antes da chave. O <code>JSON.parse</code>
+lançou, e o programa que não tem <code>try/catch</code> deixa o pedido sem resposta decente. O conserto é
+tratar o erro como parte do fluxo — e devolver <code>400</code>, que é “o seu pedido veio malformado”:</p>
+<pre class="term">const http = require('node:http');
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  let dados;
+  try {
+    dados = JSON.parse(corpoDe(req));
+  } catch (e) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'JSON inválido', detalhe: e.message }));
+    return;
+  }
+
+  res.statusCode = 201;
+  res.end(JSON.stringify({ recebido: dados }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  for (const corpo of ['{"nome": "Caneca",}', '']) {
+    const r = await fetch('http://loja.test:3000/produtos', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: corpo
+    });
+    console.log('POST →', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node jsonQuebrado.js
+POST → 400 | {"erro":"JSON inválido","detalhe":"Expected double-quoted property name in JSON at position 18"}
+POST → 400 | {"erro":"JSON inválido","detalhe":"Unexpected end of JSON input"}</pre>
+<p>Duas falhas, dois bilhetes diferentes: a vírgula sobrando diz em que <em>posição</em> o texto parou de
+fazer sentido, e o corpo vazio diz que o texto acabou antes da hora. O cliente recebe <code>400</code> e
+sabe que o problema é dele — mandar de novo o mesmo corpo não vai adiantar.</p>
+<p>Sobre o <code>detalhe</code>: ele é útil para quem está integrando, e é o tipo de informação que não se
+dá a estranhos em produção, porque revela estrutura interna. A Ana deixa no ambiente de teste e deixa de
+fora no site público — o assunto volta em <em>Erros HTTP</em>.</p>
+
+<h2>4. O limite: quanto cabe na encomenda</h2>
+<p>Sem limite, um corpo de 100 MB vira 100 MB na memória do servidor, e o processo inteiro pode cair por
+falta de memória. O limite é uma linha: contar o tamanho em <strong>bytes</strong> e recusar antes de
+transformar:</p>
+<pre class="term">const http = require('node:http');
+const corpoDe = (req) =&gt; req.body || '';
+
+const LIMITE = 400;
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+
+  const corpo = corpoDe(req);
+  if (Buffer.byteLength(corpo, 'utf8') &gt; LIMITE) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'corpo grande demais', limite: LIMITE }));
+    return;
+  }
+
+  res.statusCode = 201;
+  res.end(JSON.stringify({ recebido: JSON.parse(corpo).nome }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const grande = JSON.stringify({ nome: 'Caneca', descricao: 'x'.repeat(500) });
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: grande
+  });
+  console.log('enviei', Buffer.byteLength(grande, 'utf8'), 'bytes');
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node limite.js
+enviei 532 bytes
+POST → 400 | {"erro":"corpo grande demais","limite":400}</pre>
+<p>O limite do exemplo, 400 bytes, é de brinquedo: o da loja é 10 000. O número importa menos que o
+hábito — <strong>conferir o tamanho antes de guardar</strong>. E <code>Buffer.byteLength</code>, não
+<code>.length</code>: uma string com acento tem mais bytes do que letras, e o limite de rede é em
+bytes.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Buffer.byteLength(corpo, 'utf8')</code></dt>
+  <dd>O tamanho real do texto em bytes. <code>'café'.length</code> é 4;
+  <code>Buffer.byteLength('café')</code> é 5, porque o <code>é</code> ocupa dois bytes em UTF-8.</dd>
+  <dt data-n="2"><code>400</code> para o corpo grande</dt>
+  <dd>Aqui a loja usa <code>400</code> com a mensagem “corpo grande demais”. O HTTP tem um código mais
+  específico, <code>413</code>, para “entidade grande demais”; se o seu cliente souber ler, ele é o mais
+  correto. O que não vale é aceitar calado e cair depois.</dd>
+  <dt data-n="3"><code>return</code> antes do parse</dt>
+  <dd>Recusou, saiu. Se o código continuasse, o <code>JSON.parse</code> rodaria num corpo que você
+  acabou de dizer que não aceita — e o cliente receberia dois erros diferentes no mesmo pedido.</dd>
+</dl>
+
+<h2>5. O campo que faltou: <code>422</code> e validação</h2>
+<p>JSON válido não quer dizer pedido válido: <code>{"preco": 29.9}</code> é JSON perfeito e produto
+impossível. Depois do parse, cada campo tem de ser conferido — tipo, presença, faixa:</p>
+<pre class="term">const http = require('node:http');
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const dados = JSON.parse(corpoDe(req));
+
+  if (typeof dados.nome !== 'string' || !dados.nome.trim()) {
+    res.statusCode = 422;
+    res.end(JSON.stringify({ erro: 'nome é obrigatório' }));
+    return;
+  }
+  if (typeof dados.preco !== 'number' || !(dados.preco &gt; 0)) {
+    res.statusCode = 422;
+    res.end(JSON.stringify({ erro: 'preco precisa ser número positivo' }));
+    return;
+  }
+
+  res.statusCode = 201;
+  res.end(JSON.stringify({ id: 4, nome: dados.nome, preco: dados.preco }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const corpos = [
+    { preco: 29.9 },
+    { nome: 'Caneca', preco: '29,90' },
+    { nome: 'Caneca', preco: 29.9 }
+  ];
+  for (const c of corpos) {
+    const r = await fetch('http://loja.test:3000/produtos', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(c)
+    });
+    console.log('POST', JSON.stringify(c), '→', r.status, '|', await r.text());
+  }
+  servidor.close();
+});
+
+$ node valida.js
+POST {"preco":29.9} → 422 | {"erro":"nome é obrigatório"}
+POST {"nome":"Caneca","preco":"29,90"} → 422 | {"erro":"preco precisa ser número positivo"}
+POST {"nome":"Caneca","preco":29.9} → 201 | {"id":4,"nome":"Caneca","preco":29.9}</pre>
+<p>A diferença entre <code>400</code> e <code>422</code> é fina e vale decorar: <code>400</code> é “não
+consegui nem ler o que você mandou”; <code>422</code> é “li, entendi, e o conteúdo não serve”. Os dois
+são erros do cliente, e os dois precisam de uma frase que diga qual campo está errado — o cliente do
+fornecedor tem de conseguir corrigir sozinho.</p>
+
+<h2>6. O cliente que lê o erro</h2>
+<p>Do outro lado, quem integra precisa saber que <code>fetch</code> não lança em <code>400</code>:
+<code>r.ok</code> vem <code>false</code> e pronto. O programa abaixo é o cliente do fornecedor lendo a
+recusa da Ana:</p>
+<pre class="term">const http = require('node:http');
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  let dados;
+  try {
+    dados = JSON.parse(corpoDe(req));
+  } catch (e) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'JSON inválido', detalhe: e.message }));
+    return;
+  }
+  res.statusCode = 201;
+  res.end(JSON.stringify(dados));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{"nome":"Caneca",}'
+  });
+
+  const dados = await r.json();
+  if (!r.ok) {
+    console.log('falhou:', r.status, '|', dados.erro, '|', dados.detalhe);
+  } else {
+    console.log('criado:', dados.id);
+  }
+  servidor.close();
+});
+
+$ node clienteDoFornecedor.js
+falhou: 400 | JSON inválido | Expected double-quoted property name in JSON at position 17</pre>
+<p>O cliente leu o corpo do erro com <code>r.json()</code>, porque o servidor respondeu JSON também no
+erro — é para isso que serve o <code>content-type: application/json</code> na resposta de
+<code>400</code>. Sem <code>if (!r.ok)</code>, o programa do fornecedor trataria a recusa como sucesso e
+gravaria o produto localmente; a diferença entre os dois mundos fica num <code>if</code>.</p>
+
+<h2>Formas diferentes de ler o corpo</h2>
+<p>Existem quatro jeitos de ter o corpo em mãos, e eles não são equivalentes: um não existe no Node puro,
+outro não tem limite, e o terceiro é o único que aguenta upload grande.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro leituras do corpo</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>atalho da caixa</td><td><code>req.body</code></td><td>só dentro das caixas deste guia; no Node puro é <code>undefined</code></td></tr>
+<tr><td>eventos</td><td><code>req.on('data', …); req.on('end', …)</code></td><td>o jeito do Node puro, com corpo pequeno (JSON, formulário)</td></tr>
+<tr><td>eventos + limite</td><td>contar os bytes no <code>data</code> e <code>req.destroy()</code> ao passar</td><td>corpo de tamanho desconhecido: upload, webhook</td></tr>
+<tr><td>biblioteca</td><td><code>app.use(express.json({ limit: '10kb' }))</code></td><td>quando o projeto já tem framework; ele faz os três de cima</td></tr>
+</tbody>
+</table>
+</div>
+<p>O código de verdade, no Node puro, é este — o mesmo padrão de <a href="formulario.html">Formulário</a>,
+agora com o limite junto:</p>
+<pre>const LIMITE = 10_000;
+
+const servidor = http.createServer((req, res) =&gt; {
+  let corpo = '';
+  let bytes = 0;
+  req.setEncoding('utf8');
+
+  req.on('data', (pedaco) =&gt; {
+    bytes += Buffer.byteLength(pedaco, 'utf8');
+    if (bytes &gt; LIMITE) {
+      res.statusCode = 400;
+      res.end('{"erro":"corpo grande demais"}');
+      req.destroy();
+      return;
+    }
+    corpo += pedaco;
+  });
+
+  req.on('end', () =&gt; {
+    let dados;
+    try {
+      dados = JSON.parse(corpo);
+    } catch (e) {
+      res.statusCode = 400;
+      res.end('{"erro":"JSON inválido"}');
+      return;
+    }
+    res.statusCode = 201;
+    res.end(JSON.stringify({ nome: dados.nome }));
+  });
+});</pre>
+<p>Esse bloco não roda na caixa desta página: lá o pedido já chegou inteiro quando o seu código começa, e
+os eventos <code>data</code>/<code>end</code> já aconteceram. Na sua máquina, ele roda — e é ele que
+conta com o limite de verdade, porque desiste no meio do caminho em vez de esperar o corpo inteiro para
+depois reclamar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>content-type</code> comparado com <code>===</code></strong>
+<p>O cliente mais correto do mundo é recusado pelo servidor mais rígido do mundo:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const tipo = req.headers['content-type'] || '';
+  if (tipo !== 'application/json') {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'content-type precisa ser application/json', recebi: tipo }));
+    return;
+  }
+  res.statusCode = 201;
+  res.end(JSON.stringify({ ok: true }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: '{"nome":"Caneca"}'
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+
+$ node etiquetaExata.js
+POST → 400 | {"erro":"content-type precisa ser application/json","recebi":"application/json; charset=utf-8"}</pre>
+<p>O cliente mandou <code>application/json; charset=utf-8</code>, que é JSON e é UTF-8 — o formato mais
+comum de todos. A comparação exata falha porque a etiqueta tem um parâmetro colado depois do ponto e
+vírgula. O conserto é <code>tipo.startsWith('application/json')</code>, ou separar o parâmetro com
+<code>tipo.split(';')[0].trim()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>POST</code> sem corpo</strong>
+<p>O cliente apertou “enviar” sem preencher nada. O corpo chegou com zero bytes, e o
+<code>JSON.parse</code> reclama de um jeito que parece erro de programa:</p>
+<pre class="term">try {
+  JSON.parse('');
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node vazio.js
+SyntaxError: Unexpected end of JSON input</pre>
+<p>“Fim inesperado da entrada JSON”: o texto acabou antes do primeiro caractere. Para o cliente, isso é
+<code>400</code> com “corpo vazio”, e não um <code>500</code>. Vale tratar antes do parse, com um
+<code>if (!corpo.trim())</code>, para a mensagem ficar clara.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>JSON.parse</code> no que já era objeto</strong>
+<p>Acontece quando o código lê o corpo, transforma, e uma função lá dentro transforma de novo:</p>
+<pre class="term">try {
+  JSON.parse({ nome: 'Caneca' });
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node duasVezes.js
+SyntaxError: "[object Object]" is not valid JSON</pre>
+<p>O <code>JSON.parse</code> só aceita texto. Ao receber um objeto, o JavaScript o converte em
+<code>"[object Object]"</code> e tenta interpretar isso como JSON — e a mensagem mostra exatamente o que
+ele tentou ler. O conserto é chamar <code>JSON.parse</code> uma vez só, na borda do sistema, e passar o
+objeto adiante.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>r.json()</code> numa resposta que não é JSON</strong>
+<p>O servidor respondeu o erro em texto puro, mas o cliente do fornecedor chama <code>r.json()</code> de
+qualquer jeito:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.statusCode = 400;
+  res.end('corpo inválido');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/produtos', { method: 'POST' });
+  try {
+    const dados = await r.json();
+    console.log('erro do servidor:', dados.erro);
+  } catch (e) {
+    console.log(e.name + ': ' + e.message);
+  }
+  console.log('status:', r.status);
+  servidor.close();
+});
+
+$ node leioJsonSempre.js
+SyntaxError: Unexpected token 'c', "corpo inválido" is not valid JSON
+status: 400</pre>
+<p>A resposta era <code>400</code> com <code>corpo inválido</code> em texto. O cliente perdeu a mensagem
+porque tentou interpretar texto como JSON — o status sobreviveu, o motivo não. O conserto é olhar
+<code>r.headers.get('content-type')</code> antes de escolher entre <code>r.json()</code> e
+<code>r.text()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>throw</code> que ninguém pegou</strong>
+<p>Sem <code>try/catch</code>, o <code>JSON.parse</code> lança dentro do handler. No Node de verdade, uma
+exceção que sobe sem tratamento derruba o processo — o servidor inteiro, não o pedido. É o mesmo
+raciocínio de <em>try/catch</em> aplicado à borda da rede: toda entrada de fora pode falhar, e a falha
+precisa virar resposta, não queda.</p>
+<pre class="term">try {
+  JSON.parse('{"nome": "Caneca",}');
+} catch (e) {
+  console.log('o cliente recebe 400:', e.name);
+}
+
+$ node semCair.js
+o cliente recebe 400: SyntaxError</pre>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O caminho do corpo, passo a passo</caption>
+<thead>
+<tr><th>Passo</th><th>Código</th><th>Se falhar</th></tr>
+</thead>
+<tbody>
+<tr><td>conferir a etiqueta</td><td><code>req.headers['content-type'].startsWith('application/json')</code></td><td><code>400</code> “content-type precisa ser application/json”</td></tr>
+<tr><td>medir</td><td><code>Buffer.byteLength(corpo, 'utf8') &gt; LIMITE</code></td><td><code>400</code> “corpo grande demais”</td></tr>
+<tr><td>transformar</td><td><code>JSON.parse(corpo)</code></td><td><code>400</code> “JSON inválido”</td></tr>
+<tr><td>validar</td><td><code>typeof dados.nome === 'string'</code></td><td><code>422</code> com o nome do campo</td></tr>
+<tr><td>gravar</td><td><code>produtos.push(novo)</code></td><td><code>500</code> — erro do servidor, não do cliente</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Códigos que aparecem nesta aula</caption>
+<thead>
+<tr><th>Código</th><th>Significa</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>201</code></td><td>criei o recurso</td><td><code>POST</code> com JSON válido e campos certos</td></tr>
+<tr><td><code>400</code></td><td>não consegui ler o pedido</td><td>JSON quebrado, corpo vazio, corpo grande</td></tr>
+<tr><td><code>415</code></td><td>não trabalho com esse formato</td><td>cliente mandou <code>text/xml</code></td></tr>
+<tr><td><code>422</code></td><td>li, mas o conteúdo não serve</td><td>falta <code>nome</code>, <code>preco</code> não é número</td></tr>
+<tr><td><code>500</code></td><td>o servidor falhou</td><td>o <code>throw</code> que ninguém pegou</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> ao ler o campo</td><td>o corpo ainda é texto</td><td><code>JSON.parse</code> antes de acessar</td></tr>
+<tr><td><code>Unexpected end of JSON input</code></td><td>corpo vazio ou cortado</td><td>conferir <code>!corpo.trim()</code> e devolver <code>400</code></td></tr>
+<tr><td><code>Expected double-quoted property name …</code></td><td>vírgula, aspas ou comentário no JSON</td><td><code>try/catch</code> e <code>400</code> com motivo</td></tr>
+<tr><td><code>“[object Object]” is not valid JSON</code></td><td><code>JSON.parse</code> feito duas vezes</td><td>parsear uma vez, na borda</td></tr>
+<tr><td>o processo morre no <code>POST</code></td><td>exceção sem <code>try/catch</code> no handler</td><td>envolver o parse e responder <code>400</code></td></tr>
+<tr><td><code>400</code> para cliente correto</td><td><code>content-type</code> comparado com <code>===</code></td><td>usar <code>startsWith</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a transformação do texto em objeto:
+<code>const dados = JSON.<input data-answer="parse">(corpoDe(req));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete o status de “li o JSON, mas o campo está errado”:
+<code>res.statusCode = <input data-answer="422"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O corpo chegou como <code>'{"nome":"Caneca"}'</code>. O que <code>corpo.nome</code> devolve?</p>
+<label><input type="radio" name="q1"> <code>'Caneca'</code></label>
+<label><input type="radio" name="q1"> Um erro de sintaxe</label>
+<label><input type="radio" name="q1"> <code>undefined</code>, porque texto não tem propriedade <code>nome</code></label>
+<label><input type="radio" name="q1"> <code>null</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O JSON do cliente é válido, mas falta o campo <code>nome</code>. Qual é o status?</p>
+<label><input type="radio" name="q2"> <code>400</code>, porque o corpo está errado</label>
+<label><input type="radio" name="q2"> <code>422</code>, porque o conteúdo não serve</label>
+<label><input type="radio" name="q2"> <code>201</code>, gravando com nome vazio</label>
+<label><input type="radio" name="q2"> <code>500</code>, porque o servidor não achou o campo</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Como o <code>fetch</code> avisa o cliente de que a resposta foi <code>400</code>?</p>
+<label><input type="radio" name="q3"> Lançando uma exceção que precisa de <code>try/catch</code></label>
+<label><input type="radio" name="q3"> Com <code>r.ok === false</code> e <code>r.status === 400</code></label>
+<label><input type="radio" name="q3"> Devolvendo <code>null</code> no lugar da resposta</label>
+<label><input type="radio" name="q3"> Encerrando o processo do cliente</label>
+</div>
+
+<h2>Missão final: a encomenda que não cabe</h2>
+<p>A Ana aceita JSON no cadastro, mas não quer que um corpo enorme chegue ao <code>JSON.parse</code>. A
+caixa deixa passar tudo. Sua tarefa: recusar corpos acima de 400 bytes com <code>400</code> e a mensagem
+<code>corpo grande demais</code>, antes de transformar o texto.</p>
+<div class="trynode" data-modo="js" data-goal="texto:400;;texto:corpo grande demais">
+<p class="try-task"><strong>Missão:</strong> o cliente envia 532 bytes. Use
+<code>Buffer.byteLength(corpo, 'utf8')</code> e responda
+<code>{"erro":"corpo grande demais","limite":400}</code> com status <code>400</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const corpoDe = (req) =&gt; req.body || '';
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const dados = JSON.parse(corpoDe(req));
+  res.statusCode = 201;
+  res.end(JSON.stringify({ ok: true, nome: dados.nome }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const grande = JSON.stringify({ nome: 'Caneca', descricao: 'x'.repeat(500) });
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: grande
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+POST → 201 | {"ok":true,"nome":"Caneca"}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const corpoDe = (req) =&gt; req.body || '';
+const LIMITE = 400;
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.setHeader('content-type', 'application/json; charset=utf-8');
+  const corpo = corpoDe(req);
+  if (Buffer.byteLength(corpo, 'utf8') &gt; LIMITE) {
+    res.statusCode = 400;
+    res.end(JSON.stringify({ erro: 'corpo grande demais', limite: LIMITE }));
+    return;
+  }
+  const dados = JSON.parse(corpo);
+  res.statusCode = 201;
+  res.end(JSON.stringify({ ok: true, nome: dados.nome }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const grande = JSON.stringify({ nome: 'Caneca', descricao: 'x'.repeat(500) });
+  const r = await fetch('http://loja.test:3000/produtos', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: grande
+  });
+  console.log('POST →', r.status, '|', await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O corpo chega como <strong>texto</strong>; quem o transforma em objeto é o <code>JSON.parse</code>, e sem ele todo campo lido é <code>undefined</code>.</li>
+  <li>O <code>content-type</code> é a etiqueta do corpo: confira com <code>startsWith('application/json')</code>, nunca com <code>===</code>.</li>
+  <li><code>JSON.parse</code> lança <code>SyntaxError</code>; dentro de <code>try/catch</code>, essa falha vira <code>400</code> com motivo em vez de processo morto.</li>
+  <li>Meça o corpo em bytes com <code>Buffer.byteLength(corpo, 'utf8')</code> antes de guardar: limite é o que separa 10 KB de 100 MB na memória.</li>
+  <li><code>400</code> é “não consegui ler”; <code>422</code> é “li e o conteúdo não serve”; <code>500</code> é falha do servidor, não do cliente.</li>
+  <li>No cliente, <code>fetch</code> não lança em <code>400</code>: verifique <code>r.ok</code> e leia o motivo com <code>r.json()</code> ou <code>r.text()</code>.</li>
+  <li>No Node puro o corpo vem pelos eventos <code>data</code>/<code>end</code>; <code>req.body</code> é o atalho das caixas deste guia.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

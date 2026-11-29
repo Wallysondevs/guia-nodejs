@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>process — o processo | Guia Node.js</title>
+<meta name="description" content="Referência do objeto process no Node.js: version, platform, cwd, argv, env, stdout, exit, hrtime e nextTick, com o resultado real do motor e o link de cada aula.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">process</span>: o programa falando de si mesmo</h1>
+<p class="intro">O <code>process</code> é o único objeto que existe em todo programa Node sem
+<code>require</code>: ele representa o processo que está rodando — a versão do Node, a pasta de onde o comando
+saiu, os argumentos, as variáveis de ambiente, a saída e a hora de terminar. A Ana usa esse objeto quando
+precisa saber "onde eu estou" e "quem me chamou", e é isso que as tabelas abaixo respondem. Cada linha traz
+<strong>Função</strong>, <strong>Faz</strong>, <strong>Exemplo</strong>, <strong>Resultado</strong> (o que o
+motor devolveu ao rodar em <code>/home/ana/loja</code>) e <strong>Aula</strong>; valores que mudam a cada
+execução, como <code>pid</code>, aparecem como o <em>tipo</em> que devolvem, porque o número em si não se
+repete.</p>
+
+<h2>1. Identidade do processo</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem está rodando</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.version</code></td><td>versão do Node, com o <code>v</code></td><td><code>process.version</code></td><td><code>'v20.11.1'</code></td><td><a href="primeiro-script.html">O primeiro script</a></td></tr>
+<tr><td><code>process.versions.node</code></td><td>a mesma versão, sem o <code>v</code></td><td><code>process.versions.node</code></td><td><code>'20.11.1'</code></td><td><a href="primeiro-script.html">O primeiro script</a></td></tr>
+<tr><td><code>process.platform</code></td><td>o sistema operacional</td><td><code>process.platform</code></td><td><code>'linux'</code></td><td><a href="os-info.html">OS: a máquina</a></td></tr>
+<tr><td><code>process.arch</code></td><td>a arquitetura do processador</td><td><code>process.arch</code></td><td><code>'x64'</code></td><td><a href="os-info.html">OS: a máquina</a></td></tr>
+<tr><td><code>process.pid</code></td><td>o número do processo no sistema</td><td><code>process.pid</code></td><td><code>'number'</code> (muda a cada execução)</td><td><a href="os-info.html">OS: a máquina</a></td></tr>
+<tr><td><code>process.cwd()</code></td><td>a pasta onde o comando foi digitado</td><td><code>process.cwd()</code></td><td><code>'/home/ana/loja'</code></td><td><a href="caminhos.html">Os caminhos</a></td></tr>
+<tr><td><code>process.argv</code></td><td>a lista de argumentos da linha de comando</td><td><code>process.argv</code></td><td><code>[ '/usr/bin/node', '/home/ana/loja/app.js' ]</code></td><td><a href="process-argv.html">Os argumentos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>cwd</code> é a pergunta que resolve metade dos <code>ENOENT</code>: não é a pasta do arquivo, é a
+pasta de onde o comando saiu. Já <code>argv</code> é sempre uma lista em que as duas primeiras posições são do
+Node e do script — os argumentos de verdade começam no índice <code>2</code>.</p>
+<pre class="term">console.log(process.version);
+console.log(process.platform);
+console.log(process.arch);
+console.log(process.cwd());
+console.log(process.argv);
+
+$ node quem.js
+v20.11.1
+linux
+x64
+/home/ana/loja
+[ '/usr/bin/node', '/home/ana/loja/app.js' ]</pre>
+<p>As cinco linhas juntas são o cabeçalho que muita gente imprime no começo de um programa para saber em que
+ambiente ele acordou. <code>argv[0]</code> é o executável do Node, <code>argv[1]</code> é o caminho do
+script, e o resto é o que veio depois do nome do arquivo.</p>
+
+<h2>2. Argumentos da linha de comando</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ler o que veio depois de <code>node app.js</code></caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.argv[2]</code></td><td>o primeiro argumento do script</td><td><code>process.argv[2]</code></td><td><code>undefined</code> sem argumento</td><td><a href="process-argv.html">Os argumentos</a></td></tr>
+<tr><td><code>process.argv.slice(2)</code></td><td>todos os argumentos, sem o Node e o script</td><td><code>process.argv.slice(2)</code></td><td><code>[]</code> sem argumento</td><td><a href="process-argv.html">Os argumentos</a></td></tr>
+<tr><td><code>process.argv.length</code></td><td>quantos itens a lista tem</td><td><code>process.argv.length</code></td><td><code>2</code></td><td><a href="process-argv.html">Os argumentos</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>undefined</code> da primeira linha não é erro: o índice existe no código, mas não há valor na lista.
+Sempre que o programa lê <code>argv</code>, ele precisa decidir o que fazer quando o argumento não veio — dar
+um valor padrão, ou sair com código de erro e uma mensagem.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:node v20.11.1 em linux, /home/ana/loja">
+<p class="try-task"><strong>Missão:</strong> o programa imprime o ambiente do Node mas não a versão. Use
+<code>process.version</code>, <code>process.platform</code> e <code>process.cwd()</code> para a linha sair
+como <code>node v20.11.1 em linux, /home/ana/loja</code>.</p>
+<pre class="net">
+console.log('ambiente do Node');
+console.log(process.platform);
+console.log(process.cwd());
+</pre>
+<pre class="out">
+ambiente do Node
+linux
+/home/ana/loja
+</pre>
+<pre class="solucao">
+console.log('node ' + process.version + ' em ' + process.platform + ', ' + process.cwd());
+</pre>
+</div>
+
+<h2>3. Variáveis de ambiente</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption><code>process.env</code></caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.env.HOME</code></td><td>lê uma variável do ambiente</td><td><code>process.env.HOME</code></td><td><code>'/home/ana'</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>process.env.NODE_ENV</code></td><td>a variável que muda o comportamento</td><td><code>process.env.NODE_ENV</code></td><td><code>'development'</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>process.env.PATH</code></td><td>onde o sistema procura executáveis</td><td><code>typeof process.env.PATH</code></td><td><code>'string'</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>process.env.QUALQUER</code></td><td>variável que não existe</td><td><code>process.env.NAO_EXISTE</code></td><td><code>undefined</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+<tr><td><code>Object.keys(process.env)</code></td><td>todos os nomes definidos</td><td><code>Object.keys(process.env).join(', ')</code></td><td><code>'HOME, PATH, NODE_ENV, USER'</code></td><td><a href="process-env.html">Variáveis de ambiente</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Tudo o que chega do ambiente é <strong>texto</strong> — mesmo que a variável pareça um número. Uma porta
+lida de <code>process.env.PORT</code> precisa de <code>Number(…)</code> antes de ir para o
+<code>listen</code>, senão o programa passa uma string onde o Node espera número.</p>
+
+<h2>4. Saída, erro e hora de terminar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Falar com o terminal e encerrar</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.stdout.write(texto)</code></td><td>escreve na saída, sem quebra de linha</td><td><code>process.stdout.write('sem quebra')</code></td><td><code>sem quebra</code> colado no próximo texto</td><td><a href="stdin-stdout.html">Entrada e saída</a></td></tr>
+<tr><td><code>process.stderr.write(texto)</code></td><td>escreve na saída de erro</td><td><code>process.stderr.write('erro\n')</code></td><td><code>erro</code> (no canal de erro)</td><td><a href="stdin-stdout.html">Entrada e saída</a></td></tr>
+<tr><td><code>process.exit(0)</code></td><td>termina agora, dizendo que deu certo</td><td><code>process.exit(0)</code></td><td>código de saída <code>0</code></td><td><a href="exit-codes.html">Código de saída</a></td></tr>
+<tr><td><code>process.exit(1)</code></td><td>termina agora, dizendo que falhou</td><td><code>process.exit(1)</code></td><td>código de saída <code>1</code>; o resto do arquivo não roda</td><td><a href="exit-codes.html">Código de saída</a></td></tr>
+<tr><td><code>process.exitCode</code></td><td>o código que será usado no fim</td><td><code>process.exitCode</code></td><td><code>undefined</code> no começo do programa</td><td><a href="exit-codes.html">Código de saída</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre <code>exit(1)</code> e <code>exitCode = 1</code> é <em>quando</em>: o <code>exit</code>
+derruba o processo na hora (nada depois dele roda), enquanto o <code>exitCode</code> só marca o número que
+será usado quando o programa terminar sozinho. Para script que precisa fechar arquivo, use
+<code>exitCode</code>; para desistir de vez, <code>exit</code>.</p>
+
+<h2>5. Tempo, memória e ordem</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Medir e ordenar</caption>
+<thead>
+<tr><th>Função</th><th>Faz</th><th>Exemplo</th><th>Resultado</th><th>Aula</th></tr>
+</thead>
+<tbody>
+<tr><td><code>process.hrtime.bigint()</code></td><td>marca o instante em nanossegundos</td><td><code>typeof process.hrtime.bigint()</code></td><td><code>'bigint'</code></td><td><a href="medir-tempo.html">Medir tempo</a></td></tr>
+<tr><td><code>Date.now()</code></td><td>milissegundos desde 1970</td><td><code>typeof Date.now()</code></td><td><code>'number'</code></td><td><a href="medir-tempo.html">Medir tempo</a></td></tr>
+<tr><td><code>process.memoryUsage()</code></td><td>quanta memória o processo usa</td><td><code>Object.keys(process.memoryUsage()).join(', ')</code></td><td><code>'rss, heapTotal, heapUsed, external'</code></td><td><a href="memoria.html">Memória do processo</a></td></tr>
+<tr><td><code>process.nextTick(cb)</code></td><td>roda a função assim que a pilha esvaziar</td><td><code>process.nextTick(() =&gt; …)</code></td><td>roda antes de qualquer promessa</td><td><a href="event-loop.html">O event loop</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>Para medir quanto tempo um trecho levou, tire a diferença entre dois <code>hrtime.bigint()</code>: o
+resultado é um <code>bigint</code> em nanossegundos, e <code>Number(depois - antes) / 1e6</code> converte para
+milissegundos. Já a ordem da última linha é a que surpreende: <code>nextTick</code> passa na frente das
+promessas.</p>
+<pre class="term">process.nextTick(() =&gt; console.log('nextTick'));
+Promise.resolve().then(() =&gt; console.log('promise'));
+console.log('síncrono');
+
+$ node ordem.js
+síncrono
+nextTick
+promise</pre>
+<p>O código síncrono termina primeiro, como sempre. Depois o Node esvazia a fila de <code>nextTick</code> e só
+então roda as promessas — e é por isso que a linha do <code>nextTick</code> aparece antes, mesmo tendo sido
+escrita depois.</p>
+
+<h2>Quando dá errado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> no lugar do argumento</td><td>o script rodou sem o argumento esperado</td><td>conferir <code>process.argv.slice(2)</code> ou dar valor padrão</td></tr>
+<tr><td>o programa usa o primeiro argumento como se fosse o segundo</td><td>esqueceu que <code>argv[0]</code> e <code>argv[1]</code> são do Node e do script</td><td>começar em <code>process.argv[2]</code></td></tr>
+<tr><td><code>undefined</code> ao ler <code>process.env.PORTA</code></td><td>a variável não foi definida no ambiente</td><td>definir antes de rodar (<code>PORTA=3000 node app.js</code>) ou tratar o padrão</td></tr>
+<tr><td><code>NaN</code> ou porta estranha no <code>listen</code></td><td>o valor do ambiente é texto</td><td><code>Number(process.env.PORTA)</code></td></tr>
+<tr><td>as últimas linhas não aparecem</td><td><code>process.exit()</code> chamado antes</td><td>usar <code>process.exitCode</code> e deixar o programa terminar</td></tr>
+<tr><td>a saída cola na próxima palavra</td><td><code>stdout.write</code> não coloca quebra de linha</td><td>terminar com <code>'\n'</code> ou usar <code>console.log</code></td></tr>
+<tr><td><code>TypeError: Cannot mix BigInt and other types</code></td><td>somou <code>hrtime.bigint()</code> com número comum</td><td>converter com <code>Number(…)</code> antes da conta</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>process</code> existe em todo arquivo Node sem <code>require</code> e descreve o processo que roda.</li>
+  <li><code>process.cwd()</code> é a pasta do comando, não a do script — <code>__dirname</code> é a do script.</li>
+  <li><code>process.argv</code> começa com o Node e o caminho do script: os argumentos úteis vêm de <code>argv[2]</code> em diante.</li>
+  <li><code>process.env</code> devolve texto ou <code>undefined</code>; converter com <code>Number</code> quando o valor é número.</li>
+  <li><code>process.exit(código)</code> encerra na hora; <code>process.exitCode</code> só define o código do fim.</li>
+  <li><code>hrtime.bigint()</code> mede em nanossegundos e devolve <code>bigint</code>; <code>Date.now()</code> mede em milissegundos.</li>
+  <li><code>process.nextTick</code> roda antes das promessas, e as duas coisas rodam depois do código síncrono.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

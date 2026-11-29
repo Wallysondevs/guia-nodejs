@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Informações do sistema | Guia Node.js</title>
+<meta name="description" content="Informações do sistema no Node.js: os.platform, os.arch, os.hostname, os.homedir, os.cpus, memória, os.tmpdir e os.EOL — com a saída real de cada um.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Informações do <span class="hl">sistema</span></h1>
+<p class="intro">A Ana instalou o sistema da loja no computador do balcão e levou um susto: o programa que
+rodava liso no notebook dela parou na primeira linha, procurando <code>/home/ana/loja</code> numa máquina
+onde a pasta da Ana nem se chama assim. No mesmo dia, o CSV que ela gerou para o fornecedor abriu no Excel
+com uma coluna só, e o painel de memória mostrava “16777216.0 GiB” num micro de 16 GiB.
+Nesta aula você vai fazer o programa <em>perguntar</em> à máquina onde ele está, quantos núcleos tem, onde
+pode escrever um arquivo descartável e como terminar uma linha — em vez de adivinhar.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O módulo <code>os</code> e as quatro perguntas que ele responde: plataforma, pasta, núcleos e memória.</li>
+  <li><code>os.platform()</code>, <code>os.arch()</code> e <code>os.type()</code> — e quando isso muda o programa.</li>
+  <li><code>os.homedir()</code> e <code>os.userInfo()</code> no lugar do caminho escrito à mão.</li>
+  <li><code>os.cpus()</code>, <code>os.totalmem()</code> e <code>os.freemem()</code> com as unidades certas.</li>
+  <li><code>os.tmpdir()</code> e o arquivo que pode ser apagado sem dó.</li>
+  <li><code>os.EOL</code>: por que <code>'\n'</code> fixo estraga o CSV no Windows.</li>
+  <li>Os erros reais: a função sem parênteses, o nome de propriedade errado e o temporário que sumiu.</li>
+</ul>
+</div>
+
+<h2>A ideia: a etiqueta atrás do computador</h2>
+<p>Todo computador tem uma <strong>etiqueta atrás</strong> — modelo, número de série, voltagem. Ninguém
+decora esses dados: quando precisa, vira a máquina e lê. O módulo <code>os</code> é essa etiqueta para o
+programa: em vez de a Ana escrever no código o nome da pasta, o nome da máquina e o número de núcleos, o
+programa pergunta ao sistema operacional, na hora em que roda, e recebe a resposta certa de cada
+computador.</p>
+<p>Isso importa porque um programa de loja roda em mais de um lugar. Hoje é o notebook; amanhã é o
+computador do balcão; depois, um servidor alugado que não tem tela. O que é verdade nos três é pouco: a
+pasta do projeto, o disco, a memória e o sistema operacional. O que muda é quase tudo o resto — o nome da
+máquina, a pasta do usuário, o número de núcleos, até o jeito de terminar uma linha de texto.</p>
+<p>A regra da aula é simples: <strong>o que o programa precisa saber sobre a máquina, ele pergunta</strong>.
+<code>os</code> responde o que é da máquina; <code>process</code> responde o que é do processo; e as duas
+coisas juntas evitam a linha mágica que só funciona no computador de quem escreveu.</p>
+
+<h2>1. O problema: o caminho que só existe aqui</h2>
+<p>O programa de estoque da Ana abria o arquivo de produtos assim:</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('/home/ana/loja/dados/produtos.json', 'utf8'));
+console.log(produtos.length, 'produtos');
+
+$ node caminhoFixo.js
+3 produtos</pre>
+<p>Rodou liso. O problema não aparece na primeira execução — aparece na segunda máquina. No computador do
+balcão a conta do sistema não é <code>ana</code>, e a pasta do projeto está em outro lugar; a mesma linha
+vira <code>ENOENT: no such file or directory, open '/home/ana/loja/dados/produtos.json'</code>. O erro
+aponta o caminho inteiro, e é justamente o caminho que estava errado: o programa não perguntou onde estava,
+ele <em>achou que sabia</em>.</p>
+<p>A partir daqui, cada passo troca uma suposição por uma pergunta. E a primeira pergunta é a mais
+grosseira de todas: em que sistema esta máquina está rodando?</p>
+
+<h2>2. Que máquina é esta: plataforma e arquitetura</h2>
+<p>Quatro funções respondem, e nenhuma delas recebe argumento:</p>
+<pre class="term">const os = require('node:os');
+console.log('plataforma:', os.platform());
+console.log('arquitetura:', os.arch());
+console.log('tipo:', os.type());
+console.log('kernel:', os.release());
+
+$ node plataforma.js
+plataforma: linux
+arquitetura: x64
+tipo: Linux
+kernel: 6.1.0-18-amd64</pre>
+<p>O que sai é curto de propósito: <code>linux</code> é a plataforma (no Windows seria <code>win32</code>,
+no Mac, <code>darwin</code>); <code>x64</code> é a arquitetura do processador; <code>Linux</code> é o tipo
+legível; e <code>6.1.0-18-amd64</code> é a versão do kernel, que só interessa quando algo depende do
+sistema de arquivos ou de um driver.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>require('node:os')</code></dt>
+  <dd>O módulo de sistema operacional, embutido no Node como o <code>fs</code> e o <code>path</code>. O
+  prefixo <code>node:</code> é opcional e serve para deixar claro que não é pacote instalado.</dd>
+  <dt data-n="2"><code>os.platform()</code></dt>
+  <dd>Devolve <code>'linux'</code>, <code>'win32'</code>, <code>'darwin'</code>, <code>'freebsd'</code>…
+  É a string que você compara quando o caminho do arquivo de configuração muda de sistema para sistema.</dd>
+  <dt data-n="3"><code>os.arch()</code></dt>
+  <dd>A arquitetura para a qual <em>este</em> Node foi compilado: <code>'x64'</code>,
+  <code>'arm64'</code>. Serve para escolher o binário certo quando o programa baixa uma ferramenta.</dd>
+  <dt data-n="4"><code>os.type()</code> e <code>os.release()</code></dt>
+  <dd>O nome e a versão do kernel. Bom para o cabeçalho de um log de erro e para relatório de suporte —
+  não para decidir regra de negócio.</dd>
+</dl>
+<p>Nenhuma dessas respostas muda enquanto o programa roda: são fatos da máquina, não do momento. Isso
+significa que dá para lê-las uma vez, no começo do arquivo, e guardar.</p>
+
+<h2>3. A pasta de casa e o usuário</h2>
+<p>Aqui está o conserto do primeiro susto da Ana. Quem sabe onde fica a pasta do usuário é o sistema:</p>
+<pre class="term">const os = require('node:os');
+console.log(os.hostname());
+console.log(os.homedir());
+console.log(os.tmpdir());
+console.log(os.userInfo());
+
+$ node usuario.js
+ana-notebook
+/home/ana
+/tmp
+{ username: 'ana', homedir: '/home/ana', shell: '/bin/bash' }</pre>
+<p><code>ana-notebook</code> é o nome da máquina na rede; <code>/home/ana</code> é a pasta de casa da conta
+que está rodando o programa; <code>/tmp</code> é onde se escreve o que pode ser apagado; e
+<code>userInfo()</code> devolve um objeto com o nome da conta, a pasta de casa dela e o shell padrão.</p>
+<p>Duas confusões custam caro. A primeira: <code>os.homedir()</code> é a pasta de <strong>quem roda o
+programa</strong>, não a do dono do projeto — num servidor, pode ser a pasta de uma conta de serviço qualquer. A segunda: a pasta do usuário não é a pasta do script. O <code>dados/produtos.json</code>
+mora ao lado do <code>app.js</code>, e quem sabe isso é <code>__dirname</code> (ou <code>import.meta.dirname</code>,
+em módulo ES), não o <code>os</code>. Use <code>os.homedir()</code> para o que é do usuário — um arquivo de
+configuração pessoal, um download — e <code>__dirname</code> para o que é do projeto.</p>
+
+<h2>4. Quantos núcleos o programa tem à disposição</h2>
+<p>O Node roda o seu código numa linha só, mas o sistema operacional tem vários processadores. Quem quer
+saber quantos — para dividir trabalho, para dimensionar um pool, para explicar por que o relatório demorou —
+pergunta a <code>os.cpus()</code>:</p>
+<pre class="term">const os = require('node:os');
+const nucleos = os.cpus();
+console.log('núcleos:', nucleos.length);
+console.log(nucleos[0].model);
+console.log(nucleos[0].speed + ' MHz');
+
+$ node nucleos.js
+núcleos: 2
+AMD Ryzen 5 5600G with Radeon Graphics
+3900 MHz</pre>
+<p><code>os.cpus()</code> devolve um <strong>array</strong>, um item por núcleo lógico, e cada item traz o
+modelo e a velocidade em MHz. O <code>.length</code> é a contagem. Neste laboratório são 2; no notebook da
+Ana seriam 8 ou 16, e o programa não precisa saber disso antes de rodar.</p>
+<p>Cuidado com a interpretação: <code>os.cpus().length</code> é o que a máquina <em>tem</em>, não o que o
+seu processo <em>pode usar</em>. Num contêiner com limite de CPU, ou numa máquina virtual pequena, o número
+pode enganar. Para trabalho pesado, a referência é a mesma do resto do mundo Node — e o guia volta ao
+assunto em <em>Concorrência</em>, no nível intermediário.</p>
+
+<h2>5. Memória e tempo ligado</h2>
+<p>Memória o Node devolve em <strong>bytes</strong>, sem arredondar e sem unidade. Converter é trabalho de
+quem lê:</p>
+<pre class="term">const os = require('node:os');
+const gb = (bytes) =&gt; (bytes / 1024 ** 3).toFixed(1);
+console.log('total:', gb(os.totalmem()), 'GiB');
+console.log('livre:', gb(os.freemem()), 'GiB');
+console.log('uptime:', (os.uptime() / 3600).toFixed(1), 'horas');
+
+$ node memoria.js
+total: 16.0 GiB
+livre: 9.0 GiB
+uptime: 23.5 horas</pre>
+<p><code>17179869184</code> bytes são 16 GiB — e é por isso que o relatório da Ana dizia 16 GB quando o
+número cru era 16 mil <em>milhões</em>. A conta é sempre a mesma: divida por <code>1024 ** 3</code> para
+GiB, <code>1024 ** 2</code> para MiB, <code>1024</code> para KiB. <code>toFixed(1)</code> deixa uma casa,
+que é o suficiente para ler.</p>
+<p><code>os.freemem()</code> é a memória livre da máquina inteira, não a que sobra para o seu programa: o
+sistema operacional usa boa parte em cache e devolve quando alguém pede. E <code>os.uptime()</code> é
+tempo ligado <em>da máquina</em>, em segundos — não o tempo que o seu processo está rodando, que é
+<code>process.uptime()</code>. (Se o que você quer é formatar <em>quando</em> alguma coisa aconteceu, o
+assunto é <a href="datas.html">Datas</a>.)</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>os.totalmem()</code></dt>
+  <dd>Memória total em bytes. O valor não muda enquanto a máquina está ligada.</dd>
+  <dt data-n="2"><code>os.freemem()</code></dt>
+  <dd>Memória livre <em>naquele instante</em>, em bytes. Muda a cada chamada; não use como termômetro de
+  saúde do programa.</dd>
+  <dt data-n="3"><code>os.uptime()</code></dt>
+  <dd>Segundos desde o último boot. Para saber há quanto tempo o <em>seu</em> processo roda, use
+  <code>process.uptime()</code>.</dd>
+</dl>
+
+<h2>6. O lugar certo do arquivo temporário</h2>
+<p>A Ana precisava de um arquivo intermediário — gerar, ler, apagar. Escrever isso em
+<code>/home/ana/loja</code> suja o projeto; escrever em <code>/tmp</code> escrito à mão funciona no Linux e
+quebra no Windows. O sistema sabe qual é a pasta certa:</p>
+<pre class="term">const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const arquivo = path.join(os.tmpdir(), 'loja-relatorio.txt');
+fs.writeFileSync(arquivo, 'Caneca: 12' + os.EOL);
+console.log('gravei em', arquivo);
+console.log(fs.readFileSync(arquivo, 'utf8').trim());
+fs.unlinkSync(arquivo);
+console.log('apaguei', path.basename(arquivo));
+
+$ node temporario.js
+gravei em /tmp/loja-relatorio.txt
+Caneca: 12
+apaguei loja-relatorio.txt</pre>
+<p>O programa monta o caminho com <code>path.join(os.tmpdir(), 'loja-relatorio.txt')</code>, grava, lê de
+volta e apaga. Repare que o nome do arquivo é sempre o mesmo: em <code>/tmp</code>, isso é um risco — dois
+programas rodando ao mesmo tempo disputam o mesmo caminho. Em produção, o caminho é criar uma pasta
+exclusiva por execução, com o <code>fs.mkdtemp</code> do Node; a caixa desta aula não tem essa função, e o
+guia volta a ela no nível intermediário.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>os.tmpdir()</code></dt>
+  <dd>A pasta de arquivos temporários do sistema: <code>/tmp</code> no Linux e no Mac,
+  <code>C:\Users\ana\AppData\Local\Temp</code> no Windows. Pode ser limpa a qualquer momento — nunca guarde
+  ali nada que precise durar.</dd>
+  <dt data-n="2"><code>path.join(os.tmpdir(), 'loja-relatorio.txt')</code></dt>
+  <dd>Junta as partes com o separador do sistema. Concatenar com <code>+ '/' +</code> funciona no Linux e
+  falha no Windows, que usa <code>\</code>.</dd>
+  <dt data-n="3"><code>fs.unlinkSync(arquivo)</code></dt>
+  <dd>Apaga o arquivo. Temporário que não é apagado é lixo se acumulando na máquina de outra pessoa.</dd>
+</dl>
+
+<h2>7. O fim de linha: <code>os.EOL</code></h2>
+<p>O CSV do fornecedor saiu com uma coluna só no Excel. O culpado não era a vírgula: era o fim de linha.
+Cada sistema marca o fim de linha de um jeito, e o Node expõe isso numa constante:</p>
+<pre class="term">const os = require('node:os');
+const linhas = ['Caneca;12', 'Camiseta;5', 'Chaveiro;40'];
+const csv = linhas.join(os.EOL) + os.EOL;
+console.log(JSON.stringify(os.EOL));
+console.log(csv.split(os.EOL).length);
+console.log(csv.split(os.EOL)[0]);
+
+$ node eol.js
+"\n"
+4
+Caneca;12</pre>
+<p><code>JSON.stringify</code> mostra o que está dentro da string: <code>"\n"</code>, um caractere de
+quebra de linha. No Windows, a mesma constante vale <code>"\r\n"</code> — dois caracteres. Quando o
+programa escreve com <code>os.EOL</code> e lê com <code>os.EOL</code>, funciona nos dois; quando escreve
+com <code>'\n'</code> fixo e abre no Excel do Windows, o Excel às vezes enxerga tudo como uma linha só.</p>
+<p>O mesmo raciocínio vale para ler: <code>texto.split(/\r?\n/)</code> aceita os dois formatos, e é o
+caminho de quem lê arquivo de fora. <code>os.EOL</code> é para <em>escrever</em> — na hora de ler, seja
+tolerante.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:em uso: 7.0 GiB">
+<p class="try-task"><strong>Missão:</strong> o painel do balcão mostra a memória em bytes crus. Faça o
+programa imprimir <code>em uso: 7.0 GiB</code>, com uma casa decimal.</p>
+<pre class="net">
+const os = require('node:os');
+console.log('em uso:', os.totalmem() - os.freemem());
+</pre>
+<pre class="out">
+em uso: 7516192768
+</pre>
+<pre class="solucao">
+const os = require('node:os');
+const gb = (bytes) =&gt; (bytes / 1024 ** 3).toFixed(1);
+console.log('em uso:', gb(os.totalmem() - os.freemem()), 'GiB');
+</pre>
+</div>
+
+<div class="trynode" data-modo="js" data-goal="texto:gravei em /tmp/loja.txt">
+<p class="try-task"><strong>Missão:</strong> o relatório intermediário deve ir para a pasta de temporários
+do sistema, e o programa deve dizer onde gravou. Troque o caminho fixo por
+<code>path.join(os.tmpdir(), 'loja.txt')</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const arquivo = '/home/ana/loja/loja.txt';
+fs.writeFileSync(arquivo, 'Caneca: 12');
+console.log('gravei em', arquivo);
+</pre>
+<pre class="out">
+gravei em /home/ana/loja/loja.txt
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const arquivo = path.join(os.tmpdir(), 'loja.txt');
+fs.writeFileSync(arquivo, 'Caneca: 12');
+console.log('gravei em', arquivo);
+</pre>
+</div>
+
+<div class="trynode" data-modo="js" data-goal="texto:núcleos: 2">
+<p class="try-task"><strong>Missão:</strong> o programa imprime a função inteira em vez da contagem. Faça
+ele imprimir <code>núcleos: 2</code>.</p>
+<pre class="net">
+const os = require('node:os');
+console.log('núcleos:', os.cpus);
+</pre>
+<pre class="out">
+núcleos: [Function: cpus]
+</pre>
+<pre class="solucao">
+const os = require('node:os');
+console.log('núcleos:', os.cpus().length);
+</pre>
+</div>
+
+<h2>Formas diferentes de perguntar a mesma coisa</h2>
+<p><code>os</code> e <code>process</code> se sobrepõem em algumas respostas. A diferença está no escopo:
+<code>os</code> fala da máquina, <code>process</code> fala do programa que está rodando.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>A mesma pergunta em dois lugares</caption>
+<thead>
+<tr><th>Pergunta</th><th>Com <code>os</code></th><th>Com <code>process</code></th><th>Qual usar</th></tr>
+</thead>
+<tbody>
+<tr><td>sistema operacional</td><td><code>os.platform()</code> → <code>'linux'</code></td><td><code>process.platform</code></td><td>os dois dão o mesmo; <code>process</code> não precisa de <code>require</code></td></tr>
+<tr><td>arquitetura</td><td><code>os.arch()</code> → <code>'x64'</code></td><td><code>process.arch</code></td><td>idem</td></tr>
+<tr><td>versão do Node</td><td>—</td><td><code>process.version</code> → <code>'v20.11.1'</code></td><td><code>process</code>: é do programa, não da máquina</td></tr>
+<tr><td>pasta do usuário</td><td><code>os.homedir()</code></td><td>—</td><td><code>os</code>, sempre — não monte com <code>'/home/ana'</code></td></tr>
+<tr><td>pasta do script</td><td>—</td><td><code>__dirname</code></td><td><code>__dirname</code> para os dados do projeto</td></tr>
+<tr><td>pasta de temporários</td><td><code>os.tmpdir()</code></td><td>—</td><td><code>os</code>, sempre</td></tr>
+</tbody>
+</table>
+</div>
+<p>Se a resposta muda de máquina para máquina, é <code>os</code>. Se muda de execução para execução, é
+<code>process</code>. E se é sobre o projeto, é <code>__dirname</code> — nenhum dos dois.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a função sem parênteses</strong>
+<p>O programa queria o modelo do processador e recebeu um erro de tipo:</p>
+<pre class="term">const os = require('node:os');
+console.log(os.cpus.map((n) =&gt; n.model));
+
+$ node semParenteses.js
+TypeError: os.cpus.map is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:21)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>TypeError: os.cpus.map is not a function</code> — a anatomia é sempre a mesma: o que está antes do
+ponto é o valor, e <code>os.cpus</code> sem <code>()</code> é a <em>função</em>, não o array. Função não tem
+<code>.map</code>. O conserto é chamar: <code>os.cpus().map(…)</code>. Vale para
+<code>os.totalmem</code>, <code>os.homedir</code> e todas as outras: sem parênteses, você está falando da
+receita, não do bolo.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome da propriedade com uma letra a menos</strong>
+<p><code>homdir</code> em vez de <code>homedir</code> não dá erro: dá <code>undefined</code>.</p>
+<pre class="term">const os = require('node:os');
+console.log(os.userInfo().homdir);
+
+$ node typo.js
+undefined</pre>
+<p>É o pior tipo de defeito, porque não quebra na hora: o <code>undefined</code> segue viagem e vira
+<code>undefined/loja/dados</code> três funções depois. O conserto é escrever certo e, quando o valor vier de
+um objeto, desconfiar do <code>undefined</code> — <code>console.log</code> na linha do acesso é a
+investigação mais rápida.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o temporário que o sistema apagou</strong>
+<p>O programa deixou um cache em <code>/tmp</code> e voltou nele uma hora depois:</p>
+<pre class="term">const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const arquivo = path.join(os.tmpdir(), 'loja-cache.txt');
+fs.writeFileSync(arquivo, 'cache');
+fs.unlinkSync(arquivo);
+console.log(fs.readFileSync(arquivo, 'utf8'));
+
+$ node sumiu.js
+Error: ENOENT: no such file or directory, open '/tmp/loja-cache.txt'
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:10:16)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>ENOENT</code> é <em>Error NO ENTry</em>, arquivo não encontrado, e aqui o caminho aparece inteiro:
+<code>/tmp/loja-cache.txt</code>. Em <code>/tmp</code>, isso é <strong>esperado</strong>: a pasta pode ser
+limpa a qualquer momento, por um serviço do sistema ou por outro programa. Ou você trata o
+<code>ENOENT</code> como estado normal (<code>try/catch</code> e recria), ou não guarda ali nada que precise
+sobreviver.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: bytes tratados como MiB</strong>
+<p>O painel da Ana queria GiB e dividiu por 1024 uma vez só:</p>
+<pre class="term">const os = require('node:os');
+console.log('total:', (os.totalmem() / 1024).toFixed(1), 'GiB');
+
+$ node unidadeErrada.js
+total: 16777216.0 GiB</pre>
+<p>16.777.216 GiB são 16 TiB — o valor é absurdo e, ainda assim, o programa não reclamou: número é número.
+A conta certa divide por <code>1024 ** 3</code>. Quando um número de sistema sair grande demais, desconfie
+da unidade antes de desconfiar do dado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o CSV que virou uma coluna só</strong>
+<p>O arquivo foi escrito com <code>'\n'</code> fixo e aberto no Excel de um Windows, que espera
+<code>'\r\n'</code> para separar linhas: a planilha mostrou tudo numa célula. A constante
+<code>os.EOL</code> vale <code>'\n'</code> no Linux e <code>'\r\n'</code> no Windows — escrever com ela e
+ler com <code>split(/\r?\n/)</code> resolve os dois lados sem <code>if</code> de sistema.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que o <code>os</code> responde nesta aula</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>os.platform()</code></td><td><code>'linux'</code></td><td>escolher caminho ou comando por sistema</td></tr>
+<tr><td><code>os.arch()</code></td><td><code>'x64'</code></td><td>escolher o binário certo</td></tr>
+<tr><td><code>os.type()</code> / <code>os.release()</code></td><td><code>'Linux'</code> / <code>'6.1.0-18-amd64'</code></td><td>cabeçalho de log e suporte</td></tr>
+<tr><td><code>os.hostname()</code></td><td><code>'ana-notebook'</code></td><td>identificar a máquina no log</td></tr>
+<tr><td><code>os.homedir()</code></td><td><code>'/home/ana'</code></td><td>arquivo que é do usuário</td></tr>
+<tr><td><code>os.userInfo()</code></td><td><code>{ username, homedir, shell }</code></td><td>saber a conta que roda o programa</td></tr>
+<tr><td><code>os.tmpdir()</code></td><td><code>'/tmp'</code></td><td>arquivo descartável</td></tr>
+<tr><td><code>os.EOL</code></td><td><code>'\n'</code></td><td>terminar linha do jeito da máquina</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Memória, núcleos e tempo</caption>
+<thead>
+<tr><th>Chamada</th><th>Devolve</th><th>Unidade</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>os.totalmem()</code></td><td><code>17179869184</code></td><td>bytes</td><td>divida por <code>1024 ** 3</code> para GiB</td></tr>
+<tr><td><code>os.freemem()</code></td><td><code>9663676416</code></td><td>bytes</td><td>muda a cada chamada</td></tr>
+<tr><td><code>os.uptime()</code></td><td><code>84532</code></td><td>segundos</td><td>da máquina; <code>process.uptime()</code> é do processo</td></tr>
+<tr><td><code>os.cpus()</code></td><td>array de objetos</td><td>—</td><td><code>.length</code> é a contagem de núcleos lógicos</td></tr>
+<tr><td><code>os.cpus()[0].model</code></td><td><code>'AMD Ryzen 5 5600G …'</code></td><td>texto</td><td>muda de máquina para máquina</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>TypeError: … is not a function</code></td><td>função do <code>os</code> sem parênteses</td><td><code>os.cpus()</code>, <code>os.homedir()</code></td></tr>
+<tr><td><code>undefined</code> no meio do caminho</td><td>nome de propriedade errado</td><td>conferir <code>homedir</code>, <code>username</code>, <code>shell</code></td></tr>
+<tr><td><code>ENOENT … open '/home/ana/…'</code></td><td>caminho escrito à mão</td><td><code>path.join(__dirname, …)</code></td></tr>
+<tr><td><code>ENOENT … open '/tmp/…'</code></td><td>o sistema limpou os temporários</td><td>tratar como estado normal e recriar</td></tr>
+<tr><td>“16 GiB” num micro de 4 GiB</td><td>bytes divididos uma vez só</td><td>dividir por <code>1024 ** 3</code></td></tr>
+<tr><td>CSV com uma coluna no Excel</td><td>fim de linha <code>'\n'</code> fixo</td><td><code>os.EOL</code> ao escrever</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para saber a pasta onde se escreve arquivo descartável:
+<code>const pasta = os.<input data-answer="tmpdir()|tmpdir">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para contar os núcleos:
+<code>console.log(os.cpus().<input data-answer="length">);</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>os.cpus()</code> devolve?</p>
+<label><input type="radio" name="q1"> O número de núcleos</label>
+<label><input type="radio" name="q1"> Um array com um objeto por núcleo lógico</label>
+<label><input type="radio" name="q1"> A memória livre em bytes</label>
+<label><input type="radio" name="q1"> O nome da máquina</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O programa diz <code>ENOENT … open '/home/ana/loja/dados/produtos.json'</code> no computador do balcão. Qual é o conserto?</p>
+<label><input type="radio" name="q2"> Trocar <code>readFileSync</code> por <code>readFile</code></label>
+<label><input type="radio" name="q2"> Rodar o programa como <code>root</code></label>
+<label><input type="radio" name="q2"> Montar o caminho com <code>path.join(__dirname, 'dados', 'produtos.json')</code></label>
+<label><input type="radio" name="q2"> Criar a pasta <code>/home/ana/loja</code> em todas as máquinas</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é a pasta certa para um arquivo que pode ser apagado a qualquer momento?</p>
+<label><input type="radio" name="q3"> <code>os.tmpdir()</code></label>
+<label><input type="radio" name="q3"> <code>__dirname</code></label>
+<label><input type="radio" name="q3"> <code>os.homedir()</code></label>
+<label><input type="radio" name="q3"> <code>process.cwd()</code></label>
+</div>
+
+<h2>Missão final: o cabeçalho do log</h2>
+<p>Todo relatório de erro da loja começa com a mesma linha: em que máquina aconteceu. A caixa abaixo mostra
+só a versão do Node. Sua tarefa: imprimir uma linha com a máquina, a plataforma e os núcleos, no formato
+<code>ana-notebook · linux · 2 núcleos</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:ana-notebook · linux · 2 núcleos">
+<p class="try-task"><strong>Missão:</strong> monte a linha com <code>os.hostname()</code>,
+<code>os.platform()</code> e <code>os.cpus().length</code>, separando as partes por <code> · </code>.</p>
+<pre class="net">
+const os = require('node:os');
+console.log(process.version);
+</pre>
+<pre class="out">
+v20.11.1
+</pre>
+<pre class="solucao">
+const os = require('node:os');
+console.log(os.hostname() + ' · ' + os.platform() + ' · ' + os.cpus().length + ' núcleos');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O módulo <code>os</code> responde o que a máquina é: plataforma, arquitetura, nome, pasta do usuário, núcleos, memória e fim de linha.</li>
+  <li><code>os.platform()</code> devolve <code>'linux'</code>, <code>'win32'</code> ou <code>'darwin'</code>; é a string que decide caminho e comando.</li>
+  <li><code>os.homedir()</code> é a pasta de quem roda o programa, não a do projeto: para o projeto, use <code>__dirname</code>.</li>
+  <li><code>os.cpus()</code> é uma função que devolve array; <code>os.cpus().length</code> é a contagem de núcleos lógicos.</li>
+  <li>Memória vem em bytes: divida por <code>1024 ** 3</code> para GiB antes de mostrar qualquer número.</li>
+  <li>Arquivo descartável vai para <code>os.tmpdir()</code>, montado com <code>path.join</code>, e pode desaparecer a qualquer momento.</li>
+  <li><code>os.EOL</code> é <code>'\n'</code> no Linux e <code>'\r\n'</code> no Windows: use ao escrever e seja tolerante ao ler.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map, filter e reduce | Guia Node.js</title>
+<meta name="description" content="map, filter e reduce no Node.js: transformar cada item, escolher alguns e virar um valor só — com a saída real, o encadeamento com produtos.json e os erros de cada um.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Map, filter e <span class="hl">reduce</span></h1>
+<p class="intro">A Ana já sabia percorrer a lista de produtos com <code>for</code> e um <code>push</code>:
+criava um array vazio, entrava no laço, empurrava o resultado. Funcionava — mas eram quatro linhas para
+dizer "aplique isto em cada item", e ela escrevia as mesmas quatro linhas em cinco lugares do programa. Na
+<a href="desestruturacao.html">aula de desestruturação</a> o <code>map</code> apareceu de passagem, dentro de um exemplo; agora ele é o assunto.
+Nesta página você vai ver os três métodos que substituem quase todo laço de array — <code>map</code> para
+transformar, <code>filter</code> para escolher e <code>reduce</code> para virar um valor só —, com a saída
+real de cada um e os erros que eles dão quando o callback não devolve o que deveria.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que <code>map</code> devolve array novo, com o mesmo tamanho do original.</li>
+  <li>Como <code>filter</code> escolhe itens e por que ele devolve array menor (ou vazio).</li>
+  <li>O que é o acumulador do <code>reduce</code> e para que serve o valor inicial.</li>
+  <li>Como encadear os três para sair de uma lista de produtos e chegar num único número.</li>
+  <li><code>find</code>, <code>some</code> e <code>every</code>: achar um item e responder sim ou não.</li>
+  <li>Os erros reais: callback sem <code>return</code>, <code>reduce</code> de array vazio e <code>map</code> de <code>undefined</code>.</li>
+  <li>Quando um <code>for</code> honesto ainda é a melhor escolha.</li>
+</ul>
+</div>
+
+<h2>A ideia: a esteira da loja</h2>
+<p>Pense na loja da Ana com três esteiras. Na primeira, cada caneca que passa recebe uma etiqueta nova e
+continua na esteira — entram três canecas, saem três canecas etiquetadas. Essa é o <code>map</code>: mesma
+quantidade, item transformado.</p>
+<p>Na segunda esteira tem um inspetor com uma régua: ele deixa passar só as caixas que pesam menos de dez
+quilos, e as outras caem numa rampa lateral. Podem passar todas, algumas ou nenhuma. Essa é o
+<code>filter</code>: o tamanho do que sai depende do que entrou e da regra.</p>
+<p>A terceira esteira não devolve caixa nenhuma: ela soma os pesos e, no fim, entrega um único papel com o
+total. Essa é o <code>reduce</code> — e é a única das três em que o resultado pode ser qualquer coisa: um
+número, um texto, um objeto.</p>
+<p>As três recebem uma <strong>função de callback</strong> e chamam essa função para cada item. É por isso
+que arrow function aparece o tempo todo nessas linhas: o callback não tem <code>this</code> para se
+preocupar.</p>
+
+<h2>1. O problema: quatro linhas para dizer uma coisa</h2>
+<p>O programa da Ana monta a lista de preços para a etiqueta da vitrine. Ele funciona e é fácil de ler — o
+problema é o que ele <em>não</em> diz: o array vazio no começo, o <code>push</code>, o laço.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+const precos = [];
+for (const p of produtos) {
+  precos.push(p.preco);
+}
+console.log(precos);
+
+$ node laco.js
+[ 29.9, 59.9, 9.9 ]</pre>
+<p>Sempre que o laço tem essa forma — criar um array, percorrer outro, empurrar uma transformação de cada
+item — existe uma função que faz exatamente isso e diz o nome da intenção no código. Aqui, é
+<code>map</code>.</p>
+
+<h2>2. <code>map</code>: transformar cada item</h2>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+const comDesconto = precos.map((preco) =&gt; preco * 0.9);
+
+console.log(comDesconto);
+
+$ node mapa.js
+[ 26.91, 53.91, 8.91 ]</pre>
+<p>Entraram três números, saíram três números. O <code>map</code> percorre o array, chama o callback para cada
+item e monta um array novo com o que o callback devolveu — na mesma ordem e no mesmo tamanho. O array
+original continua intacto.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>precos.map(…)</code></dt>
+  <dd>O método do array. Ele existe em todo array e não muda o original: o retorno é um array
+  <strong>novo</strong>.</dd>
+  <dt data-n="2"><code>(preco) =&gt;</code></dt>
+  <dd>O callback, chamado uma vez por item. O primeiro parâmetro é o item; o segundo (que quase ninguém usa)
+  é o índice; o terceiro é o array inteiro.</dd>
+  <dt data-n="3"><code>preco * 0.9</code></dt>
+  <dd>O que o callback <strong>devolve</strong>. Sem chaves, o valor da expressão volta direto. Com chaves,
+  é preciso escrever <code>return</code> — e esquecer isso é o erro mais comum da aula.</dd>
+</dl>
+<p>O callback pode devolver qualquer coisa: número, texto, objeto, até <code>undefined</code> (e aí o array
+sai cheio de <code>undefined</code>, como o cenário mostra). O que ele não pode é deixar de devolver.</p>
+
+<h2>3. <code>map</code> devolvendo texto e objeto</h2>
+<p>Na prática o <code>map</code> quase sempre transforma objeto em texto ou em outro objeto. Duas linhas
+bastam para as duas etiquetas da vitrine:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+const etiquetas = produtos.map((p) =&gt; p.nome + ' — R$ ' + p.preco.toFixed(2));
+console.log(etiquetas);
+
+const estoques = produtos.map((p) =&gt; p.estoque);
+console.log(estoques);
+
+$ node etiquetas.js
+[ 'Caneca — R$ 29.90', 'Camiseta — R$ 59.90', 'Chaveiro — R$ 9.90' ]
+[ 12, 5, 40 ]</pre>
+<p>O <code>console.log</code> mostra o array com os colchetes e as aspas porque é assim que o Node imprime
+array de texto. Para a tela do cliente, você junta com <code>.join('\n')</code> ou percorre de novo — o
+<code>map</code> só transforma, quem imprime é o <code>console.log</code>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:26.91">
+<p class="try-task"><strong>Missão:</strong> o desconto de 10% não está sendo aplicado: o programa imprime
+três <code>undefined</code>. Conserte o callback do <code>map</code> para sair
+<code>[ 26.91, 53.91, 8.91 ]</code>.</p>
+<pre class="net">
+const precos = [29.9, 59.9, 9.9];
+const comDesconto = precos.map((preco) =&gt; { preco * 0.9 });
+
+console.log(comDesconto);
+</pre>
+<pre class="out">
+[ undefined, undefined, undefined ]
+</pre>
+<pre class="solucao">
+const precos = [29.9, 59.9, 9.9];
+const comDesconto = precos.map((preco) =&gt; preco * 0.9);
+
+console.log(comDesconto);
+</pre>
+</div>
+
+<h2>4. <code>filter</code>: escolher alguns</h2>
+<p>Quando a pergunta é "quais", e não "como transformar", o método é <code>filter</code>. O callback devolve
+<code>true</code> ou <code>false</code>, e o que der <code>true</code> entra no array novo.</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+const acabando = produtos.filter((p) =&gt; p.estoque &lt; 10);
+
+console.log(acabando);
+console.log(acabando.length);
+
+$ node filtro.js
+[ { nome: 'Camiseta', preco: 59.9, estoque: 5 } ]
+1</pre>
+<p>A comparação <code>p.estoque &lt; 10</code> já devolve <code>true</code> ou <code>false</code>, então não
+precisa de <code>if</code> nem de <code>return</code> com chaves. Se nenhum item passar, o resultado é
+<code>[]</code> — array vazio, sem erro, e com <code>.length</code> igual a zero. Vale conferir o
+<code>length</code> sempre que o programa for usar o resultado de um filtro: é a diferença entre
+"nenhuma camiseta acabando" e "o filtro estava errado".</p>
+<p>O <code>filter</code> também aceita o item sem transformar nada — ele copia os objetos que passam, e os
+objetos em si continuam sendo os mesmos. Mudar <code>acabando[0].preco</code> muda o produto original. Se
+precisa de cópia, encadeie um <code>.map((p) =&gt; ({ ...p }))</code> depois.</p>
+
+<h2>5. <code>reduce</code>: virar um valor só</h2>
+<p>O <code>reduce</code> percorre o array carregando um <strong>acumulador</strong>. Em cada passo, o callback
+recebe o acumulador e o item, e devolve o acumulador do passo seguinte. No fim, o acumulador é o resultado.</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+const total = precos.reduce((soma, preco) =&gt; soma + preco, 0);
+
+console.log(total);
+
+$ node soma.js
+99.7</pre>
+<p>O <code>0</code> no fim é o valor inicial do acumulador — e é a parte que mais gente esquece. Sem ele, o
+primeiro item do array vira o acumulador e o callback só roda a partir do segundo; em array de objeto, isso
+transforma a soma numa concatenação de <code>[object Object]</code> com número, como o cenário mostra. Com
+ele, a conta começa do zero e o array vazio devolve <code>0</code> em vez de estourar.</p>
+<p>O acumulador não precisa ser número. Pode ser objeto — é assim que se agrupa uma lista em um resumo:</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9 },
+  { nome: 'Camiseta', preco: 59.9 },
+  { nome: 'Chaveiro', preco: 9.9 }
+];
+
+const porFaixa = produtos.reduce((acc, p) =&gt; {
+  const faixa = p.preco &lt; 30 ? 'barato' : 'caro';
+  return { ...acc, [faixa]: (acc[faixa] || 0) + 1 };
+}, {});
+
+console.log(porFaixa);
+
+$ node agrupar.js
+{ barato: 2, caro: 1 }</pre>
+<p>Aí estão três aulas juntas: o acumulador começando como objeto vazio (<code>{}</code>), o spread copiando
+o acumulador para não alterá-lo (seção 4 de <a href="spread-e-rest.html">Spread e rest</a>) e a chave calculada
+<code>[faixa]</code>, que usa o valor da variável como nome da propriedade.</p>
+
+<h2>6. Encadeando os três com o arquivo da Ana</h2>
+<p>Como cada método devolve um array (ou um valor), dá para chamar o próximo direto no resultado do anterior.
+A leitura fica de cima para baixo, na ordem do que acontece:</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const total = produtos
+  .filter((p) =&gt; p.estoque &gt; 0)
+  .map((p) =&gt; p.preco * p.estoque)
+  .reduce((soma, valor) =&gt; soma + valor, 0);
+
+console.log('Itens na prateleira:', produtos.length);
+console.log('Valor total: R$ ' + total.toFixed(2));
+
+$ node relatorio.js
+Itens na prateleira: 3
+Valor total: R$ 1054.30</pre>
+<p>A ordem importa e não é decorativa: <code>filter</code> antes de <code>map</code> percorre o array três
+vezes para os três produtos, mas só transforma o que passou; <code>map</code> antes de <code>filter</code>
+transformaria tudo para depois descartar. Em array pequeno a diferença é invisível; em lista de dez mil
+linhas, é a diferença entre um relatório rápido e uma espera.</p>
+<p>Também dá para fazer o mesmo com um <code>for</code>, e não há nada de errado nisso. O encadeamento vale
+quando cada passo é uma frase curta ("só os que têm estoque", "preço vezes estoque", "soma tudo"). Quando um
+passo precisa de <code>if</code> com três condições, o laço honesto fica mais legível — e legibilidade é o
+critério.</p>
+
+<h2>7. <code>find</code>, <code>some</code> e <code>every</code>: perguntas rápidas</h2>
+<p>Nem toda operação devolve lista. Às vezes a pergunta é "qual é o item" ou "existe algum".</p>
+<pre class="term">const produtos = [
+  { nome: 'Caneca', preco: 29.9, estoque: 12 },
+  { nome: 'Camiseta', preco: 59.9, estoque: 5 },
+  { nome: 'Chaveiro', preco: 9.9, estoque: 40 }
+];
+
+const camiseta = produtos.find((p) =&gt; p.nome === 'Camiseta');
+console.log(camiseta);
+
+console.log('tem item acabando:', produtos.some((p) =&gt; p.estoque &lt; 10));
+console.log('todos abaixo de 100:', produtos.every((p) =&gt; p.preco &lt; 100));
+
+$ node perguntas.js
+{ nome: 'Camiseta', preco: 59.9, estoque: 5 }
+tem item acabando: true
+todos abaixo de 100: true</pre>
+<p><code>find</code> devolve o <strong>primeiro</strong> item que passa no teste, ou <code>undefined</code> se
+nenhum passar — e por isso o programa precisa conferir o resultado antes de usar
+<code>camiseta.preco</code>. <code>some</code> responde se pelo menos um passa; <code>every</code>, se todos
+passam. Os três param de percorrer assim que têm a resposta, o que é uma vantagem sobre
+<code>filter(...).length &gt; 0</code>.</p>
+
+<h2>Formas diferentes de percorrer um array</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual método usar</caption>
+<thead>
+<tr><th>Método</th><th>Devolve</th><th>Tamanho do resultado</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>map</code></td><td>array novo</td><td>igual ao original</td><td>transformar cada item</td></tr>
+<tr><td><code>filter</code></td><td>array novo</td><td>igual ou menor (pode ser zero)</td><td>escolher alguns itens</td></tr>
+<tr><td><code>reduce</code></td><td>qualquer coisa</td><td>um valor só</td><td>somar, contar, agrupar, montar objeto</td></tr>
+<tr><td><code>find</code></td><td>o item ou <code>undefined</code></td><td>um</td><td>achar o primeiro que serve</td></tr>
+<tr><td><code>some</code></td><td><code>true</code>/<code>false</code></td><td>um</td><td>"existe algum?"</td></tr>
+<tr><td><code>every</code></td><td><code>true</code>/<code>false</code></td><td>um</td><td>"todos atendem?"</td></tr>
+<tr><td><code>forEach</code></td><td><code>undefined</code></td><td>nada</td><td>só efeito colateral (imprimir, gravar)</td></tr>
+<tr><td><code>for…of</code></td><td>nada</td><td>nada</td><td>quando o passo tem <code>if</code>, <code>break</code> ou <code>await</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A linha do <code>forEach</code> é a que mais engana: ele parece <code>map</code>, aceita o mesmo callback,
+mas devolve <code>undefined</code>. Se o programa guarda o resultado dele, o que fica na variável é
+<code>undefined</code> — e o erro aparece na linha seguinte.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Camiseta: R$ 299.50;;nao:Caneca: R$">
+<p class="try-task"><strong>Missão:</strong> o relatório lista os três produtos, mas a Ana só quer os que
+estão <strong>acabando</strong> (<code>estoque &lt; 10</code>). Deixe no encadeamento apenas esse produto, no
+formato <code>Camiseta: R$ 299.50</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const linhas = produtos.map((p) =&gt; p.nome + ': R$ ' + (p.preco * p.estoque).toFixed(2));
+console.log(linhas.join('\n'));
+</pre>
+<pre class="out">
+Caneca: R$ 358.80
+Camiseta: R$ 299.50
+Chaveiro: R$ 396.00
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const linhas = produtos
+  .filter((p) =&gt; p.estoque &lt; 10)
+  .map((p) =&gt; p.nome + ': R$ ' + (p.preco * p.estoque).toFixed(2));
+console.log(linhas.join('\n'));
+</pre>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o callback com chaves e sem <code>return</code></strong>
+<p>O programa não dá erro: imprime três <code>undefined</code>. Com chaves, o corpo do callback é um bloco de
+função comum, e o valor só volta se houver <code>return</code>.</p>
+<pre class="term">const precos = [10, 20, 30];
+const dobrados = precos.map((p) =&gt; { p * 2 });
+console.log(dobrados);
+
+$ node semReturn.js
+[ undefined, undefined, undefined ]</pre>
+<p>O conserto é tirar as chaves (<code>(p) =&gt; p * 2</code>) ou escrever
+<code>(p) =&gt; { return p * 2; }</code>. Vale para <code>map</code>, <code>filter</code>,
+<code>reduce</code> e <code>find</code> — <code>filter</code> sem <code>return</code> devolve array vazio,
+porque <code>undefined</code> conta como falso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>TypeError: Reduce of empty array with no initial value</code></strong>
+<p>O filtro não achou nada e o <code>reduce</code> rodou num array vazio sem valor inicial:</p>
+<pre class="term">const produtos = [];
+const total = produtos.reduce((soma, p) =&gt; soma + p.preco);
+console.log(total);
+
+$ node vazio.js
+TypeError: Reduce of empty array with no initial value
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:24)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem diz exatamente o que faltou: <em>no initial value</em>. Sem valor inicial, o
+<code>reduce</code> usa o primeiro item como acumulador — e não há primeiro item. O conserto é o
+<code>, 0</code> no fim do callback: <code>reduce((soma, p) =&gt; soma + p.preco, 0)</code>. Com ele, array
+vazio devolve <code>0</code> e ninguém quebra.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>[object Object]59.99.9</code></strong>
+<p>Faltou o valor inicial, mas o array não estava vazio — então o primeiro objeto virou o acumulador:</p>
+<pre class="term">const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const total = produtos.reduce((soma, p) =&gt; soma + p.preco);
+console.log('Total: R$ ' + total);
+
+$ node semInicial.js
+Total: R$ [object Object]59.99.9</pre>
+<p>O primeiro <code>soma</code> é o objeto <code>Caneca</code>; somar objeto com número vira o texto
+<code>[object Object]</code> seguido do número. Não há erro — só um resultado absurdo. O conserto é o mesmo
+do cenário anterior: <code>, 0</code>, e uma olhada no tipo do acumulador quando a conta sai estranha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>TypeError: Cannot read properties of undefined (reading 'map')</code></strong>
+<p>O <code>map</code> é método de array. Se o que chegou não é array — uma chave que não existe, um
+<code>JSON.parse</code> que devolveu outra coisa — o erro é este:</p>
+<pre class="term">const produto = { nome: 'Caneca' };
+const nomes = produto.itens.map((i) =&gt; i.nome);
+console.log(nomes);
+
+$ node semArray.js
+TypeError: Cannot read properties of undefined (reading 'map')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:29)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem aponta <code>map</code>, mas a causa é <code>produto.itens</code> sendo
+<code>undefined</code>. Antes de encadear, confira o dado: <code>console.log(Array.isArray(produto.itens))</code>
+ou garanta o array vazio no começo (<code>produto.itens || []</code>).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>sort</code> fora de ordem</strong>
+<p>O <code>sort</code> não é dos três, mas aparece junto e tem duas armadilhas: ele compara como texto e
+altera o array original.</p>
+<pre class="term">const estoques = [12, 5, 40, 100, 9];
+console.log(estoques.sort());
+console.log(estoques.sort((a, b) =&gt; a - b));
+
+$ node ordenar.js
+[ 100, 12, 40, 5, 9 ]
+[ 5, 9, 12, 40, 100 ]</pre>
+<p>Sem função de comparação, o <code>sort</code> ordena pelo texto: <code>'100'</code> vem antes de
+<code>'12'</code> porque <code>'1'</code> vem antes de <code>'2'</code>. Com
+<code>(a, b) =&gt; a - b</code>, a ordem é numérica. E repare que a segunda linha já ordenou o array da
+primeira: <code>sort</code> devolve o mesmo array, alterado. Para ordenar sem mexer no original, use
+<code>[...estoques].sort(...)</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O callback de cada um</caption>
+<thead>
+<tr><th>Método</th><th>O callback recebe</th><th>O callback devolve</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>map</code></td><td>item, índice, array</td><td>o novo item</td><td><code>precos.map((p) =&gt; p * 2)</code></td></tr>
+<tr><td><code>filter</code></td><td>item, índice, array</td><td><code>true</code> para ficar</td><td><code>produtos.filter((p) =&gt; p.estoque &lt; 10)</code></td></tr>
+<tr><td><code>reduce</code></td><td>acumulador, item, índice, array</td><td>o acumulador do próximo passo</td><td><code>precos.reduce((s, p) =&gt; s + p, 0)</code></td></tr>
+<tr><td><code>find</code></td><td>item, índice, array</td><td><code>true</code> para ser o escolhido</td><td><code>produtos.find((p) =&gt; p.nome === 'Caneca')</code></td></tr>
+<tr><td><code>some</code></td><td>item, índice, array</td><td><code>true</code> se algum passa</td><td><code>produtos.some((p) =&gt; p.estoque === 0)</code></td></tr>
+<tr><td><code>every</code></td><td>item, índice, array</td><td><code>true</code> se todos passam</td><td><code>produtos.every((p) =&gt; p.preco &gt; 0)</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>[ undefined, undefined ]</code></td><td>callback com chaves e sem <code>return</code></td><td>tirar as chaves ou escrever <code>return</code></td></tr>
+<tr><td><code>Reduce of empty array with no initial value</code></td><td><code>reduce</code> sem o valor inicial</td><td>passar <code>, 0</code> (ou <code>, {}</code>)</td></tr>
+<tr><td><code>[object Object]…</code> na soma</td><td>o primeiro item virou acumulador</td><td>valor inicial do tipo certo</td></tr>
+<tr><td><code>Cannot read properties of undefined (reading 'map')</code></td><td>o que veio não é array</td><td>conferir com <code>Array.isArray</code></td></tr>
+<tr><td><code>forEach(…)</code> e depois <code>undefined</code></td><td><code>forEach</code> não devolve array</td><td>trocar por <code>map</code></td></tr>
+<tr><td>ordem numérica errada</td><td><code>sort</code> sem função de comparação</td><td><code>sort((a, b) =&gt; a - b)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>map</code> devolve quando o array original tem quatro itens?</p>
+<label><input type="radio" name="q1"> Um array com os itens que passaram no teste</label>
+<label><input type="radio" name="q1"> Um array novo com quatro itens, um para cada original</label>
+<label><input type="radio" name="q1"> Um único valor acumulado</label>
+<label><input type="radio" name="q1"> <code>undefined</code>, como o <code>forEach</code></label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para que serve o <code>0</code> em <code>reduce((s, p) =&gt; s + p, 0)</code>?</p>
+<label><input type="radio" name="q2"> Para limitar a soma a zero</label>
+<label><input type="radio" name="q2"> Para o callback rodar só uma vez</label>
+<label><input type="radio" name="q2"> Para o acumulador começar em zero, inclusive em array vazio</label>
+<label><input type="radio" name="q2"> Não serve para nada; pode ser omitido</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual método devolve o primeiro item que passa no teste?</p>
+<label><input type="radio" name="q3"> <code>find</code></label>
+<label><input type="radio" name="q3"> <code>filter</code></label>
+<label><input type="radio" name="q3"> <code>some</code></label>
+<label><input type="radio" name="q3"> <code>map</code></label>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Deixe só os produtos com estoque menor que 10:
+<code>const acabando = produtos.<input data-answer="filter">((p) =&gt; p.estoque &lt; 10);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Some os preços começando do zero:
+<code>const total = precos.<input data-answer="reduce">((soma, preco) =&gt; soma + preco, 0);</code></div>
+</div>
+
+<h2>Missão final: o total que saiu esquisito</h2>
+<p>A Ana rodou o relatório e o total saiu <code>Total: R$ [object Object]59.99.9</code>. O array tem três
+produtos e a conta devia dar <code>99.70</code>. O programa abaixo está sem o valor inicial do
+<code>reduce</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 99.70;;nao:[object Object]">
+<p class="try-task"><strong>Missão:</strong> conserte o <code>reduce</code> para o relatório imprimir
+<code>Total: R$ 99.70</code>, lendo o mesmo <code>dados/produtos.json</code>.</p>
+<pre class="net">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const total = produtos.reduce((soma, p) =&gt; soma + p.preco);
+console.log('Total: R$ ' + total);
+</pre>
+<pre class="out">
+Total: R$ [object Object]59.99.9
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+
+const total = produtos.reduce((soma, p) =&gt; soma + p.preco, 0);
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>map</code> transforma cada item e devolve array novo do mesmo tamanho; o original não muda.</li>
+  <li><code>filter</code> escolhe pelo retorno do callback (<code>true</code> fica) e pode devolver array vazio.</li>
+  <li><code>reduce</code> carrega um acumulador e devolve um valor só — número, texto ou objeto.</li>
+  <li>O valor inicial do <code>reduce</code> (<code>, 0</code>) evita o <code>TypeError</code> em array vazio e o <code>[object Object]</code> na soma.</li>
+  <li>Callback com chaves precisa de <code>return</code>; sem ele, <code>map</code> devolve <code>undefined</code> e <code>filter</code> devolve vazio.</li>
+  <li><code>find</code>, <code>some</code> e <code>every</code> respondem perguntas pontuais e param no primeiro acerto.</li>
+  <li>Encadear <code>filter→map→reduce</code> deixa o relatório legível; para passo com <code>if</code> e <code>break</code>, o <code>for…of</code> ainda é o certo.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

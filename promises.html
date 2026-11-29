@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Promises | Guia Node.js</title>
+<meta name="description" content="Promises no Node.js: then, catch e finally, encadeamento com return, Promise.all em paralelo, allSettled e a rejeição sem tratamento que derruba o processo.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Promises</span></h1>
+<p class="intro">Na aula anterior a Ana aprendeu a deixar um recado no balcão, e o recado funcionou — até a
+escada de callbacks de quatro degraus, com um <code>if (erro)</code> em cada um. Na quinta-feira ela errou um
+<code>return</code> e o servidor respondeu duas vezes ao mesmo cliente. O que ela queria era uma coisa só:
+uma <strong>ficha</strong> que ela pudesse guardar no bolso, com a certeza de que o resultado ia chegar ali.
+É isso que uma promessa é: um papel que representa o valor que ainda não existe, com o combinado escrito na
+frente — se der certo, o valor; se der errado, o motivo; e de qualquer jeito, o fim.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é uma promessa e por que <code>console.log</code> mostra <code>Promise { &lt;pending&gt; }</code>.</li>
+  <li><code>then</code>, <code>catch</code> e <code>finally</code> — o que cada um pega.</li>
+  <li>Encadear com <code>return</code> e o que acontece quando ele falta.</li>
+  <li><code>Promise.all</code>: em paralelo, na ordem, e o que a primeira falha faz com o resto.</li>
+  <li><code>Promise.allSettled</code> quando você quer todos os resultados, inclusive os que falharam.</li>
+  <li>Criar a própria promessa com <code>new Promise</code>, e por que o executor roda na hora.</li>
+  <li>A rejeição sem tratamento que derruba o processo.</li>
+</ul>
+</div>
+
+<h2>A ideia: a ficha do caixa</h2>
+<p>Quando a Ana paga uma encomenda que ainda não chegou, o caixa não entrega a caneca: entrega uma
+<strong>ficha</strong>. A ficha vale a caneca, e tem três informações: o que você vai receber (<em>uma caneca
+branca</em>), o que acontece se der errado (<em>o dinheiro de volta</em>) e o aviso de que, de um jeito ou de
+outro, a ficha é recolhida no fim. Você guarda a ficha e segue a vida; ninguém fica na fila.</p>
+<p>Uma promessa é isso, e é bom reparar no que a ficha <em>não</em> é: ela não é a caneca. Imprimir a ficha
+não mostra a caneca — mostra o papel. Só quando a encomenda chega é que a ficha vira o objeto, e quem tem o
+recado de retirada (<code>then</code>) é chamado naquele momento. Se a encomenda não vier, quem tem o recado
+de reembolso (<code>catch</code>) é chamado com o motivo.</p>
+<p>As promessas resolvem o problema da escada porque a ficha pode ser passada adiante: “quando chegar,
+faça isto e me devolva outra ficha” (<code>then</code> devolve uma promessa nova). Você escreve o próximo
+passo ao lado do anterior, não dentro dele. E o erro viaja junto pela mesma ficha, sem precisar de um
+<code>if</code> em cada degrau.</p>
+
+<h2>1. O problema: a ficha que ninguém resgatou</h2>
+<p>Uma função que devolve promessa não devolve o dado — devolve a ficha. Quem imprime a ficha vê o papel:</p>
+<pre class="term">function buscarProduto(id) {
+  return new Promise((ok, falha) =&gt; {
+    setTimeout(() =&gt; {
+      const estoque = { 1: { nome: 'Caneca', preco: 29.9 }, 2: { nome: 'Camiseta', preco: 59.9 } };
+      const produto = estoque[id];
+      if (!produto) {
+        falha(new Error('produto ' + id + ' não existe'));
+        return;
+      }
+      ok(produto);
+    }, 10);
+  });
+}
+
+const p = buscarProduto(1);
+console.log(p);
+p.then((produto) =&gt; console.log('chegou: ' + produto.nome));
+
+$ node ficha.js
+Promise { &lt;pending&gt; }
+chegou: Caneca</pre>
+<p><code>Promise { &lt;pending&gt; }</code> quer dizer “ainda não”. O dado chegou 10 ms depois, e foi o
+<code>then</code> que o recebeu. Imprimir a promessa não é um jeito de depurar — é a mesma confusão do passo
+1 da aula anterior, só que agora com um objeto que tem estado em vez de <code>undefined</code>.</p>
+<p>Duas funções moram dentro de <code>new Promise</code>: <code>ok</code> (chamada quando dá certo, e o
+argumento vira o valor da promessa) e <code>falha</code> (chamada quando dá errado, e o argumento vira o
+motivo da rejeição). São elas que fecham a ficha. Uma promessa só pode ser fechada uma vez — a primeira
+chamada vence, e as outras são ignoradas:</p>
+<pre class="term">const p = new Promise((ok, falha) =&gt; {
+  ok('primeiro');
+  ok('segundo');
+  falha(new Error('terceiro'));
+});
+
+p.then((v) =&gt; console.log('resolveu: ' + v));
+p.catch((e) =&gt; console.log('rejeitou: ' + e.message));
+
+$ node umaVez.js
+resolveu: primeiro</pre>
+<p>O <code>ok('segundo')</code> e o <code>falha(…)</code> não fizeram nada: a promessa já estava resolvida.
+É uma proteção embutida — o callback podia ser chamado duas vezes por engano (o defeito da aula anterior);
+a promessa, não.</p>
+
+<h2>2. <code>then</code>, <code>catch</code> e <code>finally</code></h2>
+<p>A ficha tem três ganchos, e cada um pega uma coisa:</p>
+<pre class="term">const ok = () =&gt; Promise.resolve('Caneca');
+const mal = () =&gt; Promise.reject(new Error('estoque acabou'));
+
+ok().then((v) =&gt; console.log('then: ' + v))
+  .catch((e) =&gt; console.log('catch: ' + e.message))
+  .finally(() =&gt; console.log('finally'));
+
+mal().catch((e) =&gt; console.log('catch do mal: ' + e.message))
+  .finally(() =&gt; console.log('finally do mal'));
+
+$ node ganchos.js
+then: Caneca
+catch do mal: estoque acabou
+finally do mal
+finally</pre>
+<p><code>then</code> só roda no sucesso; <code>catch</code> só roda na falha; <code>finally</code> roda nos
+dois casos, e é onde vai o fechamento que precisa acontecer sempre — fechar a conexão, apagar o temporário,
+devolver a ficha. Repare na ordem da saída: as duas cadeias correm juntas, e o <code>finally</code> de cada
+uma roda logo depois do seu último gancho.</p>
+<p>Detalhe importante: cada gancho recebe o valor do degrau anterior e devolve uma <strong>promessa
+nova</strong> — é isso que permite encadear. O <code>catch</code> no fim de uma cadeia pega a falha de
+qualquer degrau anterior: é o equivalente a um <code>try/catch</code> em volta de tudo.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>Promise.resolve(v)</code></dt>
+  <dd>Devolve uma promessa já resolvida com <code>v</code>. Serve para começar uma cadeia ou para embrulhar
+  um valor que pode ou não ser promessa.</dd>
+  <dt data-n="2"><code>Promise.reject(erro)</code></dt>
+  <dd>Devolve uma promessa já rejeitada. Sem um <code>catch</code> no fim, ela vira uma rejeição sem
+  tratamento — o assunto do passo 6.</dd>
+  <dt data-n="3"><code>.finally(fn)</code></dt>
+  <dd>Roda com qualquer resultado, e não recebe argumento: é para fechar coisas, não para decidir. O valor
+  ou o erro passa adiante intacto.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:chegou: Caneca por R$ 29.90">
+<p class="try-task"><strong>Missão:</strong> o programa imprime a ficha em vez do produto. Use o
+<code>then</code> para imprimir <code>chegou: Caneca por R$ 29.90</code>, com duas casas no preço.</p>
+<pre class="net">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+const p = demora(20, { nome: 'Caneca', preco: 29.9 });
+console.log(p);
+</pre>
+<pre class="out">
+Promise { &lt;pending&gt; }
+</pre>
+<pre class="solucao">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+demora(20, { nome: 'Caneca', preco: 29.9 }).then((produto) =&gt; {
+  console.log('chegou: ' + produto.nome + ' por R$ ' + produto.preco.toFixed(2));
+});
+</pre>
+</div>
+
+<h2>3. Encadear com <code>return</code></h2>
+<p><code>then</code> devolve promessa, então dá para emendar. O valor que a função devolve é o que o próximo
+<code>then</code> recebe — e a palavra é <em>devolve</em>, não “escreve na tela”:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+demora(20, 29.9)
+  .then((preco) =&gt; preco * 2)
+  .then((dobro) =&gt; 'o dobro é ' + dobro.toFixed(2))
+  .then((texto) =&gt; console.log(texto));
+
+$ node encadear.js
+o dobro é 59.80</pre>
+<p>Três degraus, três transformações, sem aninhamento. O primeiro <code>then</code> recebe
+<code>29.9</code> e devolve <code>59.8</code>; o segundo recebe o número e devolve texto; o terceiro só
+imprime. Se um degrau devolver uma promessa, o próximo espera ela resolver — é assim que uma busca que
+depende de outra continua plana.</p>
+<p>E quando falta o <code>return</code>? O degrau devolve <code>undefined</code>, e o próximo recebe
+<code>undefined</code>. O erro é silencioso, e é o mais comum desta aula:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+demora(20, 29.9)
+  .then((preco) =&gt; { preco * 2; })
+  .then((resultado) =&gt; console.log('recebi: ' + resultado));
+
+$ node semReturn.js
+recebi: undefined</pre>
+<p>A chave abriu um bloco e a conta ficou lá dentro, sem voltar. Uma seta com corpo precisa de
+<code>return</code> explícito; só a seta curta — <code>(preco) =&gt; preco * 2</code> — devolve sozinha. O
+valor <code>undefined</code> no lugar do dobro é o mesmo sintoma da aula anterior, agora dentro de uma
+cadeia.</p>
+
+<h2>4. <code>Promise.all</code>: várias fichas de uma vez</h2>
+<p>Com três consultas independentes, esperar uma de cada vez é somar os tempos. <code>Promise.all</code>
+recebe um array de promessas, dispara todas juntas e devolve uma promessa com o array dos resultados na
+mesma ordem:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const inicio = performance.now();
+  const lista = await Promise.all([demora(60, 'Caneca'), demora(40, 'Camiseta'), demora(80, 'Chaveiro')]);
+  console.log('ordem: ' + lista.join(', '));
+  console.log('tempo: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+
+$ node all.js
+ordem: Caneca, Camiseta, Chaveiro
+tempo: 80ms</pre>
+<p>O tempo é o da mais lenta (80 ms), não a soma (180 ms): as três correram juntas. E a ordem do array é a
+ordem de entrada, não a de chegada — a Camiseta terminou antes da Caneca e continua na segunda posição. Essa
+combinação é o que faz <code>Promise.all</code> ser o certo para “buscar as três coisas e só seguir quando
+todas estiverem aqui”.</p>
+<p>O “all” tem uma condição: <strong>a primeira falha derruba o resultado</strong>. Se uma rejeitar, a
+promessa do <code>all</code> rejeita na hora, com o motivo da primeira, e o <code>then</code> nunca roda. As
+outras continuam rodando — o que muda é que ninguém espera por elas:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok, falha) =&gt; setTimeout(() =&gt; {
+  console.log('terminou: ' + valor);
+  if (valor === 'Camiseta') falha(new Error('sem estoque'));
+  else ok(valor);
+}, ms));
+
+Promise.all([demora(10, 'Caneca'), demora(30, 'Camiseta'), demora(50, 'Chaveiro')])
+  .then((lista) =&gt; console.log('todas: ' + lista.join(', ')))
+  .catch((e) =&gt; console.log('falhou antes do fim: ' + e.message));
+
+$ node allFalha.js
+terminou: Caneca
+terminou: Camiseta
+falhou antes do fim: sem estoque
+terminou: Chaveiro</pre>
+<p>O <code>catch</code> rodou antes de a Chaveiro terminar. O <code>all</code> não cancela o que já está em
+andamento: ele só para de esperar. Cancelar de verdade é assunto de
+<a href="timeout-e-abort.html">Timeout e abort</a>, e o <code>AbortController</code> é a ferramenta.</p>
+
+<h2>5. <code>Promise.allSettled</code>: quero saber de todas</h2>
+<p>Quando uma falha não deve esconder as outras, a função é <code>allSettled</code>. Ela espera
+<strong>todas</strong> terminarem e devolve um objeto por promessa, com <code>status</code> e o valor ou o
+motivo:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+async function main() {
+  const r = await Promise.allSettled([
+    demora(20, 'Caneca'),
+    Promise.reject(new Error('Camiseta sem estoque')),
+    demora(10, 'Chaveiro')
+  ]);
+  for (const item of r) {
+    console.log(item.status + ' | ' + (item.status === 'fulfilled' ? item.value : item.reason.message));
+  }
+}
+main();
+
+$ node allSettled.js
+fulfilled | Caneca
+rejected | Camiseta sem estoque
+fulfilled | Chaveiro</pre>
+<p>A escolha entre os dois é de produto, não de gosto. Uma vitrine que precisa das três seções para fazer
+sentido usa <code>all</code>: faltando uma, é melhor mostrar erro. Um relatório que lista o que foi possível
+buscar usa <code>allSettled</code>: a falha de um item não invalida os outros.</p>
+<p>Existe ainda o <code>Promise.race</code>, que devolve o resultado da promessa mais rápida — útil para
+“timeout”, e perigoso para o resto: as outras continuam rodando sem ninguém olhando para o resultado.</p>
+
+<h2>6. O executor roda na hora, o <code>then</code> depois</h2>
+<p>Uma confusão comum é achar que o código dentro de <code>new Promise</code> espera. Ele não espera: roda
+imediatamente, na hora em que a promessa é criada. Quem espera é o <code>then</code>:</p>
+<pre class="term">console.log('antes de criar');
+const p = new Promise((ok) =&gt; {
+  console.log('dentro do executor, já');
+  ok('Caneca');
+});
+console.log('depois de criar');
+p.then((v) =&gt; console.log('then: ' + v));
+
+$ node executor.js
+antes de criar
+dentro do executor, já
+depois de criar
+then: Caneca</pre>
+<p>A ordem conta a mecânica: o executor é síncrono, o <code>then</code> é sempre assíncrono — mesmo quando a
+promessa já está resolvida, o <code>then</code> vai para a fila e roda depois do código atual. É por isso que
+“resolver agora” não significa “chamar agora”, e é o que garante que a ordem das chamadas seja previsível.
+Quem entra nessa fila, e em que ordem, é o assunto de <a href="event-loop.html">O event loop</a>.</p>
+<p>E a rejeição sem <code>catch</code> não fica no ar de graça: o Node encerra o processo e avisa. O programa
+abaixo pede o arquivo e não trata nada:</p>
+<pre class="term">const fs = require('node:fs/promises');
+fs.readFile('dados/nao-existe.json', 'utf8');
+console.log('fim do arquivo');
+
+$ node semCatch.js
+fim do arquivo
+UnhandledPromiseRejection: Error: ENOENT: no such file or directory, open 'dados/nao-existe.json'
+    « na caixa a mensagem sai assim; no Node 20 o processo também termina com erro e a pilha do mesmo erro</pre>
+<p>O <code>console.log</code> apareceu e depois o processo morreu: a rejeição não tinha dono. Um
+<code>.catch</code> no fim da cadeia resolve, e é por isso que toda cadeia de promessa precisa de um — mesmo
+que seja para relançar o erro e deixar quem chamou decidir.</p>
+
+<h2>Formas diferentes de esperar a mesma coisa</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O callback e a promessa, lado a lado</caption>
+<thead>
+<tr><th>Tarefa</th><th>Com callback</th><th>Com promessa</th></tr>
+</thead>
+<tbody>
+<tr><td>ler um arquivo</td><td><code>fs.readFile(p, 'utf8', cb)</code></td><td><code>fs.promises.readFile(p)</code></td></tr>
+<tr><td>tratar o erro</td><td><code>if (erro) return …</code> em cada nível</td><td><code>.catch(…)</code> no fim da cadeia</td></tr>
+<tr><td>fazer duas coisas em ordem</td><td>callback dentro de callback</td><td><code>.then().then()</code></td></tr>
+<tr><td>fazer três coisas juntas</td><td>contador manual de chamadas</td><td><code>Promise.all([…])</code></td></tr>
+<tr><td>saber que terminou (dando certo ou não)</td><td>chamar nos dois caminhos</td><td><code>.finally(…)</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A promessa não faz nada que o callback não fizesse: ela organiza. O valor continua chegando depois, o erro
+continua existindo, e o processo continua com uma linha de execução só. O que muda é onde você escreve cada
+coisa.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o <code>then</code> sem <code>return</code></strong>
+<p>A conta foi feita e jogada fora, porque o bloco não devolveu nada:</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+
+demora(20, 29.9)
+  .then((preco) =&gt; { preco * 2; })
+  .then((resultado) =&gt; console.log('recebi: ' + resultado));
+
+$ node semReturn.js
+recebi: undefined</pre>
+<p>O <code>undefined</code> não vem de um erro: vem de um <code>then</code> que não devolveu. Em cadeia
+longa, o defeito aparece três passos depois da causa, num lugar onde não há nada de errado. O conserto é
+<code>return preco * 2</code> — ou a seta curta, que devolve sozinha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>catch</code> que engole o erro</strong>
+<p>Tratar sem devolver nada deixa a cadeia “curada”, e o próximo <code>then</code> recebe
+<code>undefined</code> como se tudo tivesse dado certo:</p>
+<pre class="term">Promise.reject(new Error('sem estoque'))
+  .catch((e) =&gt; console.log('tratei: ' + e.message))
+  .then((valor) =&gt; console.log('depois: ' + valor));
+
+$ node engolir.js
+tratei: sem estoque
+depois: undefined</pre>
+<p>Isso é intencional na linguagem — depois de um <code>catch</code>, a cadeia está resolvida — e é armadilha
+na prática: o segundo <code>then</code> roda com um valor que não existe. Se o caminho seguinte não faz
+sentido sem o dado, o <code>catch</code> deve devolver um valor de reserva (um array vazio, por exemplo) ou
+relançar o erro com <code>throw</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a cadeia que termina em <code>then</code></strong>
+<p>A função foi chamada, a cadeia foi montada e ninguém tratou o erro no fim: a rejeição ficou sem dono.</p>
+<pre class="term">const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+const falha = () =&gt; Promise.reject(new Error('sem estoque'));
+
+Promise.all([demora(10, 'Caneca'), falha(), demora(20, 'Chaveiro')])
+  .then((lista) =&gt; console.log('vitrine: ' + lista.join(', ')));
+
+$ node esquecida.js
+UnhandledPromiseRejection: Error: sem estoque
+    « o processo termina sem imprimir a vitrine</pre>
+<p>O <code>then</code> sem <code>catch</code> é uma promessa pendurada no vazio: qualquer rejeição que ele
+receber derruba o processo. Todo <code>then</code> de uma cadeia que pode falhar termina com
+<code>catch</code> — inclusive o do <code>Promise.all</code>, que falha quando qualquer uma das promessas
+falha.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>Promise.all</code> tratado como <code>allSettled</code></strong>
+<p>A Ana queria listar os produtos que conseguiu buscar e recebeu uma tela de erro: uma falha derrubou o
+resultado inteiro, e as duas que deram certo foram descartadas.</p>
+<pre class="term">const buscar = (id) =&gt; new Promise((ok, falha) =&gt; setTimeout(() =&gt; {
+  if (id === 2) falha(new Error('Camiseta sem estoque'));
+  else ok({ id, nome: 'Caneca' });
+}, 10));
+
+async function main() {
+  try {
+    const lista = await Promise.all([buscar(1), buscar(2), buscar(3)]);
+    console.log('all: ' + lista.length + ' produtos');
+  } catch (e) {
+    console.log('all falhou: ' + e.message);
+  }
+  const r = await Promise.allSettled([buscar(1), buscar(2), buscar(3)]);
+  console.log('allSettled: ' + r.map((i) =&gt; i.status).join(', '));
+}
+main();
+
+$ node todos.js
+all falhou: Camiseta sem estoque
+allSettled: fulfilled, rejected, fulfilled</pre>
+<p>Não há erro de sintaxe nos dois: são decisões diferentes. Se a tela precisa das três seções, <code>all</code>
+e uma mensagem de erro é o certo. Se ela mostra o que veio, <code>allSettled</code> é o certo, e cada item é
+lido pelo <code>status</code>. Escolher errado transforma uma falha parcial em página em branco.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções desta aula</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new Promise((ok, falha) =&gt; …)</code></td><td>promessa</td><td>executor roda na hora, fecha uma vez</td></tr>
+<tr><td><code>Promise.resolve(v)</code></td><td>promessa resolvida</td><td>atalho para começar cadeia</td></tr>
+<tr><td><code>Promise.reject(e)</code></td><td>promessa rejeitada</td><td>precisa de <code>catch</code></td></tr>
+<tr><td><code>p.then(fn)</code></td><td>promessa nova</td><td>o que <code>fn</code> devolve vira o próximo valor</td></tr>
+<tr><td><code>p.catch(fn)</code></td><td>promessa nova</td><td>pega a falha de qualquer degrau anterior</td></tr>
+<tr><td><code>p.finally(fn)</code></td><td>promessa nova</td><td>roda sempre; não recebe valor nem erro</td></tr>
+<tr><td><code>Promise.all([…])</code></td><td>promessa de array</td><td>ordem da entrada; falha na primeira rejeição</td></tr>
+<tr><td><code>Promise.allSettled([…])</code></td><td>promessa de array</td><td><code>status</code>, <code>value</code> ou <code>reason</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Estados de uma promessa</caption>
+<thead>
+<tr><th>Estado</th><th>Como se chega</th><th>Quem recebe o quê</th></tr>
+</thead>
+<tbody>
+<tr><td>pending</td><td>criada, ninguém chamou <code>ok</code> nem <code>falha</code></td><td>ninguém ainda; só o <code>then</code> agendado</td></tr>
+<tr><td>fulfilled</td><td><code>ok(valor)</code></td><td>o <code>then</code> recebe o valor</td></tr>
+<tr><td>rejected</td><td><code>falha(erro)</code></td><td>o <code>catch</code> recebe o motivo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Promise { &lt;pending&gt; }</code> impresso</td><td>faltou <code>then</code> ou <code>await</code></td><td>tratar dentro do <code>then</code></td></tr>
+<tr><td><code>undefined</code> no <code>then</code> seguinte</td><td>degrau sem <code>return</code></td><td>devolver o valor</td></tr>
+<tr><td><code>UnhandledPromiseRejection</code></td><td>cadeia sem <code>catch</code></td><td><code>.catch(…)</code> no fim</td></tr>
+<tr><td>o <code>catch</code> rodou e o código seguiu como se nada</td><td><code>catch</code> que retorna <code>undefined</code></td><td>devolver reserva ou <code>throw</code></td></tr>
+<tr><td>uma falha apagou os outros resultados</td><td><code>Promise.all</code> no lugar de <code>allSettled</code></td><td>trocar a função</td></tr>
+<tr><td>o tempo total é a soma, não a maior</td><td><code>await</code> um de cada vez</td><td>disparar antes com <code>Promise.all</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o gancho que trata a falha no fim da cadeia:
+<code>buscar(1).then(usar).<input data-answer="catch">((e) =&gt; console.log(e.message));</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual função espera todas as promessas e devolve o <code>status</code> de cada uma?
+<code>Promise.<input data-answer="allSettled">([a, b, c])</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>console.log</code> mostra quando imprime uma promessa que ainda não resolveu?</p>
+<label><input type="radio" name="q1"> O valor final</label>
+<label><input type="radio" name="q1"> <code>Promise { &lt;pending&gt; }</code></label>
+<label><input type="radio" name="q1"> <code>undefined</code></label>
+<label><input type="radio" name="q1"> O erro da promessa</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Três promessas de 60 ms, 40 ms e 80 ms passam por <code>Promise.all</code>. Quanto tempo
+leva e em que ordem vêm os resultados?</p>
+<label><input type="radio" name="q2"> 180 ms, na ordem de chegada</label>
+<label><input type="radio" name="q2"> 80 ms, na ordem de chegada</label>
+<label><input type="radio" name="q2"> 180 ms, na ordem do array</label>
+<label><input type="radio" name="q2"> 80 ms, na ordem do array</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Quando o código dentro de <code>new Promise((ok) =&gt; …)</code> é executado?</p>
+<label><input type="radio" name="q3"> Na hora em que a promessa é criada</label>
+<label><input type="radio" name="q3"> Só quando alguém chama <code>then</code></label>
+<label><input type="radio" name="q3"> No próximo ciclo do event loop</label>
+<label><input type="radio" name="q3"> Quando o processo termina</label>
+</div>
+
+<h2>Missão final: a vitrine que não espera</h2>
+<p>A vitrine da Ana é montada com três consultas ao mesmo tempo. Quando uma delas falha, a promessa do
+<code>all</code> rejeita e o programa morre sem dizer nada ao cliente. Faça a saída ser
+<code>falhou: sem estoque</code> e o processo terminar limpo.</p>
+<div class="trynode" data-modo="js" data-goal="texto:falhou: sem estoque;;ok:">
+<p class="try-task"><strong>Missão:</strong> trate a rejeição do <code>Promise.all</code> e imprima
+<code>falhou: sem estoque</code>, sem deixar o processo morrer com rejeição sem tratamento.</p>
+<pre class="net">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+const falha = () =&gt; Promise.reject(new Error('sem estoque'));
+
+Promise.all([demora(10, 'Caneca'), falha(), demora(20, 'Chaveiro')])
+  .then((lista) =&gt; console.log('vitrine: ' + lista.join(', ')));
+</pre>
+<pre class="out">
+UnhandledPromiseRejection: Error: sem estoque
+</pre>
+<pre class="solucao">
+const demora = (ms, valor) =&gt; new Promise((ok) =&gt; setTimeout(() =&gt; ok(valor), ms));
+const falha = () =&gt; Promise.reject(new Error('sem estoque'));
+
+Promise.all([demora(10, 'Caneca'), falha(), demora(20, 'Chaveiro')])
+  .then((lista) =&gt; console.log('vitrine: ' + lista.join(', ')))
+  .catch((e) =&gt; console.log('falhou: ' + e.message));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma promessa é a ficha de um valor que ainda não existe: <code>console.log</code> nela mostra <code>Promise { &lt;pending&gt; }</code>, não o valor.</li>
+  <li><code>then</code> roda no sucesso, <code>catch</code> na falha e <code>finally</code> sempre; cada um devolve uma promessa nova, e é isso que permite encadear.</li>
+  <li>O valor que a função do <code>then</code> devolve é o que o próximo degrau recebe — sem <code>return</code>, o próximo recebe <code>undefined</code>.</li>
+  <li><code>Promise.all</code> dispara tudo junto, mantém a ordem do array e rejeita na primeira falha; as outras promessas continuam rodando.</li>
+  <li><code>Promise.allSettled</code> espera todas e devolve <code>status</code> com <code>value</code> ou <code>reason</code>: é o certo quando uma falha não pode apagar as demais.</li>
+  <li><code>new Promise</code> executa o executor na hora e fecha a ficha uma vez só; o <code>then</code>, mesmo com a promessa já resolvida, roda depois.</li>
+  <li>Rejeição sem <code>catch</code> derruba o processo — toda cadeia que pode falhar termina em <code>.catch(…)</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

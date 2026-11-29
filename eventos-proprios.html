@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eventos próprios | Guia Node.js</title>
+<meta name="description" content="Eventos próprios no Node.js: uma classe que extends EventEmitter, o super(), o evento de domínio com nome do negócio, a carga do evento e o error da classe.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Eventos <span class="hl">próprios</span>: a classe que anuncia</h1>
+<p class="intro">A <code>Loja</code> da Ana cresceu. Além de vender, ela baixa estoque, imprime recibo,
+avisa o fornecedor e manda e-mail — tudo dentro do método <code>vender</code>. Quando o contador pediu um
+relatório por venda, a Ana precisou abrir a classe de novo; quando o fornecedor pediu para ser avisado só
+de camiseta, abriu outra vez. A classe fazia o trabalho e escondia o fato: ninguém ficava sabendo que uma
+venda tinha acontecido. Nesta aula a <code>Loja</code> aprende a <strong>anunciar</strong> — e quem quiser
+saber se inscreve, sem tocar nela.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Por que uma classe que chama tudo por dentro fica impossível de mudar.</li>
+  <li>Como fazer a sua classe ser um emissor com <code>class … extends EventEmitter</code> e o <code>super()</code>.</li>
+  <li>O que é um evento de domínio: nome do negócio (<code>'venda'</code>), não nome de tela.</li>
+  <li>Como mandar os dados do fato num objeto de carga em vez de vários argumentos soltos.</li>
+  <li><code>once</code> e <code>error</code> dentro de uma classe, e o que eles resolvem no domínio.</li>
+  <li>Os erros reais: <code>super()</code> esquecido, evento emitido no construtor, nome com maiúscula.</li>
+</ul>
+</div>
+
+<h2>A ideia: a nota fiscal que sai do caixa</h2>
+<p>Quando a Ana registra uma venda, a nota fiscal sai do caixa sozinha, com data, produto e valor. Essa
+nota é o <strong>fato</strong>. O que acontece depois não é problema do caixa: a estoquista usa a nota para
+baixar o item, o contador usa a mesma nota para o relatório, o fornecedor usa a segunda via para repor. O
+caixa não liga para nenhum deles — ele emite a nota e segue para a próxima cliente.</p>
+<p>Um evento de domínio é essa nota. Ele tem o nome do que aconteceu no negócio (<code>'venda'</code>), e
+leva junto os dados do fato (produto, quantidade, quanto sobrou no estoque). Quem quiser reagir se inscreve
+fora do caixa, no seu próprio canto do código — e pode entrar ou sair sem pedir licença a ninguém.</p>
+<p>É a diferença entre dizer "venda" e dizer "imprima o recibo, baixe o estoque e avise o fornecedor". A
+classe que anuncia só precisa saber o nome do fato. Todo o resto vira consequência inscrita por quem tem
+interesse — e consequência inscrita é consequência que se pode remover.</p>
+
+<h2>1. O problema: a classe que faz tudo e não conta nada</h2>
+<pre class="term">class Loja {
+  constructor() {
+    this.vendas = 0;
+    this.estoque = { Caneca: 12, Camiseta: 5, Chaveiro: 40 };
+  }
+  vender(produto, quantidade = 1) {
+    this.vendas++;
+    this.estoque[produto] -= quantidade;
+    console.log('recibo:', produto, 'x', quantidade);
+    console.log('relatório do dia:', this.vendas, 'venda(s)');
+    if (this.estoque[produto] &lt;= 3) console.log('reposição pedida:', produto);
+  }
+}
+
+const loja = new Loja();
+loja.vender('Caneca', 2);
+loja.vender('Camiseta', 3);
+console.log('estoque no fim:', JSON.stringify(loja.estoque));
+
+$ node classeFazTudo.js
+recibo: Caneca x 2
+relatório do dia: 1 venda(s)
+recibo: Camiseta x 3
+relatório do dia: 2 venda(s)
+reposição pedida: Camiseta
+estoque no fim: {"Caneca":10,"Camiseta":2,"Chaveiro":40}</pre>
+<p>Funciona, e por um tempo foi suficiente. O problema não está em nenhuma linha: está em
+<code>vender</code> conhecer os três efeitos. Quem escreve um teste da venda precisa lidar com o
+<code>console.log</code> do relatório; quem quer o relatório em arquivo edita a classe; quem não quer o
+aviso de reposição para chaveiro põe um <code>if</code> dentro dela. A classe vira o lugar onde todo mundo
+mexe — e cada mexida é uma chance de quebrar o caixa.</p>
+
+<h2>2. A classe que também é emissora</h2>
+<p>A virada é pequena no código: a <code>Loja</code> passa a herdar de <code>EventEmitter</code> e, em vez
+de chamar as funções, emite o fato.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = { Caneca: 12, Camiseta: 5, Chaveiro: 40 };
+  }
+  vender(produto, quantidade = 1) {
+    this.estoque[produto] -= quantidade;
+    const venda = { produto, quantidade, restante: this.estoque[produto] };
+    this.emit('venda', venda);
+    if (venda.restante &lt;= 3) this.emit('estoque-baixo', venda);
+  }
+}
+
+const loja = new Loja();
+loja.on('venda', (v) =&gt; console.log('recibo:', v.produto, 'x', v.quantidade));
+loja.on('venda', (v) =&gt; console.log('relatório:', v.produto, 'restam', v.restante));
+loja.on('estoque-baixo', (v) =&gt; console.log('reposição:', v.produto, 'só restam', v.restante));
+
+loja.vender('Caneca', 2);
+loja.vender('Camiseta', 3);
+
+$ node lojaEmissora.js
+recibo: Caneca x 2
+relatório: Caneca restam 10
+recibo: Camiseta x 3
+relatório: Camiseta restam 2
+reposição: Camiseta só restam 2</pre>
+<p>A saída tem cinco linhas: duas vendas, com duas reações na primeira e três na segunda (as duas de
+<code>'venda'</code> mais a de <code>'estoque-baixo'</code>). O método
+<code>vender</code> ficou com quatro linhas e não conhece nenhum dos <code>console.log</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>class Loja extends EventEmitter</code></dt>
+  <dd>Herança: a instância ganha <code>on</code>, <code>once</code>, <code>emit</code>,
+  <code>removeListener</code> e o resto. É o mesmo caminho que o <code>http.Server</code> e os streams do
+  Node usam por dentro.</dd>
+  <dt data-n="2"><code>super()</code></dt>
+  <dd>A primeira linha do construtor, sempre. É a chamada que inicializa a parte
+  <code>EventEmitter</code> da instância; sem ela, qualquer uso de <code>this</code> lança
+  <code>ReferenceError</code> — o primeiro cenário de "Quando dá errado".</dd>
+  <dt data-n="3"><code>this.emit('venda', venda)</code></dt>
+  <dd>O anúncio, com o objeto de carga. O nome é o fato do negócio, no singular e em minúsculas; o segundo
+  argumento é o que quem escuta vai receber. <code>this.emit</code> é o mesmo método da aula
+  <a href="event-emitter.html">EventEmitter</a>, agora dentro da sua classe.</dd>
+</dl>
+
+<h2>3. Acrescentar uma reação sem tocar na classe</h2>
+<p>Três semanas depois, a Ana quis receber um e-mail a cada venda. Nenhuma linha da classe mudou:</p>
+<pre class="term">// a classe Loja é a da seção 2
+const loja = new Loja();
+loja.on('venda', (v) =&gt; console.log('recibo:', v.produto));
+loja.on('venda', (v) =&gt; console.log('relatório:', v.produto, 'restam', v.restante));
+
+// três semanas depois, num arquivo separado:
+loja.on('venda', (v) =&gt; console.log('e-mail para a Ana:', v.produto, 'vendido'));
+
+loja.vender('Caneca', 2);
+
+$ node maisUmOuvinte.js
+recibo: Caneca
+relatório: Caneca restam 10
+e-mail para a Ana: Caneca vendido</pre>
+<p>O mesmo vale para remover: <code>loja.removeListener('venda', avisarFornecedor)</code> tira uma reação
+sem que a classe saiba que ela existiu. Esse é o ganho concreto do evento de domínio — a classe
+<strong>fecha para edição e abre para extensão</strong>, que é a frase que a Ana nunca tinha entendido até
+ver o próprio código parar de mudar.</p>
+<div class="trynode" data-modo="js" data-goal="texto:reposição: Camiseta">
+<p class="try-task"><strong>Missão:</strong> a <code>Loja</code> já anuncia a venda, e o ouvinte de
+<code>'estoque-baixo'</code> já está registrado — mas ninguém emite esse evento. Faça a classe avisar
+quando o estoque ficar em 3 ou menos, e o programa imprimir <code>reposição: Camiseta</code>.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = { Caneca: 12, Camiseta: 5, Chaveiro: 40 };
+  }
+  vender(produto, quantidade = 1) {
+    this.estoque[produto] -= quantidade;
+    this.emit('venda', { produto, quantidade, restante: this.estoque[produto] });
+  }
+}
+
+const loja = new Loja();
+loja.on('venda', (v) =&gt; console.log('venda:', v.produto));
+loja.on('estoque-baixo', (v) =&gt; console.log('reposição:', v.produto));
+
+loja.vender('Camiseta', 3);
+</pre>
+<pre class="out">
+venda: Camiseta
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = { Caneca: 12, Camiseta: 5, Chaveiro: 40 };
+  }
+  vender(produto, quantidade = 1) {
+    this.estoque[produto] -= quantidade;
+    const venda = { produto, quantidade, restante: this.estoque[produto] };
+    this.emit('venda', venda);
+    if (venda.restante &lt;= 3) this.emit('estoque-baixo', venda);
+  }
+}
+
+const loja = new Loja();
+loja.on('venda', (v) =&gt; console.log('venda:', v.produto));
+loja.on('estoque-baixo', (v) =&gt; console.log('reposição:', v.produto));
+
+loja.vender('Camiseta', 3);
+</pre>
+</div>
+
+<h2>4. <code>once</code> e <code>error</code> no domínio da loja</h2>
+<p>Dois eventos têm papel especial numa classe de negócio: o que só interessa uma vez e o que representa
+falha.</p>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = { Caneca: 12, Camiseta: 5, Chaveiro: 40 };
+  }
+  vender(produto, quantidade = 1) {
+    this.estoque[produto] -= quantidade;
+    this.emit('venda', { produto, quantidade, restante: this.estoque[produto] });
+  }
+  cobrar(valor) {
+    if (valor &gt; 50) this.emit('error', new Error('pagamento recusado: R$ ' + valor));
+    else this.emit('pago', valor);
+  }
+}
+
+const loja = new Loja();
+loja.once('venda', (v) =&gt; console.log('primeira venda do dia:', v.produto));
+loja.on('venda', (v) =&gt; console.log('recibo:', v.produto));
+loja.on('error', (e) =&gt; console.log('tratado:', e.message));
+loja.on('pago', (valor) =&gt; console.log('pago: R$ ' + valor));
+
+loja.vender('Caneca', 2);
+loja.vender('Chaveiro', 1);
+loja.cobrar(29.9);
+loja.cobrar(59.9);
+
+$ node onceEErro.js
+primeira venda do dia: Caneca
+recibo: Caneca
+recibo: Chaveiro
+pago: R$ 29.9
+tratado: pagamento recusado: R$ 59.9</pre>
+<p>"Primeira venda do dia" apareceu uma vez só; a segunda venda só teve recibo. E o pagamento de 59,90
+virou um evento <code>'error'</code> com a mensagem do domínio — tratado porque havia ouvinte. O
+<code>cobrar</code> mostra a regra que vale a pena guardar: <strong>o <code>'error'</code> da classe é para
+o que impede a operação de continuar</strong>; o que é só um aviso (estoque baixo, pagamento aprovado)
+merece nome próprio.</p>
+<p>Note também a decisão de projeto: quem chama <code>cobrar</code> não recebe <code>true</code> nem
+<code>false</code>. O resultado do pagamento é um <em>fato</em>, e fato se anuncia — o caixa eletrônico não
+pergunta ao cliente o que fazer, ele imprime o comprovante ou o recibo de recusa.</p>
+
+<h2>5. Ouvinte que quebra derruba os seguintes</h2>
+<p>Uma armadilha que só aparece quando há mais de um ouvinte: eles rodam em fila, no mesmo instante, e uma
+exceção em um impede os próximos.</p>
+<pre class="term">// a classe Loja é a da seção 2
+const loja = new Loja();
+loja.on('venda', () =&gt; { throw new Error('o e-mail caiu'); });
+loja.on('venda', (p) =&gt; console.log('relatório:', p));
+loja.vender('Caneca');
+
+$ node ouvinteQueQuebra.js
+Error: o e-mail caiu
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:13:32)
+    at Loja.vender (/home/ana/loja/app.js:7:10)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Nem o relatório nem o "depois do emit" apareceram: a exceção subiu pelo <code>emit</code> e derrubou o
+programa. O evento é síncrono — não existe fila paralela que absorva o erro de um ouvinte. A solução é o
+ouvinte cuidar da própria falha:</p>
+<pre class="term">// a classe Loja é a da seção 2
+loja.on('venda', () =&gt; {
+  try {
+    throw new Error('o e-mail caiu');
+  } catch (e) {
+    console.log('e-mail falhou:', e.message);
+  }
+});
+loja.on('venda', (p) =&gt; console.log('relatório:', p));
+loja.vender('Caneca');
+
+$ node ouvinteProtegido.js
+e-mail falhou: o e-mail caiu
+relatório: Caneca
+depois do emit</pre>
+<p>Agora a falha do e-mail virou uma linha de log e o relatório rodou. A regra: <strong>ouvinte é
+consequência, não pode derrubar o fato</strong> — se a reação pode falhar, ela trata a própria falha ou
+delega a um emissor separado.</p>
+
+<h2>Formas diferentes de a classe avisar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro desenhos para o mesmo aviso</caption>
+<thead>
+<tr><th>Forma</th><th>No código</th><th>Quem muda quando entra reação nova</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>chamada interna</td><td><code>vender() { this.recibo(); }</code></td><td>a classe</td><td>um efeito só, obrigatório e curto</td></tr>
+<tr><td>callback no construtor</td><td><code>new Loja({ aoVender })</code></td><td>quem cria a loja</td><td>uma reação, escolhida na criação</td></tr>
+<tr><td>herança</td><td><code>class Loja extends EventEmitter</code></td><td>ninguém: quem escuta se inscreve</td><td>a classe é o emissor e não tem outro pai</td></tr>
+<tr><td>composição</td><td><code>this.eventos = new EventEmitter()</code></td><td>ninguém</td><td>a classe já herda de outra, ou o emissor é detalhe interno</td></tr>
+</tbody>
+</table>
+</div>
+<p>Herança e composição resolvem o mesmo problema; a diferença é o que a classe expõe. Com herança,
+<code>loja.on('venda', …)</code> funciona direto, porque a loja <em>é</em> um emissor. Com composição, quem
+escuta escreve <code>loja.eventos.on('venda', …)</code> — mais feio, mas não gasta a única herança que o
+JavaScript dá. O resto do guia usa herança, que é o que o próprio Node faz com <code>http.Server</code> e
+com os streams.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>super()</code></strong>
+<pre class="term">const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    this.estoque = { Caneca: 12 };
+  }
+}
+
+const loja = new Loja();
+console.log('criou', loja.estoque);
+
+$ node semSuper.js
+ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor
+    at new Loja (/home/ana/loja/app.js:7:5)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:11:14)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem é comprida, mas diz exatamente o que faltou: "chame o construtor da classe base antes de
+usar <code>this</code>". O <code>at new Loja</code> aponta para o construtor. Como consertar:
+<code>super()</code> como primeira linha do construtor — antes de qualquer <code>this.algo</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o evento emitido no construtor</strong>
+<p>A loja avisava que estava pronta ao ser criada, e ninguém nunca ouvia:</p>
+<pre class="term">class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = 12;
+    this.emit('pronta');
+  }
+}
+
+const loja = new Loja();
+loja.on('pronta', () =&gt; console.log('a loja está pronta'));
+console.log('fim do programa');
+
+$ node prontaCedo.js
+fim do programa</pre>
+<p>Na hora do <code>emit</code>, o <code>on</code> da linha de baixo ainda não tinha rodado — e evento não
+guarda histórico. Como consertar: anunciar depois da construção, num método
+(<code>loja.abrir()</code>) chamado por quem já registrou os ouvintes.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o nome do evento com maiúscula</strong>
+<p>Um ouvinte de <code>'Venda'</code> e um <code>emit('venda')</code> convivem sem se encontrar, e nada
+avisa:</p>
+<pre class="term">const loja = new Loja();
+loja.on('Venda', (p) =&gt; console.log('recibo:', p));
+loja.vender('Caneca');
+console.log('ouvintes de venda:', loja.listenerCount('venda'));
+console.log('ouvintes de Venda:', loja.listenerCount('Venda'));
+
+$ node maiuscula.js
+ouvintes de venda: 0
+ouvintes de Venda: 1</pre>
+<p>Um ouvinte registrado, nenhum recibo. Como consertar: escolher uma grafia e escrever sempre igual —
+minúsculas, com hífen no lugar de espaço (<code>'estoque-baixo'</code>). O <code>listenerCount</code> é a
+ferramenta de depuração para esse caso: se ele dá 0 no nome que a classe emite, o problema é de
+grafia.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>A classe emissora, peça por peça</caption>
+<thead>
+<tr><th>Peça</th><th>Onde fica</th><th>Para que serve</th></tr>
+</thead>
+<tbody>
+<tr><td><code>extends EventEmitter</code></td><td>declaração da classe</td><td>dá <code>on</code>, <code>once</code> e <code>emit</code> à instância</td></tr>
+<tr><td><code>super()</code></td><td>primeira linha do construtor</td><td>inicializa a parte emissora</td></tr>
+<tr><td><code>this.emit('venda', dados)</code></td><td>no método que faz o fato</td><td>anuncia com a carga do evento</td></tr>
+<tr><td><code>loja.on('venda', fn)</code></td><td>fora da classe</td><td>inscreve uma reação</td></tr>
+<tr><td><code>loja.once('venda', fn)</code></td><td>fora da classe</td><td>reage só na primeira ocorrência</td></tr>
+<tr><td><code>this.emit('error', erro)</code></td><td>no método que pode falhar</td><td>falha do domínio; exige ouvinte</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Must call super constructor …</code></td><td>faltou <code>super()</code> no construtor</td><td><code>super()</code> na primeira linha</td></tr>
+<tr><td>o ouvinte nunca roda</td><td>nome com maiúscula, ou evento emitido antes do <code>on</code></td><td>conferir a grafia e a ordem</td></tr>
+<tr><td>um ouvinte quebra e os outros não rodam</td><td>exceção dentro de um ouvinte</td><td><code>try/catch</code> dentro do ouvinte</td></tr>
+<tr><td>processo morre no <code>emit('error')</code></td><td>nenhum ouvinte de <code>'error'</code></td><td>registrar <code>on('error')</code></td></tr>
+<tr><td><code>loja.on is not a function</code></td><td>a classe não herda de <code>EventEmitter</code></td><td><code>extends EventEmitter</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete a classe para ela poder anunciar:
+<code>class Pedido <input data-answer="extends"> EventEmitter</code> e, no construtor,
+<code><input data-answer="super()|super">();</code>.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método anuncia o evento de domínio, já com o objeto de carga?
+<code>this.<input data-answer="emit">('venda', venda)</code></div>
+</div>
+
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O que <code>class Loja extends EventEmitter</code> dá à instância?</p>
+<label><input type="radio" name="q1"> Um servidor HTTP pronto</label>
+<label><input type="radio" name="q1"> Um banco de dados em memória</label>
+<label><input type="radio" name="q1"> Os métodos <code>on</code>, <code>once</code>, <code>emit</code> e <code>removeListener</code></label>
+<label><input type="radio" name="q1"> Apenas o método <code>emit</code></label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. Por que o evento de domínio leva um objeto (<code>{ produto, quantidade }</code>) em vez
+de vários argumentos?</p>
+<label><input type="radio" name="q2"> Porque o Node não aceita mais de um argumento</label>
+<label><input type="radio" name="q2"> Porque a carga pode crescer sem quebrar quem já escuta</label>
+<label><input type="radio" name="q2"> Porque o objeto é copiado para o disco</label>
+<label><input type="radio" name="q2"> Porque assim o evento é assíncrono</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. Um ouvinte de <code>'venda'</code> lança uma exceção. O que acontece com os outros
+ouvintes do mesmo evento?</p>
+<label><input type="radio" name="q3"> Não rodam: a exceção sobe pelo <code>emit</code></label>
+<label><input type="radio" name="q3"> Rodam mesmo assim, cada um na sua fila</label>
+<label><input type="radio" name="q3"> Rodam depois de um segundo</label>
+<label><input type="radio" name="q3"> São removidos da lista</label>
+</div>
+
+<h2>Missão final: a classe que esqueceu o <code>super()</code></h2>
+<p>A <code>Loja</code> abaixo herda de <code>EventEmitter</code>, mas o construtor não chamou a classe base
+— e o programa nem chega a vender.</p>
+<div class="trynode" data-modo="js" data-goal="texto:venda de Caneca">
+<p class="try-task"><strong>Missão:</strong> conserte o construtor para a loja nascer inteira e o programa
+imprimir <code>venda de Caneca</code>.</p>
+<pre class="net">
+const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    this.estoque = { Caneca: 12 };
+  }
+  vender(produto) {
+    this.emit('venda', produto);
+  }
+}
+
+const loja = new Loja();
+loja.on('venda', (p) =&gt; console.log('venda de', p));
+loja.vender('Caneca');
+</pre>
+<pre class="out">
+ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor
+    at new Loja (/home/ana/loja/app.js:7:5)
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:14:14)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const { EventEmitter } = require('node:events');
+
+class Loja extends EventEmitter {
+  constructor() {
+    super();
+    this.estoque = { Caneca: 12 };
+  }
+  vender(produto) {
+    this.emit('venda', produto);
+  }
+}
+
+const loja = new Loja();
+loja.on('venda', (p) =&gt; console.log('venda de', p));
+loja.vender('Caneca');
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Uma classe que chama todas as reações por dentro fecha para mudança: qualquer efeito novo obriga a editar a classe.</li>
+  <li><code>class Loja extends EventEmitter</code> faz a instância herdar <code>on</code>, <code>once</code>, <code>emit</code> e <code>removeListener</code>.</li>
+  <li>O <code>super()</code> é a primeira linha do construtor; sem ele, qualquer uso de <code>this</code> lança <code>ReferenceError</code>.</li>
+  <li>O evento de domínio tem nome do negócio (<code>'venda'</code>, <code>'estoque-baixo'</code>) e leva a carga num objeto que pode crescer sem quebrar ouvintes.</li>
+  <li><code>once</code> serve ao que só interessa na primeira vez, e <code>'error'</code> fica para a falha que impede a operação de continuar.</li>
+  <li>Ouvintes rodam em fila e de forma síncrona: uma exceção em um impede os seguintes, então cada ouvinte trata a própria falha.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

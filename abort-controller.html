@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AbortController | Guia Node.js</title>
+<meta name="description" content="AbortController no Node.js com saída real: o signal, o abort com motivo, throwIfAborted, limpar o timer para parar de verdade, AbortSignal.any e o fetch cancelado.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">AbortController</span>: o botão de desistir</h1>
+<p class="intro">A Ana pôs um botão <em>Cancelar</em> na tela de relatórios. A cliente clicou, o botão ficou
+cinza, a rodinha parou de girar — e o relatório foi gravado do mesmo jeito, três segundos depois. O botão só
+tinha mudado a tela; ninguém avisou o trabalho de que ninguém mais queria o resultado. Cancelar de verdade
+exige duas coisas: um objeto que carregue o aviso até a tarefa e uma tarefa que escute o aviso e pare. O Node
+padronizou as duas num par chamado <code>AbortController</code> e <code>AbortSignal</code>, e é isso que você
+vai montar nesta aula — com timer, com <code>fetch</code> e com dois botões no mesmo sinal.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <code>AbortController</code> e o que o <code>signal</code> carrega.</li>
+  <li>Como mandar um motivo no <code>abort()</code> e lê-lo em <code>signal.reason</code>.</li>
+  <li><code>signal.throwIfAborted()</code>: a conferência de uma linha.</li>
+  <li>Por que só avisar não basta: o <code>clearTimeout</code> é o que faz a tarefa parar.</li>
+  <li><code>AbortSignal.any</code> para juntar o botão do usuário e o prazo do relógio.</li>
+  <li><code>fetch(url, { signal })</code>: a requisição que desiste no meio.</li>
+  <li>Os três jeitos de o cancelamento não funcionar — e como descobrir cada um.</li>
+</ul>
+</div>
+
+<h2>A ideia: o bilhete de desistência</h2>
+<p>Numa cozinha, o pedido vai para a chapa e o cozinheiro começa. Se o cliente desiste, não adianta apagar o
+pedido do caderno: alguém precisa <em>avisar a chapa</em>, e o cozinheiro precisa ter combinado antes que
+ouve o aviso e joga fora o que estava fazendo. Duas coisas, sempre as duas: o aviso e a escuta.</p>
+<p>O <code>AbortController</code> é o caderno com o bilhete. Ele tem um <code>signal</code> — o bilhete em si,
+que pode ser copiado e entregue a quantas tarefas você quiser — e um método <code>abort()</code>, que é
+assinar a desistência. Quem recebeu o bilhete registra um ouvinte no evento <code>abort</code> e, quando ele
+dispara, limpa o que estava agendado e rejeita a promessa com o motivo.</p>
+<p>Repare no que o <code>signal</code> <em>não</em> faz: ele não interrompe código no meio de uma linha, não
+mata um <code>setTimeout</code> e não fecha um arquivo. Ele avisa. Parar é trabalho de quem recebeu o aviso —
+e é por isso que existem tantos cancelamentos que "não funcionam": o aviso saiu e ninguém estava
+escutando.</p>
+
+<h2>1. O problema: o cancelamento que não cancela</h2>
+<p>Este é o programa da tela da Ana. A cliente clica em cancelar aos 100 ms; o relatório termina aos 500 ms e
+é gravado assim mesmo:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+async function gerarRelatorio() {
+  await espera(500);
+  console.log('relatório gravado em dados/relatorio.json');
+}
+
+async function main() {
+  console.log('Ana clicou em gerar');
+  const trabalho = gerarRelatorio();
+  await espera(100);
+  console.log('Ana clicou em cancelar');
+  await trabalho;
+  console.log('fim do programa');
+}
+main();
+
+$ node app.js
+Ana clicou em gerar
+Ana clicou em cancelar
+relatório gravado em dados/relatorio.json
+fim do programa</pre>
+<p>Não há erro nenhum para consertar: o programa faz exatamente o que foi escrito. O "cancelar" só imprimiu
+uma linha; a função <code>gerarRelatorio</code> nunca soube que alguém tinha desistido, porque ninguém lhe
+entregou nada que pudesse avisar. O resto da aula é construir esse aviso.</p>
+
+<h2>2. O botão e o motivo</h2>
+<p><code>new AbortController()</code> cria o botão. <code>controle.signal</code> é o que você entrega às
+tarefas, e <code>controle.abort(motivo)</code> aperta o botão. O motivo é opcional — e quando você passa um
+<code>Error</code>, é ele que chega em <code>signal.reason</code>:</p>
+<pre class="term">const controle = new AbortController();
+
+controle.signal.addEventListener('abort', () =&gt; {
+  console.log('ouvinte 1: ' + controle.signal.reason.message);
+});
+
+controle.signal.addEventListener('abort', () =&gt; {
+  console.log('ouvinte 2: aborted = ' + controle.signal.aborted);
+});
+
+controle.abort(new Error('Ana desistiu'));
+controle.abort(new Error('de novo'));
+
+console.log('tentativas: 2, o sinal segue ' + controle.signal.aborted);
+console.log('motivo guardado: ' + controle.signal.reason.message);
+
+$ node app.js
+ouvinte 1: Ana desistiu
+ouvinte 2: aborted = true
+tentativas: 2, o sinal segue true
+motivo guardado: Ana desistiu</pre>
+<p>Quatro detalhes que a saída mostra de uma vez. Os dois ouvintes foram chamados, na ordem em que foram
+registrados. O segundo <code>abort()</code> <strong>não fez nada</strong>: um sinal é de uma vez só, e depois
+de abortado ele não volta atrás nem troca de motivo. E <code>signal.reason</code> guardou o
+<code>Error</code> que a Ana mandou, com a mensagem intacta.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new AbortController()</code></dt>
+  <dd>O botão. Nasce "não abortado" e serve para uma desistência só; para um pedido novo, crie um controller
+  novo. Guardar um controller velho e reaproveitar é a origem de metade dos cancelamentos que não
+  funcionam.</dd>
+  <dt data-n="2"><code>controle.signal</code></dt>
+  <dd>O bilhete. É o que você passa para a tarefa. Tem <code>aborted</code> (<code>true</code>/<code>false</code>),
+  <code>reason</code> (o motivo) e os métodos de evento <code>addEventListener</code> e
+  <code>removeEventListener</code>.</dd>
+  <dt data-n="3"><code>controle.abort(motivo)</code></dt>
+  <dd>Aperta o botão: marca <code>aborted</code> como <code>true</code>, grava o motivo e chama os ouvintes.
+  Sem argumento, o motivo é um <code>AbortError</code> com a mensagem "This operation was aborted".</dd>
+  <dt data-n="4"><code>{ once: true }</code></dt>
+  <dd>O terceiro argumento do <code>addEventListener</code>. Remove o ouvinte depois da primeira chamada — com
+  sinal de uma vez só, é o que evita ouvinte pendurado em tarefa longa.</dd>
+</dl>
+
+<h2>3. A conferência antes de começar: <code>throwIfAborted()</code></h2>
+<p>O evento <code>abort</code> acontece <em>uma vez</em>. Se a tarefa for começar depois que o botão já foi
+apertado, o ouvinte nunca vai tocar — o aviso já passou. Por isso toda função que aceita um
+<code>signal</code> deve conferir antes de fazer qualquer coisa, e o <code>signal</code> tem o método que faz
+isso numa linha:</p>
+<pre class="term">const controle = new AbortController();
+
+function conferir(signal) {
+  signal.throwIfAborted();
+  return 'seguiu';
+}
+
+console.log(conferir(controle.signal));
+
+controle.abort();
+try {
+  conferir(controle.signal);
+} catch (e) {
+  console.log(e.name + ': ' + e.message);
+}
+
+$ node app.js
+seguiu
+AbortError: This operation was aborted</pre>
+<p><code>signal.throwIfAborted()</code> não devolve nada quando o sinal está limpo, e lança o
+<code>signal.reason</code> quando ele foi abortado. É a primeira linha de qualquer função que recebe um sinal:
+se o pedido já foi cancelado antes de começar, você não gasta trabalho para descobrir isso no fim.</p>
+<p>Sem esse método, o equivalente é <code>if (signal.aborted) throw signal.reason;</code>. As duas formas
+existem no código que você vai ler por aí; a de uma linha é a mais nova e a mais clara.</p>
+
+<h2>4. Parar de verdade: o ouvinte que limpa o relógio</h2>
+<p>Agora o cancelamento completo. A tarefa registra o ouvinte, guarda o <code>id</code> do timer para poder
+matá-lo e rejeita a promessa com o motivo. Quem chamou recebe a rejeição e trata como qualquer erro:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const controle = new AbortController();
+
+const tarefa = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('relatório pronto'), 500);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  }, { once: true });
+});
+
+async function main() {
+  const trabalho = tarefa(controle.signal);
+  await espera(100);
+  console.log('cancelando em 100ms');
+  controle.abort(new Error('Ana desistiu'));
+  try {
+    await trabalho;
+  } catch (e) {
+    console.log('cancelado: ' + e.message);
+  }
+  console.log('nada foi gravado');
+}
+main();
+
+$ node app.js
+cancelando em 100ms
+cancelado: Ana desistiu
+nada foi gravado</pre>
+<p>Compare com o programa da seção 1. A diferença não é o <code>console.log</code>: é o
+<code>clearTimeout(relogio)</code> dentro do ouvinte. Sem ele, o timer continuaria vivo e o
+"relatório pronto" sairia 400 ms depois do cancelamento — o aviso teria chegado e o trabalho teria seguido. O
+ouvinte é o aviso; o <code>clearTimeout</code> é a parada.</p>
+<p>Repare também no <code>falha(signal.reason)</code>: a promessa rejeita com o <em>motivo do cancelamento</em>,
+não com um erro novo. Assim quem chamou consegue distinguir "desistiram de mim" de "eu quebrei".</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:cancelado: Ana desistiu">
+<p class="try-task"><strong>Missão:</strong> a tarefa recebe o <code>signal</code> e o ignora. Registre o
+ouvinte de <code>abort</code>, mate o timer com <code>clearTimeout</code> e rejeite a promessa com
+<code>signal.reason</code>, para que a chamada imprima <code>cancelado: Ana desistiu</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+const controle = new AbortController();
+
+const tarefa = (signal) =&gt; new Promise((ok) =&gt; {
+  setTimeout(() =&gt; ok('relatório pronto'), 500);
+});
+
+async function main() {
+  const trabalho = tarefa(controle.signal);
+  await espera(100);
+  controle.abort(new Error('Ana desistiu'));
+  console.log(await trabalho);
+}
+main();
+</pre>
+<pre class="out">
+relatório pronto
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+const controle = new AbortController();
+
+const tarefa = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('relatório pronto'), 500);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  }, { once: true });
+});
+
+async function main() {
+  const trabalho = tarefa(controle.signal);
+  await espera(100);
+  controle.abort(new Error('Ana desistiu'));
+  try {
+    console.log(await trabalho);
+  } catch (e) {
+    console.log('cancelado: ' + e.message);
+  }
+}
+main();
+</pre>
+</div>
+
+<h2>5. Dois botões num sinal só: <code>AbortSignal.any</code></h2>
+<p>Na vida real há mais de um motivo para desistir: a cliente clicou no botão, ou o prazo do relógio estourou,
+o que vier primeiro. Em vez de passar dois sinais para cada função, <code>AbortSignal.any([...])</code> cria
+um sinal que aborta quando <em>qualquer um</em> da lista abortar, e leva junto o motivo do primeiro:</p>
+<pre class="term">const doUsuario = new AbortController();
+const doPrazo = new AbortController();
+
+const juntos = AbortSignal.any([doUsuario.signal, doPrazo.signal]);
+
+juntos.addEventListener('abort', () =&gt; {
+  console.log('juntos abortaram: ' + juntos.reason.message);
+});
+
+doPrazo.abort(new Error('passou de 3s'));
+console.log('do usuário ainda não? ' + doUsuario.signal.aborted);
+console.log('juntos? ' + juntos.aborted);
+
+$ node app.js
+juntos abortaram: passou de 3s
+do usuário ainda não? false
+juntos? true</pre>
+<p>O <code>doPrazo</code> disparou, e o sinal combinado ficou abortado na mesma hora, com o motivo do prazo
+("passou de 3s"). O sinal do usuário continua limpo — ele não foi apertado —, e isso importa: num servidor,
+cada pedido tem seu controller, e um cancelamento não pode derrubar os outros.</p>
+<p>Para o prazo puro, sem botão, existe o atalho <code>AbortSignal.timeout(ms)</code>, que devolve um sinal
+programado para abortar sozinho. Ele existe nesta caixa, mas o relógio interno dele não anda aqui:</p>
+<pre class="term">async function main() {
+  const sinal = AbortSignal.timeout(50);
+  console.log('tipo: ' + typeof sinal);
+  await new Promise((ok) =&gt; setTimeout(ok, 200));
+  console.log('abortado depois de 200ms? ' + sinal.aborted);
+}
+main();
+
+$ node app.js
+tipo: object
+abortado depois de 200ms? false</pre>
+<p><code>tipo: object</code> e <code>false</code> depois de 200 ms: o sinal foi criado, só não disparou. Nesta
+caixa, prazo se faz com <code>new AbortController()</code> mais
+<code>setTimeout(() =&gt; controle.abort(), ms)</code>, como na seção 4. Num Node de verdade, a linha
+<code>AbortSignal.timeout(50)</code> abandona sozinha no prazo — a forma mais curta que existe para "desista
+depois de X".</p>
+
+<h2>6. <code>fetch</code> com <code>signal</code>: a requisição que desiste</h2>
+<p>É aqui que o <code>AbortController</code> aparece no código de todo dia. O <code>fetch</code> aceita
+<code>signal</code> no segundo argumento; abortar o sinal cancela a requisição, libera o socket e faz a
+promessa rejeitar:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end('{"ok":true}');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const controle = new AbortController();
+  controle.abort();
+  try {
+    const r = await fetch('http://127.0.0.1:3000/produtos', { signal: controle.signal });
+    console.log('status ' + r.status);
+  } catch (e) {
+    console.log('abortado: ' + e.name);
+  }
+  servidor.close();
+});
+
+$ node app.js
+status 200</pre>
+<p>Aqui a caixa faz o contrário do que o Node de verdade faz: ela ignora o <code>signal</code> e responde
+<code>status 200</code>, mesmo com o sinal abortado <em>antes</em> da chamada. Num Node de verdade, essa mesma
+chamada rejeita com um erro de nome <code>AbortError</code> e o <code>fetch</code> nunca chega a completar —
+por isso o seu <code>try/catch</code> trata cancelamento e falha de rede no mesmo lugar. O código que você
+escreve é idêntico nos dois: <code>fetch(url, { signal })</code> dentro de um <code>try</code>.</p>
+<p>Juntando com a seção anterior, o padrão de toda chamada externa fica assim: um controller por pedido, um
+<code>setTimeout</code> que chama <code>abort()</code> no prazo, o sinal no <code>fetch</code> e o
+<code>clearTimeout</code> no <code>finally</code> — para o timer não ficar pendurado depois de a resposta
+chegar.</p>
+
+<h2>Formas diferentes de cancelar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Qual usar</caption>
+<thead>
+<tr><th>Situação</th><th>Use</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td>avisar uma tarefa sua</td><td><code>signal.addEventListener('abort', …)</code></td><td>você controla o que parar</td></tr>
+<tr><td>conferir no começo da função</td><td><code>signal.throwIfAborted()</code></td><td>uma linha, motivo preservado</td></tr>
+<tr><td>prazo em milissegundos</td><td><code>AbortSignal.timeout(ms)</code></td><td>curto, mas não roda nesta caixa</td></tr>
+<tr><td>prazo + botão do usuário</td><td><code>AbortSignal.any([a, b])</code></td><td>um sinal para os dois motivos</td></tr>
+<tr><td>cancelar requisição HTTP</td><td><code>fetch(url, { signal })</code></td><td>fecha o socket de verdade</td></tr>
+<tr><td>parar um timer</td><td><code>clearTimeout(id)</code></td><td>o sinal avisa, o timer só para com isso</td></tr>
+<tr><td>ignorar o resultado de uma promessa</td><td><code>Promise.race</code></td><td>não cancela nada: só desiste de esperar</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: <code>abort()</code> sem motivo</strong>
+<p>Sem argumento, o <code>reason</code> é um <code>AbortError</code> genérico — e a mensagem não diz nada
+sobre o seu sistema:</p>
+<pre class="term">const controle = new AbortController();
+
+const tarefa = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('pronto'), 300);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  }, { once: true });
+});
+
+async function main() {
+  const trabalho = tarefa(controle.signal);
+  controle.abort();
+  try {
+    await trabalho;
+  } catch (e) {
+    console.log('nome: ' + e.name);
+    console.log('mensagem: ' + e.message);
+  }
+}
+main();
+
+$ node app.js
+nome: AbortError
+mensagem: This operation was aborted</pre>
+<p>"This operation was aborted" serve para o Node, não para a Ana. Como consertar: passe o motivo —
+<code>controle.abort(new Error('Ana desistiu'))</code> — e o mesmo <code>catch</code> passa a imprimir algo
+que a tela pode mostrar. É também o que permite separar cancelamento por prazo de cancelamento por
+usuário.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o ouvinte registrado depois do <code>abort</code></strong>
+<p>O evento já passou quando o <code>addEventListener</code> rodou. O sinal está abortado, o motivo está lá,
+e o ouvinte nunca é chamado:</p>
+<pre class="term">const controle = new AbortController();
+
+controle.abort(new Error('Ana desistiu'));
+
+controle.signal.addEventListener('abort', () =&gt; {
+  console.log('ouvinte chamado');
+});
+
+console.log('aborted: ' + controle.signal.aborted);
+console.log('motivo: ' + controle.signal.reason.message);
+console.log('fim');
+
+$ node app.js
+aborted: true
+motivo: Ana desistiu
+fim</pre>
+<p>Nenhum "ouvinte chamado" na saída, e nenhum erro: o programa segue como se estivesse tudo bem. Como
+consertar: <code>signal.throwIfAborted()</code> (ou <code>if (signal.aborted)</code>) no começo da função,
+antes de registrar qualquer coisa. O evento é uma notificação, não um estado; o estado é
+<code>signal.aborted</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o ouvinte que não para nada</strong>
+<p>A função registra o ouvinte, mas dentro dele só escreve no console. O trabalho continua até o fim:</p>
+<pre class="term">const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+const controle = new AbortController();
+
+async function gerarRelatorio(signal) {
+  try {
+    await espera(300);
+    console.log('relatório gravado');
+  } catch (e) {
+    console.log('cancelado');
+  }
+}
+
+async function main() {
+  const trabalho = gerarRelatorio(controle.signal);
+  await espera(100);
+  controle.abort();
+  await trabalho;
+  console.log('fim');
+}
+main();
+
+$ node app.js
+relatório gravado
+fim</pre>
+<p>O <code>signal</code> chegou, foi guardado e nunca conferido. Como consertar: o ouvinte precisa
+<em>fazer</em> alguma coisa — <code>clearTimeout</code>, <code>clearInterval</code>, fechar o stream, chamar
+<code>falha(signal.reason)</code>. Se a tarefa tem um ponto de espera, o ouvinte tem de matar esse ponto.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do cancelamento</caption>
+<thead>
+<tr><th>Peça</th><th>O que faz</th><th>Tipo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new AbortController()</code></td><td>cria o botão</td><td><code>AbortController</code></td></tr>
+<tr><td><code>controle.signal</code></td><td>o bilhete entregue à tarefa</td><td><code>AbortSignal</code></td></tr>
+<tr><td><code>controle.abort(motivo)</code></td><td>aperta o botão e avisa os ouvintes</td><td>método</td></tr>
+<tr><td><code>signal.aborted</code></td><td>já foi abortado?</td><td><code>boolean</code></td></tr>
+<tr><td><code>signal.reason</code></td><td>o motivo guardado</td><td>qualquer valor</td></tr>
+<tr><td><code>signal.throwIfAborted()</code></td><td>lança o motivo se abortado</td><td>método</td></tr>
+<tr><td><code>AbortSignal.any([...])</code></td><td>um sinal que segue vários</td><td><code>AbortSignal</code></td></tr>
+<tr><td><code>AbortSignal.timeout(ms)</code></td><td>sinal que aborta sozinho no prazo</td><td><code>AbortSignal</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Sintoma</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>o trabalho termina mesmo cancelado</td><td>o ouvinte não mata o timer</td><td><code>clearTimeout</code> dentro do ouvinte</td></tr>
+<tr><td>o ouvinte nunca é chamado</td><td>registrado depois do <code>abort</code></td><td><code>throwIfAborted()</code> no começo</td></tr>
+<tr><td>cancelar duas vezes não faz efeito</td><td>o sinal é de uma vez só</td><td>um controller por pedido</td></tr>
+<tr><td><code>signal is undefined</code></td><td>a tarefa não recebeu o sinal</td><td>passar <code>controle.signal</code> na chamada</td></tr>
+<tr><td>o processo não termina</td><td>timer pendente depois do cancelamento</td><td><code>clearTimeout</code> / <code>clearInterval</code></td></tr>
+<tr><td>mensagem genérica na tela</td><td><code>abort()</code> sem motivo</td><td><code>abort(new Error('…'))</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Qual método confere o sinal e lança o motivo se ele já foi abortado?
+<code>signal.<input data-answer="throwIfAborted()|throwIfAborted">();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Como criar um sinal que aborta quando o botão do usuário ou o prazo dispararem?
+<code>const sinal = AbortSignal.<input data-answer="any([doUsuario.signal, doPrazo.signal])|any">;</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. O que <code>controle.abort()</code> faz com uma tarefa que nunca registrou ouvinte?</p>
+<label><input type="radio" name="q1"> Interrompe a tarefa no meio</label>
+<label><input type="radio" name="q1"> Lança um erro dentro da tarefa</label>
+<label><input type="radio" name="q1"> Nada: marca o sinal e avisa quem estiver escutando</label>
+<label><input type="radio" name="q1"> Mata o processo</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Para que serve <code>signal.throwIfAborted()</code> no começo da função?</p>
+<label><input type="radio" name="q2"> Para cancelar a tarefa depois de terminar</label>
+<label><input type="radio" name="q2"> Para descobrir um cancelamento que aconteceu antes do ouvinte existir</label>
+<label><input type="radio" name="q2"> Para limpar os ouvintes antigos</label>
+<label><input type="radio" name="q2"> Para reiniciar o sinal</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é a diferença entre <code>Promise.race</code> e <code>AbortController</code>?</p>
+<label><input type="radio" name="q3"> O <code>race</code> desiste de esperar; o sinal avisa a tarefa para parar</label>
+<label><input type="radio" name="q3"> O <code>race</code> cancela o timer e o sinal não</label>
+<label><input type="radio" name="q3"> Nenhuma: fazem a mesma coisa</label>
+<label><input type="radio" name="q3"> O sinal só funciona com <code>fetch</code></label>
+</div>
+
+<h2>Missão final: o botão que não estava ligado</h2>
+<p>O programa junta dois sinais num só — e depois aborta um controller que não está na lista. O prazo
+"estoura" e a consulta responde normalmente:</p>
+<div class="trynode" data-modo="js" data-goal="texto:desisti: tempo esgotado">
+<p class="try-task"><strong>Missão:</strong> troque <code>esquecido.abort(...)</code> por
+<code>doPrazo.abort(...)</code>. É o sinal do prazo que está dentro de <code>juntos</code>; o outro não avisa
+ninguém. A saída tem de terminar com <code>desisti: tempo esgotado</code>.</p>
+<pre class="net">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const doUsuario = new AbortController();
+const doPrazo = new AbortController();
+const juntos = AbortSignal.any([doUsuario.signal, doPrazo.signal]);
+
+const consultar = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('R$ 12,90'), 500);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  }, { once: true });
+});
+
+async function main() {
+  const consulta = consultar(juntos);
+  await espera(100);
+  const esquecido = new AbortController();
+  esquecido.abort(new Error('tempo esgotado'));
+  console.log('prazo estourou');
+  try {
+    console.log('preço: ' + await consulta);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+}
+main();
+</pre>
+<pre class="out">
+prazo estourou
+preço: R$ 12,90
+</pre>
+<pre class="solucao">
+const espera = (ms) =&gt; new Promise((ok) =&gt; setTimeout(ok, ms));
+
+const doUsuario = new AbortController();
+const doPrazo = new AbortController();
+const juntos = AbortSignal.any([doUsuario.signal, doPrazo.signal]);
+
+const consultar = (signal) =&gt; new Promise((ok, falha) =&gt; {
+  const relogio = setTimeout(() =&gt; ok('R$ 12,90'), 500);
+  signal.addEventListener('abort', () =&gt; {
+    clearTimeout(relogio);
+    falha(signal.reason);
+  }, { once: true });
+});
+
+async function main() {
+  const consulta = consultar(juntos);
+  await espera(100);
+  doPrazo.abort(new Error('tempo esgotado'));
+  console.log('prazo estourou');
+  try {
+    console.log('preço: ' + await consulta);
+  } catch (e) {
+    console.log('desisti: ' + e.message);
+  }
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>AbortController</code> é o botão; <code>signal</code> é o bilhete que você entrega às tarefas.</li>
+  <li><code>abort()</code> marca o sinal, guarda o motivo em <code>reason</code> e chama os ouvintes — uma vez
+  só, sem volta.</li>
+  <li>O sinal avisa; parar é trabalho de quem escuta: <code>clearTimeout</code>, <code>falha(signal.reason)</code>,
+  fechar o recurso.</li>
+  <li><code>signal.throwIfAborted()</code> na primeira linha resolve o cancelamento que aconteceu antes do
+  ouvinte.</li>
+  <li><code>AbortSignal.any([...])</code> junta botão e prazo num sinal só, e leva o motivo do primeiro que
+  disparar.</li>
+  <li><code>fetch(url, { signal })</code> cancela a requisição de verdade — e a caixa desta aula ignora o
+  sinal, então não estranhe o <code>200</code>.</li>
+  <li>Um controller por pedido, e sempre um motivo: <code>abort(new Error('Ana desistiu'))</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

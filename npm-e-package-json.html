@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>npm e package.json | Guia Node.js</title>
+<meta name="description" content="npm e package.json na loja da Ana: os campos da etiqueta, npm start e npm run dev, npm install com dependências, node_modules, npm init e como ler o pacote de dentro do programa.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>npm e <span class="hl">package.json</span></h1>
+<p class="intro">Toda noite a Ana fazia a mesma coisa: digitava <code>node app.js</code>, esperava,
+esquecia um argumento, digitava de novo. Um dia ela abriu o arquivo <code>package.json</code> que estava
+na pasta desde o começo e viu um JSON com <code>name</code>, <code>version</code> e um objeto
+<code>scripts</code> que dizia <code>"start": "node app.js"</code>. O sobrinho explicou em uma frase: “isso
+é a etiqueta da caixa; o npm lê a etiqueta”. A Ana ficou com duas perguntas — quem é npm e por que a
+etiqueta sabe o comando? — e esta aula é a resposta das duas, com a saída de cada comando embaixo.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que é o <code>package.json</code> e o que cada campo dele faz.</li>
+  <li>A diferença entre <code>npm start</code>, <code>npm run dev</code> e <code>node app.js</code>.</li>
+  <li>Como o <code>npm install</code> instala um pacote e o que ele grava no arquivo.</li>
+  <li>O que é a pasta <code>node_modules</code> — e por que ninguém edita nada lá dentro.</li>
+  <li>Como recriar as dependências de um projeto com <code>npm install</code> sem argumento.</li>
+  <li>O que o <code>npm init</code> escreve, e o que você precisa mudar depois.</li>
+  <li>Como ler o <code>package.json</code> de dentro do programa com <code>require</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: a etiqueta da caixa e o entregador</h2>
+<p>Pense na pasta da loja como uma <strong>caixa</strong> que vai de máquina em máquina. Em cima dela, uma
+etiqueta colada: o <code>package.json</code>. A etiqueta diz o nome do conteúdo
+(<code>loja-da-ana</code>), a versão (<code>1.0.0</code>), o que a caixa precisa comprar para funcionar
+(as <em>dependencies</em>) e os atalhos de quem já sabe usar a caixa (os <em>scripts</em>). Nada mais. Ela
+não guarda o programa: o programa está nos arquivos <code>.js</code>.</p>
+<p>O <strong>npm</strong> é o entregador. Ele lê a etiqueta, vai ao depósito da internet, traz o que está
+faltando e empilha tudo na pasta <code>node_modules</code>. Na volta, anota na etiqueta o que trouxe e em
+que versão — e é por isso que a etiqueta muda depois de cada instalação. O entregador também é quem
+executa os atalhos: <code>npm start</code> não é um comando do Node, é o entregador lendo a etiqueta e
+rodando a linha que está escrita ali.</p>
+<p>A terceira consequência fecha o raciocínio: <strong>a etiqueta não cozinha</strong>. Se o
+<code>package.json</code> diz <code>"start": "node app.js"</code>, quem executa continua sendo o
+<code>node</code>. O npm só poupa a digitação e garante que todo mundo que pegar a caixa use o mesmo
+comando. Um projeto que depende de você lembrar a linha certa é um projeto que quebra no dia em que você
+esquece.</p>
+
+<h2>1. O problema: os mesmos comandos, toda noite</h2>
+<p>O arquivo da loja já existe, e é pequeno o bastante para ser lido inteiro:</p>
+<pre class="term">$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT"
+}</pre>
+<p>Com a etiqueta no lugar, o comando da noite passa a ser uma palavra:</p>
+<pre class="term">$ npm start
+&gt; start
+&gt; node app.js
+
+Loja da Ana</pre>
+<p>As duas linhas com <code>&gt;</code> não são saída do programa: são o npm mostrando qual script ele
+escolheu e qual comando ele executou. É a única “mágica” do arquivo — de resto, o
+<code>node app.js</code> continua acontecendo, só que sem você digitar.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>name</code> e <code>version</code></dt>
+  <dd>Identidade da caixa: <code>loja-da-ana</code> na versão <code>1.0.0</code>. O nome vai em minúsculas
+  e sem espaço porque um dia pode virar pacote publicado; a versão segue três números, como a do Node.</dd>
+  <dt data-n="2"><code>main</code></dt>
+  <dd>O arquivo de entrada do projeto, <code>app.js</code>. Quem faz <code>require</code> na pasta (sem
+  dizer o arquivo) recebe o que esse arquivo exporta.</dd>
+  <dt data-n="3"><code>scripts</code></dt>
+  <dd>Os atalhos: <code>start</code>, <code>dev</code>, <code>test</code>. Cada um é um comando de terminal
+  guardado com nome. É o campo que você mais vai editar na vida.</dd>
+  <dt data-n="4"><code>description</code>, <code>author</code> e <code>license</code></dt>
+  <dd>Documentação da caixa. Não mudam o funcionamento; mudam o que a próxima pessoa entende em dez
+  segundos.</dd>
+</dl>
+
+<h2>2. <code>npm start</code>, <code>npm run</code> e o que está por trás</h2>
+<p>Dois scripts são especiais e dispensam a palavra <code>run</code>: <code>start</code> e
+<code>test</code>. Todos os outros precisam dela. O <code>dev</code> da Ana roda com recarga automática,
+que é a mesma opção <code>--watch</code> da aula anterior:</p>
+<pre class="term">$ npm run dev
+&gt; dev
+&gt; node --watch app.js
+
+Loja da Ana</pre>
+<p>Compare as três formas de fazer a mesma coisa, porque a diferença é o que o npm acrescenta:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Três jeitos de rodar o mesmo programa</caption>
+<thead>
+<tr><th>Comando</th><th>Quem executa</th><th>Vantagem</th><th>Problema</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node app.js</code></td><td>o Node, direto</td><td>funciona sem <code>package.json</code></td><td>você precisa lembrar do arquivo e das opções</td></tr>
+<tr><td><code>npm start</code></td><td>o npm, que chama o Node</td><td>o comando é o mesmo para todo mundo</td><td>duas linhas a mais na tela</td></tr>
+<tr><td><code>npm run dev</code></td><td>o npm, que chama o Node com <code>--watch</code></td><td>guarda opções compridas com um nome curto</td><td>só existe se estiver escrito</td></tr>
+</tbody>
+</table>
+</div>
+<p>É por isso que projeto de verdade não pede para você decorar a linha inteira, com todas as opções:
+pede <code>npm run dev</code>. O comando fica curto, a decisão fica registrada no arquivo e quem chega
+depois não precisa adivinhar.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:&gt; start;;texto:Loja da Ana">
+<p class="try-task"><strong>Missão:</strong> o terminal abaixo chama o Node direto, e assim ninguém sabe
+que o projeto tem um atalho. Troque o comando para rodar o programa pelo script <code>start</code> do
+<code>package.json</code> — a saída precisa mostrar a linha <code>&gt; start</code> e o
+<code>Loja da Ana</code>.</p>
+<pre class="net">
+node app.js
+</pre>
+<pre class="out">
+$ node app.js
+Loja da Ana
+</pre>
+<pre class="solucao">
+npm start
+</pre>
+</div>
+
+<h2>3. <code>npm install</code>: a etiqueta ganha dependências</h2>
+<p>Até aqui a loja só usou o que vem com o Node. Quando precisa de uma biblioteca de cor no terminal, a Ana
+instala <code>picocolors</code>:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ ls
+app.js  dados/  node_modules/  package.json
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0</pre>
+<p>Três coisas nasceram desse comando. O pacote foi baixado para <code>node_modules/</code>, a pasta nova
+que apareceu no <code>ls</code>. A etiqueta ganhou o campo <code>dependencies</code>. E o
+<code>npm ls</code> passou a listar a árvore do que está instalado, com a versão ao lado — é o comando que
+responde “o que tem aqui dentro?”.</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  ...
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  }
+}</pre>
+<p>O <code>^</code> na frente da versão é uma promessa: aceito a <code>1.0.0</code> e qualquer correção
+<code>1.x</code> mais nova, mas não a <code>2.0.0</code>. Isso permite receber conserto de falha sem
+quebrar o programa — e é o assunto de <a href="semver.html">Semver</a>, mais adiante. O <code>...</code>
+no lugar das linhas que não mudaram é abreviação de aula; no arquivo de verdade, os campos continuam
+todos lá.</p>
+<p>Com o pacote instalado, o programa pode usá-lo:</p>
+<pre class="term">$ cat &gt; app.js &lt;&lt; 'EOF'
+const pc = require('picocolors');
+console.log(pc.bold('Loja da Ana'));
+console.log(pc.green('3 produtos na prateleira'));
+EOF
+$ node app.js
+Loja da Ana
+3 produtos na prateleira</pre>
+<p>Aqui as cores não aparecem porque a saída da caixa é capturada como texto: o <code>picocolors</code>
+detecta que não há terminal colorido e entrega a mesma frase sem código de cor. No seu terminal, a
+primeira linha sai em negrito e a segunda em verde. O que importa é que o <code>require</code> achou o
+pacote — e é justamente isso que falha quando a instalação não aconteceu.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:picocolors@1.0.0">
+<p class="try-task"><strong>Missão:</strong> a pasta da loja está limpa, sem <code>node_modules</code>, e o
+<code>npm ls</code> não lista dependência nenhuma. Instale o <code>picocolors</code> e confirme com
+<code>npm ls</code> que ele aparece como <code>picocolors@1.0.0</code>.</p>
+<pre class="net">
+npm ls
+</pre>
+<pre class="out">
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+</pre>
+<pre class="solucao">
+npm install picocolors
+npm ls
+</pre>
+</div>
+
+<h2>4. <code>node_modules</code>: a pilha do entregador</h2>
+<p>A pasta <code>node_modules</code> é o depósito do entregador: um diretório por pacote, cada um com o
+próprio <code>package.json</code> e o próprio código. Duas regras resolvem 90% dos problemas:</p>
+<pre class="term">$ ls node_modules
+picocolors/
+$ ls node_modules/picocolors
+index.js  package.json</pre>
+<p>Primeira regra: <strong>não edite nada em <code>node_modules</code></strong>. Aquele código não é seu,
+volta puro na próxima instalação e some quando alguém roda <code>npm install</code> do zero. Segunda: a
+pasta não vai para o controle de versão — ela é reconstruída a partir da etiqueta. É por isso que o
+repositório do projeto guarda o código, o <code>package.json</code> e o <code>package-lock.json</code>
+(que registra a versão exata de tudo o que foi instalado) e nenhuma <code>node_modules</code>.</p>
+<p>E a consequência prática da etiqueta ser a lista de compras: para reconstruir o projeto em outra
+máquina, você não copia <code>node_modules</code>. Copia o código, a etiqueta, e roda o comando sem
+argumento:</p>
+<pre class="term">$ npm install
+up to date, audited 2 packages in 412ms
+
+found 0 vulnerabilities</pre>
+<p><code>up to date</code> é o npm dizendo que conferiu a etiqueta e que já está tudo lá. Numa máquina nova
+a mensagem seria <code>added N packages</code>, com o mesmo efeito: o que a etiqueta pede, ele instala;
+nada além.</p>
+
+<h2>5. <code>npm init</code>: a etiqueta em branco</h2>
+<p>Projeto sem etiqueta também funciona — até alguém precisar dos atalhos. O <code>npm init</code> escreve
+uma etiqueta mínima na pasta atual:</p>
+<pre class="term">$ npm init
+Wrote to /home/ana/loja/package.json:
+
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}</pre>
+<p>Repare no que ele <em>não</em> sabe: o <code>main</code> aponta para <code>index.js</code>, que talvez
+não exista; o <code>test</code> é um aviso de que não há teste; e o <code>start</code> da loja não está
+lá. O <code>npm init</code> entrega o formulário em branco, não o formulário preenchido — editar o arquivo
+depois é parte do trabalho, e é a única edição de <code>package.json</code> que se faz à mão com
+tranquilidade.</p>
+<p>Vale saber o que muda no dia a dia: com <code>"type": "module"</code>, os arquivos <code>.js</code>
+passam a ser tratados como módulos ES (<code>import</code>), e não como CommonJS
+(<code>require</code>). É um campo só, e ele muda a leitura de todos os arquivos da pasta — por isso o
+guia deixa esse assunto para <a href="esm.html">Módulos ES</a>.</p>
+
+<h2>6. A etiqueta vista de dentro do programa</h2>
+<p>O <code>package.json</code> é JSON, e JSON o Node lê como qualquer outro arquivo. Em vez de abrir e
+copiar o nome à mão, o programa pode perguntar:</p>
+<pre class="term">const pacote = require('./package.json');
+console.log(pacote.name);
+console.log(pacote.version);
+console.log(pacote.scripts);
+
+$ node app.js
+loja-da-ana
+1.0.0
+{ start: 'node app.js', dev: 'node --watch app.js', test: 'node --test' }</pre>
+<p>Três linhas e nenhuma surpresa: <code>require</code> de um <code>.json</code> devolve o objeto já
+interpretado, com os mesmos campos que o <code>cat</code> mostrava. É assim que um programa descobre a
+própria versão para imprimir num relatório, ou lê o <code>name</code> para montar o caminho de um
+arquivo de log. O caminho <code>'./package.json'</code> é relativo à pasta do arquivo do programa, não à
+pasta do terminal — detalhe que a aula <a href="caminhos.html">Caminhos</a> explica com calma.</p>
+<p>E há um limite que vale registrar: o objeto vem <strong>congelado</strong> na primeira leitura. Se o
+programa alterar o arquivo em disco depois, o valor em memória não muda. Quem precisa reler usa
+<code>fs.readFileSync</code> com <code>JSON.parse</code>, como em
+<a href="json-no-disco.html">JSON no disco</a>.</p>
+
+<h2>Formas diferentes de rodar e instalar</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que você quer → o comando</caption>
+<thead>
+<tr><th>Você quer</th><th>Comando</th><th>O que acontece</th></tr>
+</thead>
+<tbody>
+<tr><td>rodar o programa principal</td><td><code>npm start</code></td><td>executa o script <code>start</code>; se não existir, o npm tenta <code>node server.js</code></td></tr>
+<tr><td>rodar um script com nome</td><td><code>npm run dev</code></td><td>executa a linha escrita em <code>scripts.dev</code></td></tr>
+<tr><td>rodar os testes</td><td><code>npm test</code></td><td>atalho para o script <code>test</code></td></tr>
+<tr><td>instalar um pacote e anotar</td><td><code>npm install picocolors</code></td><td>baixa, cria <code>node_modules</code>, grava em <code>dependencies</code></td></tr>
+<tr><td>restaurar tudo da etiqueta</td><td><code>npm install</code></td><td>lê <code>dependencies</code> e instala o que falta</td></tr>
+<tr><td>criar a etiqueta do zero</td><td><code>npm init</code></td><td>escreve um <code>package.json</code> mínimo</td></tr>
+</tbody>
+</table>
+</div>
+<p>Um aviso de honestidade sobre a caixa: ela roda <code>node</code>, <code>npm start</code>,
+<code>npm run</code>, <code>npm install</code>, <code>npm ls</code> e <code>npm init</code>, mas não
+executa <code>node --test</code> por dentro do script <code>test</code> — o script aparece, o relatório de
+testes não. No seu terminal, <code>npm test</code> mostra o resultado; na caixa, use o
+<code>npm run dev</code> para ver um script rodando de verdade.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o pacote não foi instalado</strong>
+<p>A Ana copiou o código de um exemplo que usava <code>picocolors</code> e esqueceu o
+<code>npm install</code>:</p>
+<pre class="term">const pc = require('picocolors');
+console.log(pc.bold('Loja da Ana'));
+
+$ node app.js
+Error: Cannot find module 'picocolors'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>Cannot find module</code> com o nome do pacote quer dizer “procurei em <code>node_modules</code> e
+não achei”. O <code>Require stack</code> mostra de onde veio o pedido. <strong>Como consertar:</strong>
+<code>npm install picocolors</code> na pasta do projeto — e confira com <code>npm ls</code> se ele
+apareceu.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o script não existe</strong>
+<p>O tutorial mandava rodar <code>npm run build</code> e a loja não tem build nenhum:</p>
+<pre class="term">$ npm run build
+npm error Missing script: "build"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run</pre>
+<p>A mensagem é literal: falta o script <code>build</code>, e o próprio npm ensina como ver a lista.
+<strong>Como consertar:</strong> abra o <code>package.json</code> e veja os nomes em
+<code>scripts</code> — na loja são <code>start</code>, <code>dev</code> e <code>test</code>. Se o build é
+mesmo necessário, ele precisa ser escrito antes de ser chamado.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>npm run</code> sem dizer qual script</strong>
+<p>Faltou o nome, e o npm não adivinha:</p>
+<pre class="term">$ npm run
+npm error Missing script: "undefined"
+npm error
+npm error To see a list of scripts, run:
+npm error   npm run</pre>
+<p>O <code>"undefined"</code> no lugar do nome é o npm mostrando que recebeu “nada” — em JavaScript,
+“nada” vira <code>undefined</code>. <strong>Como consertar:</strong> <code>npm run dev</code>, com o nome
+do script logo depois de <code>run</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o pacote não existe no registro</strong>
+<p>O nome pode estar errado, ou o pacote pode não existir:</p>
+<pre class="term">$ npm install lodash
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/lodash - Not found
+npm error 404
+npm error 404  'lodash@*' is not in this registry.</pre>
+<p><code>E404</code> é “o registro não tem esse nome”. Na caixa do guia isso também acontece com pacotes
+que existem e não foram incluídos no laboratório — só <code>picocolors</code> e <code>ms</code> instalam
+aqui. <strong>Como consertar:</strong> confira a grafia no site do npm, e lembre que a caixa não é o
+registro inteiro: no seu terminal, <code>lodash</code> instala normalmente.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos do <code>package.json</code></caption>
+<thead>
+<tr><th>Campo</th><th>Para que serve</th><th>Exemplo na loja</th></tr>
+</thead>
+<tbody>
+<tr><td><code>name</code></td><td>nome do projeto, em minúsculas e sem espaço</td><td><code>loja-da-ana</code></td></tr>
+<tr><td><code>version</code></td><td>versão do projeto, em três números</td><td><code>1.0.0</code></td></tr>
+<tr><td><code>main</code></td><td>arquivo de entrada</td><td><code>app.js</code></td></tr>
+<tr><td><code>scripts</code></td><td>atalhos de comando com nome</td><td><code>start</code>, <code>dev</code>, <code>test</code></td></tr>
+<tr><td><code>dependencies</code></td><td>pacotes que o programa precisa para rodar</td><td><code>picocolors</code>, <code>ms</code></td></tr>
+<tr><td><code>devDependencies</code></td><td>pacotes usados só para desenvolver e testar</td><td>ferramentas de teste</td></tr>
+<tr><td><code>type</code></td><td><code>module</code> lê <code>.js</code> como módulo ES; sem ele, CommonJS</td><td>não usado na loja</td></tr>
+<tr><td><code>license</code></td><td>o que os outros podem fazer com o código</td><td><code>MIT</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos do npm desta aula</caption>
+<thead>
+<tr><th>Comando</th><th>Saída no laboratório</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm --version</code></td><td><code>10.2.4</code></td><td>conferir o npm instalado</td></tr>
+<tr><td><code>npm start</code></td><td><code>&gt; start</code> e <code>Loja da Ana</code></td><td>rodar o script <code>start</code></td></tr>
+<tr><td><code>npm run dev</code></td><td><code>&gt; dev</code> e <code>Loja da Ana</code></td><td>rodar um script com nome</td></tr>
+<tr><td><code>npm install picocolors</code></td><td><code>added 1 package, and audited 2 packages in 428ms</code></td><td>instalar e anotar a dependência</td></tr>
+<tr><td><code>npm install</code></td><td><code>up to date, audited 2 packages in 412ms</code></td><td>restaurar o que a etiqueta pede</td></tr>
+<tr><td><code>npm ls</code></td><td><code>loja-da-ana@1.0.0 /home/ana/loja</code> e a árvore</td><td>ver o que está instalado</td></tr>
+<tr><td><code>npm init</code></td><td><code>Wrote to /home/ana/loja/package.json:</code></td><td>criar a etiqueta mínima</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'picocolors'</code></td><td>o pacote não está em <code>node_modules</code></td><td><code>npm install picocolors</code></td></tr>
+<tr><td><code>npm error Missing script: "build"</code></td><td>o nome não existe em <code>scripts</code></td><td>abrir o arquivo e usar um nome de lá</td></tr>
+<tr><td><code>npm error Missing script: "undefined"</code></td><td><code>npm run</code> sem o nome do script</td><td><code>npm run dev</code></td></tr>
+<tr><td><code>npm error code E404</code></td><td>nome errado, pacote inexistente ou fora do laboratório</td><td>conferir a grafia no npm</td></tr>
+<tr><td><code>npm start</code> não faz nada</td><td>o campo <code>start</code> não está em <code>scripts</code></td><td>escrever a linha no <code>package.json</code></td></tr>
+<tr><td>a versão instalada mudou sozinha</td><td>o <code>^</code> autoriza correções <code>1.x</code></td><td><code>npm ls</code> e, se precisar, versão exata</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Para rodar o script chamado <code>dev</code>:
+<code>$ npm <input data-answer="run"> dev</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Para instalar um pacote e deixá-lo anotado em <code>dependencies</code>:
+<code>$ npm <input data-answer="install|i"> picocolors</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Para que serve o <code>package.json</code>?</p>
+<label><input type="radio" name="q1"> Para guardar o código do programa</label>
+<label><input type="radio" name="q1"> Para substituir o Node na execução</label>
+<label><input type="radio" name="q1"> Para descrever o projeto: nome, versão, dependências e scripts</label>
+<label><input type="radio" name="q1"> Para registrar as variáveis de ambiente da máquina</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. O que <code>npm install</code> sem argumento faz?</p>
+<label><input type="radio" name="q2"> Instala a versão mais nova de todos os pacotes do mundo</label>
+<label><input type="radio" name="q2"> Lê as dependências da etiqueta e instala o que falta</label>
+<label><input type="radio" name="q2"> Apaga a pasta <code>node_modules</code></label>
+<label><input type="radio" name="q2"> Cria um <code>package.json</code> novo</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. O que o <code>^</code> em <code>"^1.0.0"</code> autoriza?</p>
+<label><input type="radio" name="q3"> Só exatamente a <code>1.0.0</code></label>
+<label><input type="radio" name="q3"> Qualquer versão, inclusive a <code>2.0.0</code></label>
+<label><input type="radio" name="q3"> Nenhuma atualização, nunca</label>
+<label><input type="radio" name="q3"> Correções e melhorias da mesma versão principal, <code>1.x</code></label>
+</div>
+
+<h2>Missão final: o programa que sabe a própria versão</h2>
+<p>O relatório que a Ana manda para o contador precisa dizer qual versão da loja gerou o arquivo. A
+informação está na etiqueta, e o programa abaixo só despeja o objeto inteiro. Transforme em uma linha
+legível.</p>
+<div class="trynode" data-modo="js" data-goal="texto:loja-da-ana v1.0.0">
+<p class="try-task"><strong>Missão:</strong> use <code>require('./package.json')</code> e imprima
+<code>loja-da-ana v1.0.0</code>, com o <code>name</code>, um espaço, a letra <code>v</code> e o
+<code>version</code>.</p>
+<pre class="net">
+const pacote = require('./package.json');
+console.log(pacote);
+</pre>
+<pre class="out">
+{
+  name: 'loja-da-ana',
+  version: '1.0.0',
+  description: 'A loja da Ana, em Node.js',
+  main: 'app.js',
+  scripts: { start: 'node app.js', dev: 'node --watch app.js', test: 'node --test' },
+  keywords: [],
+  author: 'Ana',
+  license: 'MIT'
+}
+</pre>
+<pre class="solucao">
+const pacote = require('./package.json');
+console.log(pacote.name + ' v' + pacote.version);
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>O <code>package.json</code> é a etiqueta do projeto: nome, versão, entrada, dependências e scripts.</li>
+  <li><code>npm start</code> e <code>npm test</code> dispensam o <code>run</code>; os outros scripts pedem <code>npm run nome</code>.</li>
+  <li><code>npm install pacote</code> baixa para <code>node_modules</code> e anota a versão em <code>dependencies</code> com um <code>^</code>.</li>
+  <li><code>npm install</code> sem argumento reconstrói o projeto a partir da etiqueta — por isso <code>node_modules</code> não se copia.</li>
+  <li>Nada dentro de <code>node_modules</code> se edita: a pasta é do npm e volta pura na próxima instalação.</li>
+  <li><code>npm init</code> escreve uma etiqueta mínima com <code>main</code> e <code>test</code> genéricos; o resto é edição sua.</li>
+  <li><code>require('./package.json')</code> devolve o objeto do projeto, útil para imprimir a própria versão.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

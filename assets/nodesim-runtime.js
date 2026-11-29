@@ -448,7 +448,13 @@
       writeFileSync: function (p, conteudo, opcoes) {
         var alvo = norm(p, CWD);
         if (ehDir(alvo)) throw erroNode("EISDIR", "open", alvo);
-        if (opcoes && opcoes.flag === "a") {
+        var flag = typeof opcoes === "string" ? opcoes : (opcoes && opcoes.flag) || "w";
+        /* A pasta tem de existir: o Node não cria diretório no meio do caminho (dá ENOENT).
+         * E as flags que o guia ensina precisam valer: w (padrão), a, wx, ax. */
+        var pai = alvo.replace(/\/[^/]*$/, "") || "/";
+        if (pai !== alvo && !ehDir(pai)) throw erroNode("ENOENT", "open", alvo);
+        if ((flag === "wx" || flag === "ax") && existe(alvo)) throw erroNode("EEXIST", "open", alvo);
+        if (flag === "a" || flag === "ax") {
           var atual = existe(alvo) ? dadosDiretos(alvo) : B.from("");
           gravar(alvo, B.concat([atual, B.from(String(conteudo))]));
         } else gravar(alvo, typeof conteudo === "string" ? conteudo : B.from(conteudo));
@@ -817,9 +823,24 @@
 
     /* ------------------------------ módulos ------------------------------ */
     var pathMod = {
+      /* path.join normaliza "." e ".." (path.join('/a', 'b', '..') = '/a'). A versão antiga só
+       * colava as partes, e a aula de caminhos mostrava saída que o Node não dá. */
       join: function () {
         var partes = Array.prototype.slice.call(arguments).filter(Boolean).map(String);
-        return partes.join("/").replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+        if (!partes.length) return ".";
+        var absoluto = partes[0].charAt(0) === "/";
+        var pilha = [];
+        partes.join("/").split("/").forEach(function (x) {
+          if (!x || x === ".") return;
+          if (x === "..") {
+            if (pilha.length && pilha[pilha.length - 1] !== "..") pilha.pop();
+            else if (!absoluto) pilha.push("..");
+            return;
+          }
+          pilha.push(x);
+        });
+        var r = pilha.join("/");
+        return absoluto ? "/" + r : (r || ".");
       },
       resolve: function () {
         var partes = Array.prototype.slice.call(arguments);
@@ -1392,7 +1413,16 @@
       return { saida: pedacos.join(""), erros: erros, codigo: codigoSaida };
     }
 
+    /* Rejeição de promessa sem catch: o Node imprime "UnhandledPromiseRejection" e encerra.
+     * Sem isso, o erro escapava pelo host e levava junto o caminho da máquina na pilha. */
+    function registrarRejeicao(motivo) {
+      var msg = motivo && motivo.message ? motivo.name + ": " + motivo.message : String(motivo);
+      escrever("UnhandledPromiseRejection: " + msg + "\n", "err");
+      codigoSaida = 1;
+    }
+
     return {
+      registrarRejeicao: registrarRejeicao,
       projeto: projeto, servidores: servidores,
       executarCodigo: executarCodigo, executarArquivo: executarArquivo,
       despachar: despachar, estado: function () { return { saida: pedacos.join(""), erros: erros, codigo: codigoSaida }; }
@@ -1403,6 +1433,8 @@
   function criarProjeto() {
     var p = novoFS();
     p.semear({
+      "/tmp": "",
+      "/home/ana": "",
       "/home/ana/loja": "",
       "/home/ana/loja/package.json": JSON.stringify({
         name: "loja-da-ana",

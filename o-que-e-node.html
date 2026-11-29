@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>O que é o Node | Guia Node.js</title>
+<meta name="description" content="O que é o Node.js e o que ele não é: o mesmo JavaScript do navegador rodando fora dele, com acesso ao disco — sem document, window ou alert. Com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>O que é o <span class="hl">Node</span></h1>
+<p class="intro">A Ana guarda o estoque da loja numa planilha e, toda noite, copia os números para um
+caderno. Foi o sobrinho dela quem disse a frase que começou tudo: “isso se resolve com Node”. A Ana achou
+que Node fosse um site, ou um programa de planilha, ou uma linguagem nova — e passou a tarde tentando
+descobrir qual dos três. No fim, fez o que qualquer pessoa faria: pegou o código que já funcionava na
+página da loja, salvou num arquivo e rodou <code>node app.js</code>. A resposta foi
+<code>ReferenceError: document is not defined</code>. Esta aula é sobre por que esse erro é a melhor
+notícia do dia: ele mostra, com precisão, o que o Node é e o que ele não é.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o Node é: o JavaScript que você já conhece, rodando fora do navegador.</li>
+  <li>Por que <code>document</code>, <code>window</code> e <code>alert</code> não existem ali — e o que aparece no lugar.</li>
+  <li>O que o Node ganha em troca: o disco, o relógio do sistema e a rede.</li>
+  <li>Que Node não é linguagem, não é framework e não é um programa com janela.</li>
+  <li>O que é o V8, o motor que executa o JavaScript nos dois lugares.</li>
+  <li>Os três jeitos de rodar código: um arquivo, <code>-e</code> e o terminal interativo.</li>
+  <li>Como ler o erro que separa “código de navegador” de “código de Node”.</li>
+</ul>
+</div>
+
+<h2>A ideia: a cozinha sem o salão</h2>
+<p>Pense na página da loja da Ana como um <strong>restaurante</strong>. No salão ficam as mesas, os
+cartazes, o cardápio na parede e os clientes — no navegador, isso é o HTML, o CSS e o
+<code>document</code>. Na cozinha fica o cozinheiro, que sabe as receitas de cor. As receitas são o
+JavaScript: <code>if</code>, <code>for</code>, funções, arrays. O cozinheiro é o <strong>V8</strong>, o
+motor que executa JavaScript e que mora dentro do Chrome há mais de dez anos.</p>
+<p>O Node pega esse mesmo cozinheiro e o coloca numa cozinha <em>sem salão</em>. Não há mesas para
+arrumar: se a receita disser “ponha o prato na mesa 3”, não dá — não existe mesa 3. Mas há uma
+<strong>despensa</strong> (o disco), um <strong>telefone</strong> (a rede) e um <strong>relógio</strong>
+(os temporizadores). O navegador esconde a despensa do programador de propósito: um site não pode sair
+lendo os arquivos do computador de quem visita. Já um programa que roda na máquina da Ana pode — e é
+exatamente para isso que ela quer o Node.</p>
+<p>Então “Node” não é uma linguagem nova, nem um framework, nem um programa com botões. É um
+<strong>lugar para o JavaScript rodar</strong> mais um conjunto de ferramentas que esse lugar oferece. Duas
+consequências caem daí, e o resto da aula é provar as duas com código: o código de navegador quebra, e o
+código que mexe em arquivo funciona.</p>
+
+<h2>1. O problema: o código que só funciona com uma página aberta</h2>
+<p>O programa que a Ana copiou da página da loja começava lendo o título da aba. No navegador,
+funcionava; no terminal, não.</p>
+<pre class="term">const titulo = document.title;
+console.log('Titulo da pagina: ' + titulo);
+
+$ node app.js
+ReferenceError: document is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:16)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+    « as linhas internas do Node foram cortadas</pre>
+<p>Leia a mensagem devagar, porque ela é curta e diz tudo: <code>document</code> não está
+<strong>definido</strong>. Não é um erro de sintaxe, não é uma versão errada do Node e não é falta de
+instalar nada. <code>document</code> é um objeto que o navegador cria quando abre uma página; sem página,
+não há objeto. O nome simplesmente não existe naquele programa.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>node</code></dt>
+  <dd>O programa que executa o arquivo. Ele não compila nada em disco: lê o arquivo, entrega o texto ao
+  V8 e roda. É o mesmo comando que você vai digitar cem vezes nesta semana.</dd>
+  <dt data-n="2"><code>app.js</code></dt>
+  <dd>O arquivo, com caminho <strong>relativo à pasta onde você digitou o comando</strong>. Aqui a pasta
+  é <code>/home/ana/loja</code>; o caminho completo aparece na linha do erro, mais abaixo.</dd>
+  <dt data-n="3"><code>ReferenceError</code></dt>
+  <dd>“Usei um nome que não existe.” É o erro mais comum de quem chega do navegador, e quase sempre o
+  nome é <code>document</code>, <code>window</code>, <code>alert</code> ou <code>localStorage</code>.</dd>
+  <dt data-n="4"><code>/home/ana/loja/app.js:3:16</code></dt>
+  <dd>Arquivo, linha e coluna onde o erro estourou. A linha 3 é a primeira do seu programa — o Node conta
+  duas linhas de preparação antes dela, e é por isso que a conta nunca bate exatamente com o editor.</dd>
+</dl>
+
+<h2>2. O que o Node faz no lugar: conversa com o disco</h2>
+<p>Sem o navegador, o programa ganha o que o navegador nunca deu: acesso direto aos arquivos da máquina.
+O arquivo <code>dados/produtos.json</code> já está na pasta do projeto, com os três produtos da Ana.</p>
+<pre class="term">const fs = require('node:fs');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+for (const p of produtos) {
+  console.log(p.nome + ': ' + p.estoque + ' unidades');
+}
+
+$ node app.js
+Caneca: 12 unidades
+Camiseta: 5 unidades
+Chaveiro: 40 unidades</pre>
+<p>Aquela primeira linha é a diferença toda: <code>require('node:fs')</code> carrega o módulo de arquivos
+que <strong>vem embutido</strong> no Node. No navegador, esse módulo não existe — e não existe por
+segurança, não por esquecimento: uma página aberta no computador de um cliente não pode ler o
+<code>.pdf</code> da pasta dele. Aqui, o programa roda na máquina da Ana, a pedido da Ana, e o arquivo é
+dela.</p>
+<p>Repare também no que <em>não</em> mudou: o <code>for</code> é o <code>for</code> de sempre, o
+<code>console.log</code> é o mesmo, o <code>JSON.parse</code> é o mesmo. O Node não pediu que a Ana
+aprendesse outra linguagem para abrir um arquivo. Ele só entregou a ferramenta que faltava. Se você
+quiser ver essa leitura com calma, ela é a aula <a href="ler-arquivo.html">Ler um arquivo</a>, mais
+adiante no guia.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:3 produtos">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo é código de navegador e morre no Node com
+<code>ReferenceError</code>. Troque a leitura do título da página pela leitura do arquivo
+<code>dados/produtos.json</code> e imprima só <code>3 produtos</code>, contando os itens do array.</p>
+<pre class="net">
+console.log(document.title);
+</pre>
+<pre class="out">
+ReferenceError: document is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+console.log(produtos.length + ' produtos');
+</pre>
+</div>
+
+<h2>3. O que ele não tem — e por que isso não é um defeito</h2>
+<p>A segunda metade da resposta é feita de ausências. O jeito mais rápido de vê-las é perguntar ao
+próprio programa se cada nome existe.</p>
+<pre class="term">console.log(typeof document);
+console.log(typeof window);
+console.log(typeof process);
+
+$ node app.js
+undefined
+undefined
+object</pre>
+<p>Dois <code>undefined</code> e um <code>object</code> resumem a mudança de endereço. <code>document</code>
+e <code>window</code> não existem porque não há página; <code>process</code> existe porque há um
+<strong>processo</strong> — o programa em execução, com o seu número, a sua pasta de trabalho e as suas
+variáveis de ambiente. É a troca que o Node faz: sai a página, entra o processo.</p>
+<pre class="term">alert('Loja da Ana');
+
+$ node app.js
+ReferenceError: alert is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:1)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>alert</code> é uma janela do navegador, e o Node não tem janela — nem para desenhar uma caixa de
+diálogo, nem para desenhar um gráfico, nem para mostrar uma cor. Isso confunde no começo, porque parece
+que o Node é “menos”. É o contrário: sem tela, o mesmo programa roda onde não há tela nenhuma, como um
+servidor num armário de hospedagem, às três da manhã, sem ninguém olhando. O que substitui
+<code>alert</code> é o <code>console.log</code>; o que substitui a página é o arquivo.</p>
+
+<h2>4. A linguagem continua sendo a mesma</h2>
+<p>Nada do que a Ana aprendeu sobre JavaScript fica para trás. Arrow function, <code>map</code>,
+template string: tudo roda igual, porque quem executa continua sendo o V8.</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+const maiusculos = produtos.map((p) =&gt; p.toUpperCase());
+console.log(maiusculos.join(' | '));
+console.log(`Total de itens: ${produtos.length}`);
+
+$ node app.js
+CANECA | CAMISETA | CHAVEIRO
+Total de itens: 3</pre>
+<p>Vale fixar as três peças que costumam ser confundidas. <strong>JavaScript</strong> é a linguagem: a
+sintaxe, as regras, o <code>for</code>. <strong>V8</strong> é o motor que lê essa linguagem e executa — o
+mesmo dentro do Chrome e dentro do Node. <strong>Node</strong> é o motor mais um conjunto de módulos e um
+laço de eventos que fazem o programa esperar sem travar. Quando alguém diz “programo em Node”, está
+dizendo “programo JavaScript nesta cozinha”.</p>
+<p>Uma consequência prática: você não precisa de Node para aprender a linguagem, e não precisa de
+navegador para rodar o que aprendeu. A mesma função que soma o carrinho na página soma o estoque no
+terminal.</p>
+
+<h2>5. Não é linguagem, não é framework: é um programa</h2>
+<p>A prova mais simples de que Node é um programa instalado é pedir a versão dele — e a do npm, que vem
+junto.</p>
+<pre class="term">$ node --version
+v20.11.1
+$ npm --version
+10.2.4
+$ node app.js
+Loja da Ana</pre>
+<p><code>node</code> responde como qualquer outro programa de terminal: com a versão, quando você
+pergunta; rodando o arquivo, quando você aponta um. A versão acima é a do laboratório do guia — o Node 20
+—, e a sua pode ser mais nova sem problema. O que não muda é o formato: <code>v</code> na frente do
+número, três partes separadas por ponto. A aula <a href="instalar-node.html">Instalar o Node</a> mostra
+como chegar nesse mesmo <code>v20</code> numa máquina nova.</p>
+<p><code>npm</code> é o <strong>gerenciador de pacotes</strong> que instala junto: é ele que baixa
+bibliotecas de terceiros e guarda a lista do que o projeto usa. Ele não faz parte da linguagem e nem
+sempre é necessário; um programa que só lê arquivo, como o da Ana, funciona sem baixar nada. O
+<code>10.2.4</code> é a versão do npm que acompanha o Node 20.</p>
+
+<h2>6. Quem chama o Node é o terminal</h2>
+<p>Há dois atalhos que economizam arquivo. O primeiro avalia uma expressão direto na linha de comando; o
+segundo abre uma sessão interativa, sem arquivo nenhum.</p>
+<pre class="term">$ node -e "console.log('Loja da Ana')"
+Loja da Ana
+$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; </pre>
+<p>O <code>-e</code> quer dizer <em>evaluate</em>: o texto entre aspas é o programa inteiro. Serve para
+uma conta, um teste rápido, uma linha que você quer ver antes de escrever o arquivo. Já o
+<code>node</code> sozinho não roda nada: ele abre o <strong>REPL</strong>, um terminal que lê uma linha,
+executa, mostra o resultado e volta a esperar — o <code>&gt;</code> no fim é o convite. A aula
+<a href="repl.html">O REPL</a> é toda sobre isso, e o primeiro script de verdade vem em
+<a href="primeiro-script.html">O primeiro script</a>.</p>
+<p>Nesta caixa o <code>&gt;</code> não fica esperando: a transcrição termina ali. No seu terminal, ele
+espera a próxima linha — e é por isso que a sessão “trava” quando você esquece de sair dela.</p>
+
+<h2>Formas diferentes de rodar o mesmo código</h2>
+<p>As três primeiras formas rodam exatamente o mesmo JavaScript. A escolha depende de quanto código você
+tem na mão e de quanto tempo vai viver.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quatro jeitos de entregar código ao Node</caption>
+<thead>
+<tr><th>Forma</th><th>O que você digita</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td>arquivo</td><td><code>node app.js</code></td><td>o programa de verdade, que fica salvo e roda de novo amanhã</td></tr>
+<tr><td>uma linha</td><td><code>node -e "console.log(2 + 3)"</code></td><td>testar uma expressão sem criar arquivo</td></tr>
+<tr><td>sessão</td><td><code>node</code></td><td>experimentar muitas coisas seguidas, vendo o resultado de cada uma</td></tr>
+<tr><td>script do projeto</td><td><code>npm start</code></td><td>rodar o comando que o projeto já definiu no <code>package.json</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Repare que só a última depende de existir um <code>package.json</code>; as outras três funcionam em
+qualquer pasta. E repare também que nenhuma delas abre uma janela: se o programa precisa mostrar alguma
+coisa, ele escreve no terminal, como o <code>console.log</code> faz desde a primeira aula.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o costume do navegador, agora com <code>window</code></strong>
+<p>A Ana trocou <code>document</code> por <code>window</code>, achando que o problema era o nome. Era o
+mesmo problema:</p>
+<pre class="term">console.log(window.location.href);
+
+$ node app.js
+ReferenceError: window is not defined
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:13)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Qualquer nome que só existe na página dá esse erro: <code>window</code>, <code>document</code>,
+<code>alert</code>, <code>localStorage</code>, <code>navigator</code>. <strong>Como consertar:</strong>
+troque a pergunta “qual é o endereço da página?” pela pergunta que faz sentido no terminal — “em que
+pasta eu estou?” —, que em Node se responde com <code>process.cwd()</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o comando é <code>node</code>, não <code>node.js</code></strong>
+<p>O nome do arquivo tem ponto, o do programa não. Digitar o programa com extensão é um tropeço comum
+depois de um dia inteiro escrevendo arquivos:</p>
+<pre class="term">$ node.js app.js
+node.js: command not found</pre>
+<p>A mensagem não fala de Node: é o <em>shell</em> dizendo que não conhece nenhum programa chamado
+<code>node.js</code>. <strong>Como consertar:</strong> digite <code>node</code> e passe o
+<code>.js</code> só no arquivo. E se até <code>node</code> responder
+<code>command not found</code>, aí o Node não está instalado — ou está fora do PATH (aula
+<a href="instalar-node.html">Instalar o Node</a>).</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o arquivo não está na pasta em que você digitou</strong>
+<p>O erro parece dizer que o Node está quebrado, mas o caminho na mensagem conta a história:</p>
+<pre class="term">$ node ola.js
+node:internal/modules/cjs/loader:1147
+      throw err;
+      ^
+
+Error: Cannot find module '/home/ana/loja/ola.js'
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1144:15)
+    at Module._load (node:internal/modules/cjs/loader:990:27)
+    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:12) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: []
+}</pre>
+<p>O Node procurou <code>/home/ana/loja/ola.js</code> porque foi de <code>/home/ana/loja</code> que o
+comando saiu. O arquivo da Ana tinha outro nome. <strong>Como consertar:</strong> confira o nome com
+<code>ls</code> antes de acusar o Node — o caminho completo que a mensagem mostra é a prova de onde ele
+procurou.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o terminal parou em <code>&gt;</code> e não volta</strong>
+<p>Não é erro, e é o que mais assusta. O comando <code>node</code> sem arquivo abre uma sessão
+interativa e fica esperando:</p>
+<pre class="term">$ node
+Welcome to Node.js 20.11.1.
+Type ".help" for more information.
+&gt; </pre>
+<p>Aquele <code>&gt;</code> é o prompt do REPL, não o do shell. Tudo o que você digitar ali é JavaScript,
+não comando de terminal: <code>ls</code> vira <code>ReferenceError: ls is not defined</code>.
+<strong>Como consertar:</strong> digite <code>.exit</code> ou aperte Ctrl+D para voltar ao
+<code>$</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que existe no navegador e no Node</caption>
+<thead>
+<tr><th>Nome</th><th>Navegador</th><th>Node</th><th>O que é</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log</code></td><td>sim</td><td>sim</td><td>escrever no terminal / no console do navegador</td></tr>
+<tr><td><code>document</code></td><td>sim</td><td>não</td><td>a página: HTML virado objeto</td></tr>
+<tr><td><code>window</code></td><td>sim</td><td>não</td><td>a janela e o objeto global do navegador</td></tr>
+<tr><td><code>alert</code></td><td>sim</td><td>não</td><td>a caixinha de aviso</td></tr>
+<tr><td><code>process</code></td><td>não</td><td>sim</td><td>o programa em execução: pasta, versão, argumentos</td></tr>
+<tr><td><code>fs</code></td><td>não</td><td>sim</td><td>ler e gravar arquivos do disco</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os comandos desta aula</caption>
+<thead>
+<tr><th>Comando</th><th>Faz</th><th>Saída vista no laboratório</th></tr>
+</thead>
+<tbody>
+<tr><td><code>node app.js</code></td><td>executa o arquivo</td><td><code>Loja da Ana</code></td></tr>
+<tr><td><code>node --version</code></td><td>versão do Node</td><td><code>v20.11.1</code></td></tr>
+<tr><td><code>npm --version</code></td><td>versão do npm</td><td><code>10.2.4</code></td></tr>
+<tr><td><code>node -e "console.log('Loja da Ana')"</code></td><td>executa o código sem arquivo</td><td><code>Loja da Ana</code></td></tr>
+<tr><td><code>node</code></td><td>abre o REPL</td><td><code>&gt;</code></td></tr>
+<tr><td><code>ls</code></td><td>lista a pasta atual</td><td><code>app.js  dados/  package.json</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>ReferenceError: document is not defined</code></td><td>código de navegador rodando no Node</td><td>trocar por <code>console.log</code>, <code>fs</code>, <code>process</code></td></tr>
+<tr><td><code>ReferenceError: alert is not defined</code></td><td>o Node não tem janela</td><td>imprimir no terminal</td></tr>
+<tr><td><code>node.js: command not found</code></td><td>nome do programa errado</td><td><code>node</code>, sem extensão</td></tr>
+<tr><td><code>Cannot find module '/home/ana/loja/x.js'</code></td><td>arquivo não existe nessa pasta</td><td><code>ls</code> e usar o nome certo</td></tr>
+<tr><td><code>&gt;</code> e o cursor parado</td><td>abriu o REPL sem querer</td><td><code>.exit</code> ou Ctrl+D</td></tr>
+<tr><td><code>npm error code E404</code></td><td>o pacote não existe (ou o nome está errado)</td><td>conferir o nome no npm</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Para saber em que pasta o programa foi chamado:
+<code>console.log(process.<input data-answer="cwd()|cwd">)</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Para carregar o módulo de arquivos que vem embutido:
+<code>const fs = require('<input data-answer="node:fs|fs">')</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que o Node é?</p>
+<label><input type="radio" name="q1"> Uma linguagem nova, parecida com JavaScript</label>
+<label><input type="radio" name="q1"> O JavaScript que você já conhece, rodando fora do navegador</label>
+<label><input type="radio" name="q1"> Um framework para montar páginas</label>
+<label><input type="radio" name="q1"> Um navegador sem interface gráfica</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que <code>document.title</code> dá <code>ReferenceError</code> no Node?</p>
+<label><input type="radio" name="q2"> Porque o Node 20 removeu o <code>document</code></label>
+<label><input type="radio" name="q2"> Porque falta instalar um pacote com <code>npm</code></label>
+<label><input type="radio" name="q2"> Porque não há página aberta: o objeto nunca foi criado</label>
+<label><input type="radio" name="q2"> Porque o <code>title</code> tem de ser escrito com aspas</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual comando roda uma expressão sem criar arquivo?</p>
+<label><input type="radio" name="q3"> <code>node -e "console.log(2 + 3)"</code></label>
+<label><input type="radio" name="q3"> <code>node console.log(2 + 3)</code></label>
+<label><input type="radio" name="q3"> <code>node.js -e "console.log(2 + 3)"</code></label>
+<label><input type="radio" name="q3"> <code>npm -e "console.log(2 + 3)"</code></label>
+</div>
+
+<h2>Missão final: o programa que pergunta se tem janela</h2>
+<p>A Ana quer deixar um programa que rode nos dois lugares: no terminal da loja e, mais tarde, dentro da
+página. A primeira pergunta de qualquer código assim é “tem janela aqui?”. A caixa mostra o
+<code>typeof</code> de <code>window</code>, que no Node é <code>undefined</code> — falta transformar
+essa resposta em uma frase.</p>
+<div class="trynode" data-modo="js" data-goal="texto:sem window">
+<p class="try-task"><strong>Missão:</strong> usando <code>typeof window</code>, imprima
+<code>sem window</code> quando o programa estiver no Node e <code>com window</code> quando estiver no
+navegador. Aqui, a saída tem de ser <code>sem window</code>.</p>
+<pre class="net">
+console.log(typeof window);
+</pre>
+<pre class="out">
+undefined
+</pre>
+<pre class="solucao">
+if (typeof window === 'undefined') {
+  console.log('sem window');
+} else {
+  console.log('com window');
+}
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Node é o JavaScript que você já conhece rodando fora do navegador, num processo, com acesso ao disco e à rede.</li>
+  <li>A linguagem não muda: o mesmo V8 que executa no Chrome executa no Node; o que muda é o que existe em volta.</li>
+  <li><code>document</code>, <code>window</code>, <code>alert</code> e <code>localStorage</code> são do navegador e dão <code>ReferenceError</code> no Node.</li>
+  <li><code>process</code> e <code>fs</code> são do Node e não existem na página: um site não pode ler os arquivos de quem visita.</li>
+  <li>Node não é linguagem nem framework: é um programa instalado, com versão, que você chama pelo terminal.</li>
+  <li>Três formas de rodar: <code>node arquivo.js</code>, <code>node -e "…"</code> e o REPL aberto por <code>node</code> sozinho.</li>
+  <li>Quando o erro diz “is not defined” num nome de navegador, o problema não é o Node — é o lugar onde o código foi escrito.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

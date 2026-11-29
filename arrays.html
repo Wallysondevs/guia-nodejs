@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arrays | Guia Node.js</title>
+<meta name="description" content="Arrays no Node.js: criar lista, ler por índice, push e pop, for...of, slice para copiar e splice para cortar — com a saída real e os TypeError de índice fora da lista.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Arrays</span>: a lista que cresce</h1>
+<p class="intro">O catálogo da Ana começou com três variáveis — <code>produto1</code>, <code>produto2</code>,
+<code>produto3</code> — e funcionou até o dia em que chegou o quarto produto. A linha que imprimia o catálogo não
+sabia do novo, a conta do total somava três preços fixos e o "3" que ela escreveu na mensagem virou mentira. O
+que a loja precisava era de uma <strong>lista</strong>, não de uma variável por produto. Nesta aula a Ana cria o
+array do catálogo, aprende a ler por posição, a acrescentar com <code>push</code>, a percorrer com
+<code>for...of</code>, a copiar com <code>slice</code> e a cortar com <code>splice</code> — incluindo os erros que
+aparecem quando a posição não existe.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Criar uma lista com <code>['Caneca', 'Camiseta']</code> e ler cada item por posição, começando no zero.</li>
+  <li>Medir com <code>length</code> e pegar o último item sem contar na mão.</li>
+  <li>Acrescentar com <code>push</code> e tirar com <code>pop</code>, sabendo o que cada um devolve.</li>
+  <li>Percorrer a lista inteira com <code>for...of</code>, sem índice e sem risco de estourar o fim.</li>
+  <li>A diferença que mais confunde: <code>slice</code> copia e não mexe na lista; <code>splice</code> corta e mexe.</li>
+  <li>Buscar com <code>includes</code> e <code>indexOf</code>, juntar com <code>join</code> e ordenar com <code>sort</code>.</li>
+  <li>Por que <code>produtos[3]</code> devolve <code>undefined</code> em vez de dar erro — e quando o erro vem.</li>
+</ul>
+</div>
+
+<h2>A ideia: a caixa de divisórias numeradas</h2>
+<p>Na loja da Ana há uma caixa de plástico com divisórias, cada uma com um número colado na frente: 0, 1, 2, 3.
+Cada divisória guarda um produto, e o número é a posição dele. A caixa é uma lista: quando chega produto novo, ele
+entra na próxima divisória vazia e a caixa passa a ter um item a mais; quando alguém leva o último, a divisória é
+esvaziada e a caixa volta a ter um a menos. Ninguém renomeia a caixa quando o conteúdo muda — é sempre "o
+catálogo".</p>
+<p>É essa a diferença entre o array e as variáveis soltas: o <strong>nome</strong> é um só, e o que muda é o
+conteúdo. Com <code>produtos[0]</code> você fala da primeira divisória sem saber o que tem dentro; com
+<code>produtos.length</code> você sabe quantas estão ocupadas; com <code>for...of</code> você anda da primeira à
+última sem contar nada. O programa deixa de saber quantos produtos existem — ele descobre na hora, e continua
+certo quando chega o décimo.</p>
+<p>Duas imagens ajudam nas duas operações que mais confundem. <strong><code>slice</code> é a fotocopiadora</strong>:
+ela tira uma cópia de um trecho e a caixa original fica intacta. <strong><code>splice</code> é a tesoura com
+cola</strong>: ela tira o trecho da caixa, empurra os vizinhos para fechar o buraco e devolve o que saiu na sua
+mão. As duas recebem posições parecidas e fazem coisas opostas — e é por isso que a página dá um passo inteiro a
+cada uma.</p>
+
+<h2>1. O problema: uma variável para cada produto</h2>
+<pre class="term">const produto1 = 'Caneca';
+const produto2 = 'Camiseta';
+const produto3 = 'Chaveiro';
+
+console.log('Catálogo: ' + produto1 + ', ' + produto2 + ', ' + produto3);
+
+$ node catalogo.js
+Catálogo: Caneca, Camiseta, Chaveiro</pre>
+<p>Enquanto eram três, funcionou. O defeito aparece no quarto produto: o programa precisa de uma variável nova, de
+um <code>+</code> novo na linha do <code>console.log</code> e de mais um pedaço na frase. Se o número de produtos
+mudar de novo — e ele muda, é uma loja —, alguém vai esquecer um dos três lugares. E repare que a frase
+<code>'Catálogo: '</code> já sabe que são três: a contagem está escrita à mão, no número de pedaços que o
+<code>+</code> tem de colar.</p>
+<p>O que a Ana quer é dizer "o catálogo tem produtos" e deixar o programa descobrir quais e quantos.</p>
+
+<h2>2. A lista e a posição: <code>[]</code> e <code>length</code></h2>
+<p>Um array se escreve com colchetes e itens separados por vírgula. Para ler um item, colchetes com a
+<strong>posição</strong> — e a contagem começa em zero, como a régua das strings.</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+console.log(produtos);
+console.log(produtos.length);
+console.log(produtos[0]);
+console.log(produtos[2]);
+console.log(produtos[3]);
+
+$ node catalogo.js
+[ 'Caneca', 'Camiseta', 'Chaveiro' ]
+3
+Caneca
+Chaveiro
+undefined</pre>
+<p>A primeira linha mostra como o <code>console.log</code> desenha um array: colchetes, aspas em volta de cada
+texto e espaço depois da vírgula. Não é o que está no arquivo — é a forma de <em>ver</em> a lista. Depois vêm as
+respostas: <code>3</code> itens, <code>Caneca</code> na posição 0, <code>Chaveiro</code> na 2 — e
+<code>undefined</code> na 3, porque a última divisória é a número 2. Pedir uma posição que não existe
+<strong>não dá erro</strong>: devolve <code>undefined</code>, e o programa segue com o buraco na mão.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>['Caneca', 'Camiseta', 'Chaveiro']</code></dt>
+  <dd>A lista e o conteúdo inicial. A ordem importa: o array guarda a sequência, e a posição de cada item é o que
+  permite achá-lo depois.</dd>
+  <dt data-n="2"><code>produtos[0]</code></dt>
+  <dd>Colchetes com a posição. <strong>Zero é o primeiro</strong>: em JavaScript, o índice é a distância até o
+  começo, e o primeiro item está a zero passos do começo.</dd>
+  <dt data-n="3"><code>produtos.length</code></dt>
+  <dd>Quantos itens a lista tem agora. É propriedade, não função: sem parênteses. O último item é sempre
+  <code>produtos[produtos.length - 1]</code>, ou <code>produtos.at(-1)</code> nas versões novas do Node.</dd>
+</dl>
+
+<h2>3. Acrescentar e tirar: <code>push</code> e <code>pop</code></h2>
+<p>Agora que a lista é uma só, acrescentar produto é uma operação, não uma edição de código. O
+<code>push</code> põe no fim; o <code>pop</code> tira do fim.</p>
+<pre class="term">const carrinho = ['Caneca'];
+
+const tamanho = carrinho.push('Camiseta');
+console.log(carrinho);
+console.log(tamanho);
+
+console.log(carrinho.pop());
+console.log(carrinho);
+
+$ node carrinho.js
+[ 'Caneca', 'Camiseta' ]
+2
+Camiseta
+[ 'Caneca' ]</pre>
+<p>Duas coisas acontecem em cada chamada, e as duas importam: o array <strong>muda</strong> e a função
+<strong>devolve</strong> alguma coisa. <code>push</code> devolve o novo tamanho (2, depois de acrescentar a
+camiseta); <code>pop</code> devolve o item que saiu (<code>Camiseta</code>) e o carrinho volta a ter um. Quem
+escreve <code>carrinho.push('Camiseta')</code> e não usa o retorno está usando o efeito; quem guarda em
+<code>tamanho</code> está usando o valor. Os dois estão certos — desde que se saiba qual é qual.</p>
+<p>Os irmãos são <code>unshift</code> (põe no começo) e <code>shift</code> (tira do começo). Eles existem, mas
+obrigam o Node a remexer todas as posições a cada chamada; use só quando a ordem de chegada é o que importa —
+uma fila de atendimento, por exemplo.</p>
+
+<h2>4. Percorrer a lista inteira: <code>for...of</code></h2>
+<p>Com a lista na mão, o programa precisa fazer a mesma coisa com cada item: somar o preço, imprimir o nome,
+mandar para a etiqueta. Quem faz isso é o <code>for...of</code>, que entrega um item por vez, na ordem.</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+let total = 0;
+
+for (const preco of precos) {
+  total = total + preco;
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+
+$ node total.js
+Total: R$ 99.70</pre>
+<p>Leia a estrutura em voz alta: "para cada <code>preco</code> <em>de</em> <code>precos</code>, faça". O
+<code>preco</code> é uma variável nova a cada volta — ela vale o item daquela vez e desaparece no fim do bloco. A
+soma vive fora do laço, em <code>total</code>, porque ela precisa sobreviver a todas as voltas. O
+<code>total.toFixed(2)</code> no fim é o que garante as duas casas: a soma dá <code>99.7</code>, e o recibo
+precisa de <code>99.70</code>.</p>
+<p>O <code>for...of</code> é o laço preferido em lista porque ele não tem índice: não há como "passar do fim",
+não há <code>i++</code> para esquecer e ele funciona igual em qualquer coisa iterável — array, string, o resultado
+de um <code>split</code>. Quando a posição é necessária (numerar a lista, por exemplo), o caminho é o
+<code>for</code> clássico, que aparece em <em>Formas diferentes de percorrer</em>.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Carrinho: Caneca, Chaveiro;;texto:Fora: Camiseta">
+<p class="try-task"><strong>Missão:</strong> a Ana tirou a camiseta do carrinho com <code>splice</code>, mas a
+tela mostra dois arrays crus. Imprima <code>Carrinho: Caneca, Chaveiro</code> e <code>Fora: Camiseta</code>,
+usando <code>join(', ')</code>.</p>
+<pre class="net">
+const carrinho = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+const fora = carrinho.splice(1, 1);
+console.log(carrinho);
+console.log(fora);
+</pre>
+<pre class="out">
+[ 'Caneca', 'Chaveiro' ]
+[ 'Camiseta' ]
+</pre>
+<pre class="solucao">
+const carrinho = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+const fora = carrinho.splice(1, 1);
+console.log('Carrinho: ' + carrinho.join(', '));
+console.log('Fora: ' + fora.join(', '));
+</pre>
+</div>
+
+<h2>5. Copiar um pedaço: <code>slice</code></h2>
+<p>A vitrine mostra só os dois primeiros produtos do catálogo, e a Ana quer uma lista separada para isso — sem
+que a vitrine mexa no catálogo. Quem copia é <code>slice</code>, a mesma tesoura sem cola das strings.</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta', 'Chaveiro', 'Copo'];
+
+const duasPrimeiras = produtos.slice(0, 2);
+console.log(duasPrimeiras);
+console.log(produtos);
+
+console.log(produtos.slice(2));
+console.log(produtos.slice(-1));
+
+$ node vitrine.js
+[ 'Caneca', 'Camiseta' ]
+[ 'Caneca', 'Camiseta', 'Chaveiro', 'Copo' ]
+[ 'Chaveiro', 'Copo' ]
+[ 'Copo' ]</pre>
+<p>A segunda linha é a prova de que nada foi removido: o catálogo continua com os quatro. <code>slice(0, 2)</code>
+copia da posição 0 até a 2 <em>sem incluir</em> a 2 — dois itens, <code>Caneca</code> e <code>Camiseta</code>.
+<code>slice(2)</code> vai da 2 até o fim; <code>slice(-1)</code> pega o último. A regra é a mesma das strings, e
+vale a pena guardar: <strong>posição negativa conta do fim</strong>; <strong>o segundo número não entra</strong>.</p>
+<p>Como o retorno é um array novo, mexer nele não afeta o original — desde que os itens sejam valores simples, como
+textos e números. Se a lista guardar objetos, a cópia é rasa: os objetos são os mesmos, e mudar uma propriedade num
+deles aparece nos dois arrays. Esse detalhe volta em <em>Spread e rest</em>.</p>
+
+<h2>6. Cortar e inserir no meio: <code>splice</code></h2>
+<p>Quando o produto sai do catálogo de verdade, a lista precisa fechar o buraco — e é aí que entra o
+<code>splice</code>, a tesoura com cola.</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+const removido = produtos.splice(1, 1);
+console.log(removido);
+console.log(produtos);
+
+produtos.splice(1, 0, 'Copo');
+console.log(produtos);
+
+$ node troca.js
+[ 'Camiseta' ]
+[ 'Caneca', 'Chaveiro' ]
+[ 'Caneca', 'Copo', 'Chaveiro' ]</pre>
+<p>Três argumentos, três decisões: <code>splice(1, 1)</code> quer dizer "na posição 1, remova 1 item". Ele
+<strong>removeu</strong> a camiseta do array (que ficou com dois itens) e <strong>devolveu</strong> os removidos
+num array novo — <code>[ 'Camiseta' ]</code>, com colchetes, porque o retorno é sempre uma lista, mesmo quando sai
+um item só. Depois, <code>splice(1, 0, 'Copo')</code> quer dizer "na posição 1, remova 0 itens e insira
+<code>'Copo'</code>": é assim que se insere no meio sem apagar ninguém.</p>
+<p>Compare com o passo anterior e guarde a diferença em uma frase: <code>slice</code> <em>copia</em> e o array
+original fica igual; <code>splice</code> <em>altera</em> o array original e devolve o que saiu. Trocar um pelo
+outro é o erro silencioso mais comum com listas — o cenário 4 mostra o estrago.</p>
+
+<h2>7. Buscar, juntar e ordenar</h2>
+<p>As últimas operações do dia a dia são as de consulta: "tem caneca?", "em que posição está o chaveiro?", "como
+fica isso numa linha só?" e "ponha em ordem".</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+console.log(produtos.includes('Caneca'));
+console.log(produtos.indexOf('Chaveiro'));
+console.log(produtos.indexOf('Copo'));
+console.log(produtos.join(', '));
+console.log(produtos.sort());
+
+$ node busca.js
+true
+2
+-1
+Caneca, Camiseta, Chaveiro
+[ 'Camiseta', 'Caneca', 'Chaveiro' ]</pre>
+<p><code>includes</code> responde sim ou não; <code>indexOf</code> responde a posição e devolve
+<code>-1</code> quando não acha — igualzinho ao das strings. <code>join(', ')</code> transforma a lista em texto
+com o separador pedido, que é o jeito certo de imprimir lista sem laço. E <code>sort()</code>, sem argumento,
+ordena <strong>como texto</strong>: por isso <code>Camiseta</code> veio antes de <code>Caneca</code> (o
+<code>m</code> vem antes do <code>n</code>) e por isso ele também estraga lista de números:</p>
+<pre class="term">const numeros = [30, 4, 100];
+
+console.log(numeros.sort());
+console.log(numeros.sort((a, b) =&gt; a - b));
+
+const precos = [29.9, 59.9, 9.9];
+precos.forEach((preco) =&gt; console.log('R$ ' + preco.toFixed(2)));
+
+$ node ordem.js
+[ 100, 30, 4 ]
+[ 4, 30, 100 ]
+R$ 29.90
+R$ 59.90
+R$ 9.90</pre>
+<p><code>[100, 30, 4]</code> é a prova: como texto, <code>'100'</code> vem antes de <code>'30'</code>, porque a
+comparação é letra por letra e <code>'1'</code> vem antes de <code>'3'</code>. Para números existe o comparador
+<code>(a, b) =&gt; a - b</code> — a seta é do capítulo <em>Arrow e this</em>; por ora,
+copie. E a última linha mostra o <code>forEach</code>, que percorre a lista como o <code>for...of</code>, mas
+recebe uma função em vez de um bloco.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Total: R$ 99.70">
+<p class="try-task"><strong>Missão:</strong> um dos preços chegou como texto e o total colou os valores em vez de
+somar. Converta cada preço e imprima <code>Total: R$ 99.70</code>.</p>
+<pre class="net">
+const precos = [29.9, 59.9, '9.90'];
+let total = 0;
+
+for (const p of precos) {
+  total = total + p;
+}
+
+console.log('Total: R$ ' + total);
+</pre>
+<pre class="out">
+Total: R$ 89.89.90
+</pre>
+<pre class="solucao">
+const precos = [29.9, 59.9, '9.90'];
+let total = 0;
+
+for (const p of precos) {
+  total = total + Number(p);
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+</pre>
+</div>
+
+<h2>Formas diferentes de percorrer um array</h2>
+<p>Existem quatro jeitos de andar por uma lista, e a diferença não é gosto: é o que você precisa saber em cada
+volta.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os quatro laços</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O que você recebe</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>for...of</code></td><td><code>for (const p of produtos) { … }</code></td><td>o item</td><td>o padrão: percorrer do começo ao fim</td></tr>
+<tr><td><code>for</code> clássico</td><td><code>for (let i = 0; i &lt; produtos.length; i++) { … }</code></td><td>o índice, e o item por <code>produtos[i]</code></td><td>quando a posição entra na saída (numerar, comparar vizinhos)</td></tr>
+<tr><td><code>forEach</code></td><td><code>produtos.forEach((p) =&gt; { … })</code></td><td>o item, dentro de uma função</td><td>quando o corpo é uma função pronta, ou já existe uma</td></tr>
+<tr><td><code>map</code></td><td><code>produtos.map((p) =&gt; p.toUpperCase())</code></td><td>um array novo</td><td>transformar cada item (aula <em>Map, filter e reduce</em>)</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>for</code> clássico é o único que mostra a posição sem truque, e é por isso que ele sobrevive: numerar
+uma lista é <code>${i + 1}. ${produtos[i]}</code>, e não há como fazer isso só com o item na mão. Já o
+<code>map</code> não percorre "para fazer algo": ele constrói uma lista nova com o resultado, e por isso tem aula
+própria.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Quem mexe no array original</caption>
+<thead>
+<tr><th>Método</th><th>Mexe no array?</th><th>Devolve</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>push(x)</code></td><td>sim, no fim</td><td>o novo tamanho</td><td><code>['Caneca'].push('Camiseta')</code> devolve <code>2</code></td></tr>
+<tr><td><code>pop()</code></td><td>sim, do fim</td><td>o item removido</td><td><code>['Caneca', 'Camiseta'].pop()</code> devolve <code>'Camiseta'</code></td></tr>
+<tr><td><code>splice(i, n)</code></td><td>sim</td><td>array com os removidos</td><td><code>['Caneca', 'Camiseta'].splice(0, 1)</code> devolve <code>[ 'Caneca' ]</code></td></tr>
+<tr><td><code>sort()</code></td><td>sim</td><td>o próprio array ordenado</td><td><code>[30, 4].sort()</code> devolve <code>[ 30, 4 ]</code> como texto</td></tr>
+<tr><td><code>slice(i, f)</code></td><td>não</td><td>array novo com a cópia</td><td><code>['Caneca', 'Camiseta'].slice(0, 1)</code> devolve <code>[ 'Caneca' ]</code></td></tr>
+<tr><td><code>join(sep)</code></td><td>não</td><td>string</td><td><code>['Caneca', 'Camiseta'].join(' | ')</code> devolve <code>'Caneca | Camiseta'</code></td></tr>
+<tr><td><code>includes(x)</code></td><td>não</td><td>boolean</td><td><code>['Caneca'].includes('Copo')</code> devolve <code>false</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário 1: a posição que não existe</strong>
+<p>A Ana quis pôr a terceira etiqueta em maiúsculas, mas a lista tinha dois produtos:</p>
+<pre class="term">const produtos = ['Caneca', 'Camiseta'];
+console.log(produtos[2].toUpperCase());
+
+$ node etiqueta.js
+TypeError: Cannot read properties of undefined (reading 'toUpperCase')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:25)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>Leia de trás para frente: <code>reading 'toUpperCase'</code> é o método que foi chamado;
+<code>Cannot read properties of undefined</code> é o que estava antes do ponto. <code>produtos[2]</code> devolveu
+<code>undefined</code> porque a lista tem dois itens (posições 0 e 1) — e o erro só aparece porque alguém pediu um
+método a esse <code>undefined</code>. Sem o <code>.toUpperCase()</code>, o programa teria seguido com o buraco na
+mão.</p>
+<p><strong>Como consertar:</strong> use <code>for...of</code> em vez de índice, ou teste antes:
+<code>if (produtos[2]) …</code>. Em laço, <code>i &lt; produtos.length</code> impede o passo a mais.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 2: <code>push</code> no que não é lista</strong>
+<p>O carrinho veio de um formulário como texto e o código tentou tratá-lo como array:</p>
+<pre class="term">const carrinho = 'Caneca';
+carrinho.push('Camiseta');
+
+$ node carrinho.js
+TypeError: carrinho.push is not a function
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:4:10)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>carrinho.push is not a function</code>: existe <code>carrinho</code>, existe o ponto, mas
+<code>push</code> não existe em string. A mensagem não diz "isto não é um array" — ela diz "isto não tem esse
+método", que é o mesmo problema visto de outro ângulo. O <code>app.js:4:10</code> é a coluna do
+<code>push</code>.</p>
+<p><strong>Como consertar:</strong> confirme o tipo com <code>Array.isArray(carrinho)</code>; se veio texto
+separado por vírgula, <code>carrinho.split(',')</code> transforma em lista.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 3: percorrer o que não é lista</strong>
+<p>O pedido tem <code>itens</code>, e o código percorreu <code>lista</code>:</p>
+<pre class="term">const pedido = { itens: ['Caneca', 'Camiseta'] };
+
+for (const item of pedido.lista) {
+  console.log(item);
+}
+
+$ node pedido.js
+TypeError: pedido.lista is not iterable
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:27)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>is not iterable</code> é a mensagem do <code>for...of</code> quando o lado direito não é uma lista:
+<code>pedido.lista</code> não existe, então vale <code>undefined</code>, e <code>undefined</code> não se percorre.
+A chave certa é <code>itens</code>. O erro traz o caminho inteiro — <code>pedido.lista</code> —, o que economiza
+a caçada.</p>
+<p><strong>Como consertar:</strong> corrija a chave e, quando o dado vem de fora, entre no laço só depois de
+<code>if (Array.isArray(pedido.itens))</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 4: <code>splice</code> no lugar de <code>slice</code></strong>
+<p>Nenhuma mensagem de erro, e o catálogo da loja perdeu dois produtos:</p>
+<pre class="term">const catalogo = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+const dois = catalogo.splice(0, 2);
+console.log(dois);
+console.log(catalogo);
+
+$ node vitrine.js
+[ 'Caneca', 'Camiseta' ]
+[ 'Chaveiro' ]</pre>
+<p>A intenção era copiar os dois primeiros para a vitrine. <code>splice(0, 2)</code> copiou <em>e removeu</em>: o
+catálogo ficou com um item só. O programa não reclama porque, para o Node, remover itens de um array é uma
+operação perfeitamente normal — ele não sabe que a intenção era outra.</p>
+<p><strong>Como consertar:</strong> <code>slice(0, 2)</code>. Uma regra de bolso: se a palavra termina em
+<em>-plice</em>, ela mexe; se termina em <em>-lice</em>, ela copia.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário 5: <code>in</code> em vez de <code>of</code></strong>
+<p>A letra trocada não dá erro — dá um número absurdo:</p>
+<pre class="term">const precos = [29.9, 59.9, 9.9];
+let total = 0;
+
+for (const p in precos) {
+  total = total + p;
+}
+
+console.log(total);
+
+$ node total.js
+0012</pre>
+<p><code>0012</code> é a soma que nunca aconteceu: <code>for...in</code> percorre as <strong>chaves</strong>, e as
+chaves de um array são os índices em forma de texto — <code>'0'</code>, <code>'1'</code>,
+<code>'2'</code>. O <code>+</code> encontrou texto e colou: <code>0 + '0'</code> virou <code>'00'</code>, e assim
+até <code>'0012'</code>. Um laço que parece certo, um resultado que ninguém confere.</p>
+<p><strong>Como consertar:</strong> <code>for...of</code> para os valores, <code>for...in</code> só para as chaves
+de objeto (e mesmo assim, prefira <code>Object.keys</code>, na aula <a href="objetos.html">Objetos</a>).</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Métodos de array que aparecem nesta aula</caption>
+<thead>
+<tr><th>Método</th><th>Devolve</th><th>Exemplo</th><th>Resultado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>.length</code></td><td>número</td><td><code>['Caneca', 'Camiseta'].length</code></td><td><code>2</code></td></tr>
+<tr><td><code>[i]</code></td><td>o item, ou <code>undefined</code></td><td><code>['Caneca', 'Camiseta'][1]</code></td><td><code>'Camiseta'</code></td></tr>
+<tr><td><code>.at(-1)</code></td><td>o último item</td><td><code>['Caneca', 'Camiseta'].at(-1)</code></td><td><code>'Camiseta'</code></td></tr>
+<tr><td><code>.push(x)</code></td><td>novo tamanho</td><td><code>['Caneca'].push('Camiseta')</code></td><td><code>2</code></td></tr>
+<tr><td><code>.pop()</code></td><td>item removido</td><td><code>['Caneca', 'Camiseta'].pop()</code></td><td><code>'Camiseta'</code></td></tr>
+<tr><td><code>.slice(i, f)</code></td><td>array novo</td><td><code>['Caneca', 'Camiseta', 'Chaveiro'].slice(0, 2)</code></td><td><code>[ 'Caneca', 'Camiseta' ]</code></td></tr>
+<tr><td><code>.splice(i, n)</code></td><td>array dos removidos</td><td><code>['Caneca', 'Camiseta'].splice(0, 1)</code></td><td><code>[ 'Caneca' ]</code></td></tr>
+<tr><td><code>.includes(x)</code></td><td>boolean</td><td><code>['Caneca'].includes('Caneca')</code></td><td><code>true</code></td></tr>
+<tr><td><code>.indexOf(x)</code></td><td>número (ou <code>-1</code>)</td><td><code>['Caneca', 'Camiseta'].indexOf('Camiseta')</code></td><td><code>1</code></td></tr>
+<tr><td><code>.join(sep)</code></td><td>string</td><td><code>['Caneca', 'Camiseta'].join(' | ')</code></td><td><code>'Caneca | Camiseta'</code></td></tr>
+<tr><td><code>.sort()</code></td><td>o próprio array ordenado</td><td><code>[30, 4, 100].sort()</code></td><td><code>[ 100, 30, 4 ]</code></td></tr>
+<tr><td><code>.sort((a, b) =&gt; a - b)</code></td><td>o próprio array em ordem numérica</td><td><code>[30, 4, 100].sort((a, b) =&gt; a - b)</code></td><td><code>[ 4, 30, 100 ]</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>undefined</code> impresso no lugar de um produto</td><td>índice maior que o último</td><td>usar <code>for...of</code> ou <code>length - 1</code></td></tr>
+<tr><td><code>Cannot read properties of undefined (reading 'x')</code></td><td>o item daquela posição não existe</td><td>testar a posição antes de usar método</td></tr>
+<tr><td><code>X is not a function</code> com <code>push</code></td><td>o valor não é array (é texto ou objeto)</td><td><code>Array.isArray</code>; converter com <code>split</code></td></tr>
+<tr><td><code>X is not iterable</code></td><td>o lado direito do <code>for...of</code> é <code>undefined</code></td><td>conferir a chave; testar com <code>Array.isArray</code></td></tr>
+<tr><td>o array ficou menor sem ninguém pedir</td><td><code>splice</code> usado no lugar de <code>slice</code></td><td><code>slice</code> para copiar, <code>splice</code> para cortar</td></tr>
+<tr><td>total virou texto colado (<code>0012</code>, <code>89.89.90</code>)</td><td><code>+</code> com item de texto, ou <code>for...in</code></td><td><code>Number(item)</code> e <code>for...of</code></td></tr>
+<tr><td>lista de números em ordem estranha (<code>100, 30, 4</code>)</td><td><code>sort()</code> compara como texto</td><td><code>sort((a, b) =&gt; a - b)</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Missão final: o catálogo numerado</h2>
+<p>A etiqueta de cada produto precisa do número da posição na frente. A caixa abaixo imprime a lista sem número.
+Sua tarefa: usar o <code>for</code> clássico e imprimir <code>1. Caneca</code>, <code>2. Camiseta</code>,
+<code>3. Chaveiro</code> — sem esquecer que o índice começa em zero e a etiqueta começa em um.</p>
+<div class="trynode" data-modo="js" data-goal="texto:1. Caneca;;texto:2. Camiseta;;texto:3. Chaveiro">
+<p class="try-task"><strong>Missão:</strong> troque o <code>for...of</code> por
+<code>for (let i = 0; i &lt; produtos.length; i++)</code> e monte a linha com template string.</p>
+<pre class="net">
+const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+for (const nome of produtos) {
+  console.log(nome);
+}
+</pre>
+<pre class="out">
+Caneca
+Camiseta
+Chaveiro
+</pre>
+<pre class="solucao">
+const produtos = ['Caneca', 'Camiseta', 'Chaveiro'];
+
+for (let i = 0; i &lt; produtos.length; i++) {
+  console.log(`${i + 1}. ${produtos[i]}`);
+}
+</pre>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para acrescentar um produto no fim do carrinho:
+<code>carrinho.<input data-answer="push">('Copo');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para copiar os dois primeiros itens sem mexer na lista:
+<code>const vitrine = produtos.<input data-answer="slice">(0, 2);</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Qual é o índice do último item de <code>['Caneca', 'Camiseta', 'Chaveiro']</code>?</p>
+<label><input type="radio" name="q3"> <code>3</code></label>
+<label><input type="radio" name="q3"> <code>2</code></label>
+<label><input type="radio" name="q3"> <code>-1</code></label>
+<label><input type="radio" name="q3"> Depende do tamanho da lista, que muda</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">4. O que <code>splice(1, 2)</code> faz com um array?</p>
+<label><input type="radio" name="q4"> Remove dois itens a partir da posição 1 e devolve esses itens</label>
+<label><input type="radio" name="q4"> Copia dois itens a partir da posição 1, sem mexer no array</label>
+<label><input type="radio" name="q4"> Acrescenta o número 2 na posição 1</label>
+<label><input type="radio" name="q4"> Ordena os itens da posição 1 até a 2</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">5. Por que <code>[10, 9, 100].sort()</code> devolve <code>[ 10, 100, 9 ]</code>?</p>
+<label><input type="radio" name="q5"> Porque o <code>sort</code> está com defeito no Node 20</label>
+<label><input type="radio" name="q5"> Porque números ímpares vêm primeiro</label>
+<label><input type="radio" name="q5"> Porque sem comparador ele compara como texto, caractere por caractere</label>
+<label><input type="radio" name="q5"> Porque o array estava com itens de tipos diferentes</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Array é uma lista com um nome só: <code>['Caneca', 'Camiseta']</code>, e cada item tem uma posição que começa em zero.</li>
+  <li><code>length</code> diz quantos itens existem; o último é <code>length - 1</code> ou, mais simples, <code>at(-1)</code>.</li>
+  <li>Posição que não existe devolve <code>undefined</code> e só vira erro quando alguém chama um método nela.</li>
+  <li><code>push</code> e <code>pop</code> mexem no fim da lista e devolvem, respectivamente, o novo tamanho e o item removido.</li>
+  <li><code>for...of</code> entrega o item; o <code>for</code> clássico entrega o índice e é o único que numera a lista com naturalidade.</li>
+  <li><code>slice</code> copia um trecho sem tocar no original; <code>splice</code> corta o original e devolve o que saiu.</li>
+  <li><code>sort()</code> sem comparador compara como texto: para números, <code>sort((a, b) =&gt; a - b)</code>.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

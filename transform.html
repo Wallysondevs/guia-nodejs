@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transform | Guia Node.js</title>
+<meta name="description" content="Transform no Node.js: um estágio no meio do pipe, chunk e callback, maiúsculas e formatação linha a linha, o resto que fica no buffer — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Transform</span>: mudar o dado no meio do caminho</h1>
+<p class="intro">A Ana tinha o catálogo em <code>nome;preço</code> e queria uma versão bonita, com o nome
+em maiúsculas e o preço em reais, sem mexer no arquivo original. Ela já sabia ler e escrever com streams —
+faltava o pedaço do meio, onde o dado é <em>mudado</em>. Na primeira tentativa, formatou cada pedaço que
+chegava: metade das linhas saiu certa e a outra metade saiu com <code>R$ NaN</code> e <code>R$ 0.00</code>.
+O culpado não era a conta, era o corte: o arquivo não chega em linhas, chega em blocos de 64 KB que cortam
+qualquer coisa no meio.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Como transformar dados no meio de uma cópia, com <code>data</code> e <code>write</code> na mão.</li>
+  <li>O que é um <code>Transform</code> e por que ele é stream de leitura e de escrita ao mesmo tempo.</li>
+  <li>O contrato do <code>transform(pedaco, encoding, callback)</code> e o que o callback devolve.</li>
+  <li>Por que o pedaço corta a linha no meio, e como juntar linha por linha com um resto guardado.</li>
+  <li>O que fazer com a sobra que não terminou em quebra de linha.</li>
+  <li>Os erros reais: callback esquecido, tratar <code>JSON</code> por pedaço, transformar sem destino.</li>
+</ul>
+</div>
+
+<h2>A ideia: o posto de gasolina no meio da estrada</h2>
+<p>Numa estrada, a carga não precisa chegar ao destino do jeito que saiu da origem. Se existe um posto no
+meio, o caminhão para, alguém troca a etiqueta, põe o selo, confere a nota — e o caminhão segue. Nada é
+descarregado por inteiro, ninguém guarda a carga toda no pátio: cada caixa que chega é processada e
+devolvida à estrada.</p>
+<p>O <code>Transform</code> é esse posto. Ele recebe pedaço por pedaço, aplica uma função em cada um e
+devolve o resultado para quem estiver lendo do outro lado. Por fora ele tem duas bocas — uma de entrada,
+que aceita <code>write</code>, e uma de saída, que emite <code>data</code> — e por isso pode entrar no meio
+de um <code>pipe</code> como se fosse destino da primeira e origem da segunda.</p>
+<p>E o posto tem um regulamento que a etiquetadora precisa respeitar: <strong>toda caixa que entra tem de
+ser devolvida</strong>, nem que seja para dizer "não mudei nada". É o callback. Se ele não é chamado, a
+carga fica parada no pátio e a esteira para — o primeiro cenário de "Quando dá errado". E o posto não
+sabe o que é uma linha de texto: só vê caixas de tamanho arbitrário, que podem cortar uma etiqueta ao
+meio. Guardar o pedaço cortado até a etiqueta fechar é trabalho de quem escreve a função.</p>
+
+<h2>1. O problema: transformar cada pedaço na mão</h2>
+<p>Este é o primeiro programa da Ana: copiar os produtos deixando tudo em maiúsculas, sem <code>Transform</code>
+nenhum.</p>
+<pre class="term">const fs = require('node:fs');
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/produtos-maiusculos.json');
+origem.on('data', (b) =&gt; destino.write(b.toString().toUpperCase()));
+origem.on('end', () =&gt; destino.end());
+destino.on('finish', () =&gt; {
+  console.log(fs.readFileSync('dados/produtos-maiusculos.json', 'utf8').split('\n').slice(0, 4).join('\n'));
+});
+
+$ node maiusculas.js
+[
+  {
+    "ID": 1,
+    "NOME": "CANECA",</pre>
+<p>Funciona porque <code>toUpperCase</code> é uma operação que não se importa com onde o pedaço começa ou
+termina: cada letra é trocada sozinha. O mesmo vale para contar caracteres, trocar vírgula por ponto ou
+remover espaços. O problema aparece quando a operação precisa da <strong>linha inteira</strong> — separar
+nome de preço, validar um CPF, ler um JSON —, e aí o pedaço de 64 KB atrapalha.</p>
+
+<h2>2. <code>Transform</code>: o estágio do meio</h2>
+<p>Em vez de tratar o <code>data</code> e o <code>write</code> na mão, a Ana criou um stream que transforma
+e ligou os três com <code>pipe</code>.</p>
+<pre class="term">const fs = require('node:fs');
+const { Transform } = require('node:stream');
+
+const maiusculas = new Transform({
+  transform(pedaco, encoding, cb) {
+    cb(null, pedaco.toString().toUpperCase());
+  }
+});
+
+const origem = fs.createReadStream('dados/produtos.json');
+const destino = fs.createWriteStream('dados/produtos-maiusculos.json');
+origem.pipe(maiusculas).pipe(destino);
+destino.on('finish', () =&gt; {
+  const t = fs.readFileSync('dados/produtos-maiusculos.json', 'utf8');
+  console.log(t.split('\n').find((l) =&gt; l.includes('NOME')));
+  console.log('bytes:', t.length);
+});
+
+$ node comTransform.js
+  "NOME": "CANECA",
+bytes: 248</pre>
+<p>O arquivo saiu com os mesmos 248 bytes, todo em maiúsculas, e nenhuma linha precisou de <code>write</code>
+manual. A cadeia tem três estágios: a origem lê, o <code>Transform</code> muda, o destino grava. Cada
+<code>pipe</code> devolve o próximo stream, e é por isso que dá para encadear tudo numa linha.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new Transform({ transform })</code></dt>
+  <dd>Cria o estágio. O objeto recebe uma função por operação, e a que interessa aqui é
+  <code>transform</code>: ela roda uma vez para cada pedaço que entra. As outras opções (como
+  <code>highWaterMark</code>) ficam para a aula de <a href="backpressure.html">Backpressure</a>.</dd>
+  <dt data-n="2"><code>(pedaco, encoding, cb)</code></dt>
+  <dd><code>pedaco</code> é o que chegou — um <code>Buffer</code>, na maioria dos casos, e por isso o
+  <code>.toString()</code>. <code>encoding</code> é a codificação combinada para o stream.
+  <code>cb</code> é o callback obrigatório do fim de cada volta.</dd>
+  <dt data-n="3"><code>cb(null, saida)</code></dt>
+  <dd>Erro primeiro, resultado depois — o mesmo padrão de todo callback do Node. O segundo argumento é o
+  que sai pela boca de leitura; <code>null</code> no primeiro lugar quer dizer "deu certo". Chamar
+  <code>cb()</code> sem o segundo argumento descarta o pedaço, e não chamar o callback nenhum para a
+  esteira.</dd>
+</dl>
+
+<h2>3. O pedaço corta a linha no meio</h2>
+<p>Agora o caso que quebrou o programa da Ana. Ela quis transformar <code>nome;preço</code> em
+<code>NOME: R$ preço</code>, uma linha por produto, e formatou cada pedaço que chegou.</p>
+<pre class="term">const { Transform } = require('node:stream');
+
+const formatador = new Transform({
+  transform(pedaco, encoding, cb) {
+    const linhas = pedaco.toString().split('\n').filter(Boolean);
+    const saida = linhas.map((linha) =&gt; {
+      const [nome, preco] = linha.split(';');
+      return nome.toUpperCase() + ': R$ ' + Number(preco).toFixed(2) + '\n';
+    }).join('');
+    cb(null, saida);
+  }
+});
+
+formatador.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+formatador.write('caneca;29.9\ncamiseta;');
+formatador.write('59.9\nchaveiro;9.9\n');
+formatador.end();
+
+$ node porPedaco.js
+CANECA: R$ 29.90
+CAMISETA: R$ 0.00
+59.9: R$ NaN
+CHAVEIRO: R$ 9.90</pre>
+<p>Olhe a segunda e a terceira linha: o pedaço terminou em <code>camiseta;</code> e o pedaço seguinte
+começou em <code>59.9</code>. O formatador recebeu meia linha em cada volta e tratou cada metade como se
+fosse uma linha inteira: <code>camiseta;</code> sem preço virou <code>0.00</code>, e <code>59.9</code> sem
+nome virou um "produto" chamado 59.9 com preço <code>NaN</code>. Nenhum erro apareceu — e é isso que faz
+desse defeito um clássico: o arquivo sai, só que errado.</p>
+
+<h2>4. Guardar o resto até a linha fechar</h2>
+<p>A correção é não confiar que o pedaço termina numa quebra de linha. Junte o pedaço ao que sobrou,
+separe nas quebras, processe todas as linhas completas e <strong>guarde a última</strong> — que pode estar
+pela metade — para a próxima volta.</p>
+<pre class="term">const { Transform } = require('node:stream');
+
+let resto = '';
+const formatador = new Transform({
+  transform(pedaco, encoding, cb) {
+    resto += pedaco.toString();
+    const linhas = resto.split('\n');
+    resto = linhas.pop();
+    const saida = linhas.map((linha) =&gt; {
+      const [nome, preco] = linha.split(';');
+      return nome.toUpperCase() + ': R$ ' + Number(preco).toFixed(2) + '\n';
+    }).join('');
+    cb(null, saida);
+  }
+});
+
+formatador.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+formatador.write('caneca;29.9\ncamiseta;');
+formatador.write('59.9\nchaveiro;9.9\n');
+formatador.end();
+console.log('resto:', JSON.stringify(resto));
+
+$ node linhaLinha.js
+CANECA: R$ 29.90
+CAMISETA: R$ 59.90
+CHAVEIRO: R$ 9.90
+resto: ""</pre>
+<p>Três linhas certas e o <code>resto</code> vazio, porque o último pedaço terminou em <code>\n</code>. A
+linha do <code>pop()</code> é o coração do padrão: <code>split('\n')</code> devolve um array em que o
+último item é o que veio depois da última quebra — completo ou cortado, o código ainda não sabe. Tirar esse
+item do array (com <code>pop</code>) e guardá-lo é o que impede a meia linha de virar produto.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:saída: CANECA 29.9">
+<p class="try-task"><strong>Missão:</strong> o <code>Transform</code> abaixo vê o pedaço e até imprime,
+mas nada sai pela boca de leitura — o evento <code>data</code> nunca chega. Conserte para o programa
+imprimir <code>saída: CANECA 29.9</code>.</p>
+<pre class="net">
+const { Transform } = require('node:stream');
+
+const t = new Transform({
+  transform(pedaco, encoding, cb) {
+    const saida = pedaco.toString().toUpperCase();
+    console.log('transformei:', saida);
+  }
+});
+
+t.on('data', (b) =&gt; console.log('saída:', b.toString()));
+t.write('caneca 29.9');
+t.end();
+</pre>
+<pre class="out">
+transformei: CANECA 29.9
+</pre>
+<pre class="solucao">
+const { Transform } = require('node:stream');
+
+const t = new Transform({
+  transform(pedaco, encoding, cb) {
+    cb(null, pedaco.toString().toUpperCase());
+  }
+});
+
+t.on('data', (b) =&gt; console.log('saída:', b.toString()));
+t.write('caneca 29.9');
+t.end();
+</pre>
+</div>
+
+<h2>5. A sobra que não terminou em quebra</h2>
+<p>Todo o padrão da seção anterior depende de uma coisa: a linha só é processada quando chega a
+<code>\n</code>. Se o arquivo termina sem quebra na última linha — e muitos terminam —, essa linha fica no
+<code>resto</code> e nunca sai:</p>
+<pre class="term">const { Transform } = require('node:stream');
+
+let resto = '';
+const maiusculas = new Transform({
+  transform(pedaco, encoding, cb) {
+    resto += pedaco.toString();
+    const linhas = resto.split('\n');
+    resto = linhas.pop();
+    cb(null, linhas.map((l) =&gt; l.toUpperCase() + '\n').join(''));
+  }
+});
+
+maiusculas.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+maiusculas.write('caneca 29.9\ncamiseta 59.9');
+maiusculas.end();
+console.log('ficou no resto:', JSON.stringify(resto));
+
+$ node sobra.js
+CANECA 29.9
+ficou no resto: "camiseta 59.9"</pre>
+<p>Uma linha transformada, uma perdida. O <code>end()</code> fecha a entrada, mas a função
+<code>transform</code> não roda de novo para o que sobrou — quem a escreveu é que precisa cuidar disso.
+As duas saídas honestas: garantir que todo arquivo termine com <code>\n</code> (é o que
+<code>writeFileSync</code> com <code>join('\n') + '\n'</code> faz), ou tratar o resto
+explicitamente, processando-o depois do <code>end</code>, como o programa acima imprime.</p>
+
+<h2>Formas diferentes de transformar o dado</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Do mais simples ao mais reutilizável</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>Cabe na memória?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td>texto inteiro</td><td><code>texto.toUpperCase()</code></td><td>sim, o arquivo todo</td><td>arquivo pequeno e transformação de uma passada</td></tr>
+<tr><td>no <code>data</code></td><td><code>on('data', b =&gt; destino.write(...))</code></td><td>um pedaço por vez</td><td>transformação que não olha a linha inteira</td></tr>
+<tr><td><code>Transform</code></td><td><code>new Transform({ transform })</code></td><td>um pedaço por vez</td><td>entra no meio de um <code>pipe</code>, e pode ser reaproveitado</td></tr>
+<tr><td><code>Transform</code> com resto</td><td><code>resto += pedaco; split('\n')</code></td><td>um pedaço + uma linha</td><td>formatar, filtrar ou validar linha por linha</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre o segundo e o terceiro não é de capacidade: é de <strong>lugar</strong>. Um
+<code>Transform</code> é um stream, então pode ser ligado com <code>pipe</code> a qualquer outra coisa,
+testado sozinho e usado em dois programas diferentes. A função solta dentro do <code>on('data')</code> só
+existe ali.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o callback esquecido</strong>
+<p>A função transformou, imprimiu e não devolveu nada. O pedaço entrou e nunca saiu:</p>
+<pre class="term">const { Transform } = require('node:stream');
+
+const t = new Transform({
+  transform(pedaco, encoding, cb) {
+    const saida = pedaco.toString().toUpperCase();
+    console.log('transformei:', saida);
+  }
+});
+
+t.on('data', (b) =&gt; console.log('saída:', b.toString()));
+t.write('caneca');
+t.end();
+console.log('fim');
+
+$ node semCallback.js
+transformei: CANECA
+fim</pre>
+<p>A linha <code>saída:</code> não apareceu. Sem <code>cb(null, saida)</code>, o stream espera para sempre
+o fim daquela volta — e o <code>data</code> seguinte nunca é emitido. Como consertar: toda função
+<code>transform</code> termina chamando <code>cb</code>, nem que seja <code>cb()</code> vazio para
+descartar o pedaço.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: transformou e ninguém leu</strong>
+<p>O <code>Transform</code> tem duas bocas, e o programa só usou a de entrada:</p>
+<pre class="term">const { Transform } = require('node:stream');
+
+const t = new Transform({
+  transform(pedaco, encoding, cb) {
+    cb(null, pedaco.toString().toUpperCase());
+  }
+});
+
+t.write('caneca 29.9\n');
+t.end();
+console.log('fim do programa');
+
+$ node semLeitor.js
+fim do programa</pre>
+<p>Nada foi impresso porque ninguém escutou o <code>data</code> desse stream nem ligou um
+<code>pipe</code> na saída. O transformar aconteceu; o resultado ficou na boca de leitura. Como consertar:
+um <code>t.on('data', …)</code> ou um <code>t.pipe(destino)</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>JSON.parse</code> pedaço por pedaço</strong>
+<p>Tentar interpretar um JSON inteiro dentro do <code>transform</code> funciona com arquivo pequeno e
+quebra com arquivo grande, porque nenhum pedaço é o arquivo todo:</p>
+<pre class="term">const fs = require('node:fs');
+const { Transform } = require('node:stream');
+
+const grande = [];
+for (let i = 1; i &lt;= 3000; i++) grande.push({ id: i, nome: 'Caneca', preco: 29.9 });
+fs.writeFileSync('dados/produtos-grande.json', JSON.stringify(grande));
+console.log('arquivo:', fs.statSync('dados/produtos-grande.json').size, 'bytes');
+
+const leitorJson = new Transform({
+  transform(pedaco, encoding, cb) {
+    try {
+      const lista = JSON.parse(pedaco.toString());
+      cb(null, 'vieram ' + lista.length + ' produtos\n');
+    } catch (e) {
+      cb(null, e.message + '\n');
+    }
+  }
+});
+
+const origem = fs.createReadStream('dados/produtos-grande.json');
+leitorJson.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+origem.pipe(leitorJson);
+
+$ node jsonPorPedaço.js
+arquivo: 121894 bytes
+Unexpected end of JSON input
+Unexpected token ':', ":"Caneca","... is not valid JSON</pre>
+<p>Dois pedaços, dois erros: o primeiro termina no meio do JSON e o segundo começa no meio de uma string.
+Como consertar: acumular tudo em <code>resto</code> e só interpretar no fim (é o caso do
+<code>readFile</code> da aula <a href="json-no-disco.html">JSON no disco</a>) — ou usar um formato de uma
+linha por registro, em que cada linha é um JSON completo.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As peças do <code>Transform</code></caption>
+<thead>
+<tr><th>Peça</th><th>O que faz</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new Transform({ transform })</code></td><td>cria o estágio</td><td>é stream de leitura e de escrita</td></tr>
+<tr><td><code>transform(pedaco, encoding, cb)</code></td><td>roda uma vez por pedaço</td><td><code>pedaco</code> costuma ser <code>Buffer</code></td></tr>
+<tr><td><code>cb(erro, saida)</code></td><td>fecha a volta</td><td>sem a chamada, o fluxo para</td></tr>
+<tr><td><code>t.pipe(destino)</code></td><td>liga a boca de leitura</td><td>devolve o destino</td></tr>
+<tr><td><code>resto</code></td><td>guarda a linha cortada</td><td>é variável sua, não do stream</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>nada sai do <code>Transform</code></td><td>esqueceu <code>cb(null, saida)</code></td><td>chamar o callback em toda volta</td></tr>
+<tr><td>o <code>data</code> nunca chega</td><td>ninguém escuta nem faz <code>pipe</code></td><td><code>t.pipe(destino)</code></td></tr>
+<tr><td>linhas com <code>NaN</code> ou <code>0.00</code></td><td>pedaço cortou a linha no meio</td><td>guardar o <code>resto</code> até a quebra</td></tr>
+<tr><td>a última linha não aparece</td><td>o arquivo não termina em <code>\n</code></td><td>processar o <code>resto</code> no fim</td></tr>
+<tr><td><code>Unexpected end of JSON input</code></td><td><code>JSON.parse</code> por pedaço</td><td>acumular tudo ou ler linha por linha</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete o estágio que devolve o pedaço em maiúsculas:
+<code>cb(null, pedaco.<input data-answer="toString()|toString">().toUpperCase())</code>.</div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual linha guarda a parte cortada antes de processar as linhas completas?
+<code>resto = linhas.<input data-answer="pop()|pop">();</code></div>
+</div>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">3. Um <code>Transform</code> serve como quê, num <code>pipe</code>?</p>
+<label><input type="radio" name="q1"> Só como destino, porque ele escreve</label>
+<label><input type="radio" name="q1"> Como destino de um <code>pipe</code> e origem de outro</label>
+<label><input type="radio" name="q1"> Só como origem, porque ele lê</label>
+<label><input type="radio" name="q1"> Nenhum dos dois: ele só funciona sozinho</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">4. Por que a formatação linha a linha saiu com <code>R$ NaN</code>?</p>
+<label><input type="radio" name="q2"> Porque <code>Number</code> não aceita ponto decimal</label>
+<label><input type="radio" name="q2"> Porque <code>toFixed</code> só funciona em inteiros</label>
+<label><input type="radio" name="q2"> Porque o arquivo estava corrompido</label>
+<label><input type="radio" name="q2"> Porque o pedaço terminou no meio da linha</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. O que acontece se a função <code>transform</code> não chamar o callback?</p>
+<label><input type="radio" name="q3"> O fluxo para naquele pedaço e nada mais sai</label>
+<label><input type="radio" name="q3"> O pedaço é descartado e o próximo continua</label>
+<label><input type="radio" name="q3"> O Node chama o callback sozinho com o pedaço original</label>
+<label><input type="radio" name="q3"> O programa termina com erro de sintaxe</label>
+</div>
+
+<h2>Missão final: o catálogo formatado, sem <code>NaN</code></h2>
+<p>O formatador abaixo ainda trata cada pedaço como se fosse uma linha inteira. Faça as três linhas
+saírem certas, mesmo com o corte caindo no meio da <code>camiseta</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:CHAVEIRO: R$ 9.90;;nao:NaN">
+<p class="try-task"><strong>Missão:</strong> guarde a sobra entre um pedaço e outro para que a saída seja
+<code>CANECA: R$ 29.90</code>, <code>CAMISETA: R$ 59.90</code> e <code>CHAVEIRO: R$ 9.90</code>, sem
+nenhum <code>NaN</code>.</p>
+<pre class="net">
+const { Transform } = require('node:stream');
+
+const formatador = new Transform({
+  transform(pedaco, encoding, cb) {
+    const linhas = pedaco.toString().split('\n').filter(Boolean);
+    const saida = linhas.map((linha) =&gt; {
+      const [nome, preco] = linha.split(';');
+      return nome.toUpperCase() + ': R$ ' + Number(preco).toFixed(2) + '\n';
+    }).join('');
+    cb(null, saida);
+  }
+});
+
+formatador.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+formatador.write('caneca;29.9\ncamiseta;');
+formatador.write('59.9\nchaveiro;9.9\n');
+formatador.end();
+</pre>
+<pre class="out">
+CANECA: R$ 29.90
+CAMISETA: R$ 0.00
+59.9: R$ NaN
+CHAVEIRO: R$ 9.90
+</pre>
+<pre class="solucao">
+const { Transform } = require('node:stream');
+
+let resto = '';
+const formatador = new Transform({
+  transform(pedaco, encoding, cb) {
+    resto += pedaco.toString();
+    const linhas = resto.split('\n');
+    resto = linhas.pop();
+    const saida = linhas.map((linha) =&gt; {
+      const [nome, preco] = linha.split(';');
+      return nome.toUpperCase() + ': R$ ' + Number(preco).toFixed(2) + '\n';
+    }).join('');
+    cb(null, saida);
+  }
+});
+
+formatador.on('data', (b) =&gt; console.log(b.toString().trimEnd()));
+formatador.write('caneca;29.9\ncamiseta;');
+formatador.write('59.9\nchaveiro;9.9\n');
+formatador.end();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um <code>Transform</code> é stream de leitura e de escrita: entra no meio do <code>pipe</code> como destino de um estágio e origem do seguinte.</li>
+  <li>A função <code>transform(pedaco, encoding, cb)</code> roda uma vez por pedaço e termina em <code>cb(erro, saida)</code> — sem o callback, o fluxo para.</li>
+  <li>O pedaço é um bloco de até 64 KB, não uma linha: ele corta qualquer coisa no meio.</li>
+  <li>Para trabalhar linha a linha, junte o pedaço ao <code>resto</code>, separe em <code>\n</code> e guarde o último item com <code>pop()</code> para a volta seguinte.</li>
+  <li>A sobra final, quando o arquivo não termina em <code>\n</code>, só sai se você processá-la depois do <code>end</code>.</li>
+  <li><code>JSON.parse</code> dentro de um <code>Transform</code> quebra com arquivo grande: nenhum pedaço é o documento inteiro.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

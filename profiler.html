@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Profiler | Guia Node.js</title>
+<meta name="description" content="Profiler no Node.js: medir cada etapa com performance.now, instrumentar funções num relatório com chamadas e porcentagem, e o que --cpu-prof e --prof mostram no relatório.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Profiler</span></h1>
+<p class="intro">A página de produtos da Ana levava 320 ms e ela sabia qual era o vilão: o cálculo do frete,
+seis linhas de multiplicação que ela reescreveu três vezes naquela semana. Reescreveu, mediu, continuou
+lento — porque o frete gastava 2 ms de 320. O vilão era outro, e ela nunca tinha olhado para ele: a consulta
+de produtos, que sozinha respondia por quase metade do tempo. Esta aula é sobre parar de adivinhar. Você vai
+medir cada etapa, montar um relatório com chamadas e porcentagem, decidir pelo topo da lista e medir de novo
+para provar que melhorou.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Medir cada etapa de um pedido com <code>performance.now()</code>.</li>
+  <li>Instrumentar funções num relatório com chamadas, tempo total e porcentagem.</li>
+  <li>Ler o relatório: tempo inclusivo, tempo exclusivo e por que o topo da lista é o que importa.</li>
+  <li><code>process.hrtime.bigint()</code> e a diferença de precisão entre os relógios.</li>
+  <li>Medir de novo depois da correção — a única prova de que melhorou.</li>
+  <li>O que <code>--cpu-prof</code> e <code>--prof</code> geram e como se abre cada relatório.</li>
+  <li>Os erros: otimizar a etapa errada, perder o caminho de erro e confundir média com pior caso.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno de tempos da cozinha</h2>
+<p>A cozinha da Ana tem três estações: o balcão anota o pedido, a cozinha prepara, a entrega embala. Quando
+um pedido demora, ninguém sabe onde — então cada estação passa a anotar a hora em que recebeu e a hora em que
+terminou. No fim do dia, a soma das anotações mostra a estação que segura a fila, e a porcentagem mostra
+quanto do tempo total ela consome.</p>
+<p>Um programa precisa do mesmo caderno. O erro do dia a dia é olhar para o código e achar que sabe onde
+está o problema; o palpite quase sempre cai na parte que você acabou de escrever, não na que mais demora. O
+caderno de tempos troca o palpite por um número, e a porcentagem troca a impressão por prioridade: 46% do
+tempo em uma função é onde começa o trabalho de hoje.</p>
+<p>Tem duas formas de anotar. A grossa mede o pedido inteiro, de ponta a ponta — boa para saber <em>se</em>
+está lento, inútil para saber <em>onde</em>. A fina mede cada chamada de função e acumula por nome; é o que
+o profiler do Node faz por dentro, com amostragem, e é o que você vai fazer aqui na mão. A vantagem da mão é
+que o relatório é do seu domínio: aparece <code>carregarProdutos</code>, não um endereço hexadecimal.</p>
+
+<h2>1. O problema: só o total, e um palpite</h2>
+<p>O primeiro programa da Ana mede o pedido inteiro — e só ele:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+async function carregarProdutos() { await timers.setTimeout(120); return 3; }
+async function calcularFrete() { await timers.setTimeout(80); return 12.5; }
+async function consultarEstoque() { await timers.setTimeout(60); return 57; }
+
+async function main() {
+  const inicio = performance.now();
+  await carregarProdutos();
+  await calcularFrete();
+  await consultarEstoque();
+  console.log('pedido: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+
+$ node total.js
+pedido: 260ms</pre>
+<p>O número é honesto e não ajuda. 260 ms é a resposta para “está lento?”, e a Ana já sabia disso. A pergunta
+que ela precisa responder é “onde?”, e para isso o cronômetro tem de ser ligado e desligado em cada etapa. O
+palpite dela — o frete — é o tipo de conclusão que só parece raciocínio: ela tinha mexido naquela função na
+semana anterior, então era ali. Medido, o frete não era o problema.</p>
+<p>Vale reparar numa coisa antes de seguir: as três funções do exemplo esperam com
+<code>timers.setTimeout</code> no lugar de ir ao banco. É o que permite medir no laboratório — e é fiel ao
+que interessa, porque o tempo perdido num servidor é quase todo <strong>espera</strong> (banco, disco, outro
+serviço), não conta de CPU.</p>
+
+<h2>2. Medir cada etapa com <code>performance.now()</code></h2>
+<p>Um par de leituras por etapa, e uma função que devolve o que a etapa devolveu sem esconder o tempo:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+async function carregarProdutos() { await timers.setTimeout(120); return 3; }
+async function calcularFrete() { await timers.setTimeout(80); return 12.5; }
+async function consultarEstoque() { await timers.setTimeout(60); return 57; }
+
+async function main() {
+  const inicio = performance.now();
+
+  let t = performance.now();
+  const produtos = await carregarProdutos();
+  console.log('carregarProdutos: ' + (performance.now() - t).toFixed(0) + 'ms (' + produtos + ' produtos)');
+
+  t = performance.now();
+  const frete = await calcularFrete();
+  console.log('calcularFrete: ' + (performance.now() - t).toFixed(0) + 'ms (R$ ' + frete.toFixed(2) + ')');
+
+  t = performance.now();
+  const estoque = await consultarEstoque();
+  console.log('consultarEstoque: ' + (performance.now() - t).toFixed(0) + 'ms (' + estoque + ' unidades)');
+
+  console.log('total: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+
+$ node etapas.js
+carregarProdutos: 120ms (3 produtos)
+calcularFrete: 80ms (R$ 12.50)
+consultarEstoque: 60ms (57 unidades)
+total: 260ms</pre>
+<p>Agora o pedido tem mapa. A consulta de produtos leva o dobro do frete, e as três etapas somam exatamente o
+total — o que prova que não há tempo escondido entre elas. Duas informações saem de graça: a ordem de
+grandeza de cada etapa e a conferência da soma, que é o primeiro sinal de que alguma coisa ficou fora do
+cronômetro quando os números não fecham.</p>
+<p><code>performance.now()</code> devolve milissegundos com fração de microssegundo e é global no Node. Para
+quem precisa de nanossegundos inteiros, existe <code>process.hrtime.bigint()</code>, que devolve um
+<code>BigInt</code> em nanossegundos — a diferença entre dois instantes é uma subtração de inteiros, sem
+arredondamento:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+async function main() {
+  const inicio = process.hrtime.bigint();
+  await timers.setTimeout(120);
+  const ns = process.hrtime.bigint() - inicio;
+  console.log('hrtime: ' + ns + ' ns');
+  console.log('em ms: ' + (Number(ns) / 1e6).toFixed(1));
+}
+main();
+
+$ node hrtime.js
+hrtime: 120000000 ns
+em ms: 120.0</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>performance.now()</code></dt>
+  <dd>Milissegundos desde o começo do processo, com fração. Bom para tempo de parede de uma etapa — é o que
+  o guia usa porque o número é legível direto.</dd>
+  <dt data-n="2"><code>process.hrtime.bigint()</code></dt>
+  <dd>Nanossegundos em <code>BigInt</code>, com base arbitrária (não é “desde 1970”). Só a diferença entre
+  duas leituras significa alguma coisa.</dd>
+  <dt data-n="3"><code>(a - b).toFixed(0)</code></dt>
+  <dd>Duas casas a menos de precisão na hora de imprimir. Em relatório que decide prioridade, <code>0</code>
+  casa decimal basta: 120,4 e 120,5 são a mesma decisão.</dd>
+</dl>
+
+<div class="trynode" data-modo="js" data-goal="texto:total: 320ms">
+<p class="try-task"><strong>Missão:</strong> o programa mede cada etapa, mas imprime <code>total: 0ms</code>
+porque a conta do total nunca foi feita. Faça a última linha mostrar <code>total: 320ms</code>.</p>
+<pre class="net">
+const timers = require('node:timers/promises');
+
+async function etapa(ms) { await timers.setTimeout(ms); }
+
+async function main() {
+  let total = 0;
+  for (const ms of [120, 80, 120]) {
+    const inicio = performance.now();
+    await etapa(ms);
+    console.log('etapa: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+  }
+  console.log('total: ' + total + 'ms');
+}
+main();
+</pre>
+<pre class="out">
+etapa: 120ms
+etapa: 80ms
+etapa: 120ms
+total: 0ms
+</pre>
+<pre class="solucao">
+const timers = require('node:timers/promises');
+
+async function etapa(ms) { await timers.setTimeout(ms); }
+
+async function main() {
+  const inicio = performance.now();
+  for (const ms of [120, 80, 120]) {
+    const t = performance.now();
+    await etapa(ms);
+    console.log('etapa: ' + (performance.now() - t).toFixed(0) + 'ms');
+  }
+  console.log('total: ' + (performance.now() - inicio).toFixed(0) + 'ms');
+}
+main();
+</pre>
+</div>
+
+<h2>3. Instrumentar funções: o relatório que se acumula</h2>
+<p>Medir etapa por etapa funciona para um fluxo conhecido. Quando há dezenas de funções e chamadas repetidas,
+o caminho é um medidor só, que envolve cada função e acumula por nome. A peça central é o
+<code>try/finally</code>: ele garante que a medição entra no relatório mesmo quando a função lança:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+const medidas = new Map();
+
+async function medir(nome, fn) {
+  const inicio = performance.now();
+  try {
+    return await fn();
+  } finally {
+    const antes = medidas.get(nome) || { chamadas: 0, total: 0 };
+    medidas.set(nome, {
+      chamadas: antes.chamadas + 1,
+      total: antes.total + (performance.now() - inicio)
+    });
+  }
+}
+
+async function carregarProdutos() { await timers.setTimeout(120); return 3; }
+async function precoDe(id) { await timers.setTimeout(40); return 29.9; }
+async function consultarEstoque() { await timers.setTimeout(60); return 57; }
+
+async function atenderPedido() {
+  const produtos = await medir('carregarProdutos', carregarProdutos);
+  const preco = await medir('precoDe', () =&gt; precoDe(1));
+  const preco2 = await medir('precoDe', () =&gt; precoDe(2));
+  const estoque = await medir('consultarEstoque', consultarEstoque);
+  return { produtos, preco, preco2, estoque };
+}
+
+async function main() {
+  const inicio = performance.now();
+  await atenderPedido();
+  const total = performance.now() - inicio;
+  console.log('pedido atendido em ' + total.toFixed(0) + 'ms');
+  console.log('--- relatório ---');
+
+  const soma = [...medidas.values()].reduce((s, m) =&gt; s + m.total, 0);
+  const linhas = [...medidas.entries()].sort((a, b) =&gt; b[1].total - a[1].total);
+  for (const [nome, m] of linhas) {
+    const pct = ((m.total / soma) * 100).toFixed(0);
+    console.log(nome.padEnd(18) + m.chamadas + 'x  ' + m.total.toFixed(0).padStart(4) + 'ms  ' + pct + '%');
+  }
+}
+main();
+
+$ node instrumentado.js
+pedido atendido em 260ms
+--- relatório ---
+carregarProdutos  1x   120ms  46%
+precoDe           2x    80ms  31%
+consultarEstoque  1x    60ms  23%</pre>
+<p>O relatório responde a pergunta que o total não respondia, e responde com prioridade: 46% do tempo está em
+<code>carregarProdutos</code>. Repare em <code>precoDe</code>: uma chamada de 40 ms parece barata, mas ela é
+feita duas vezes por pedido e chega a 31% — o relatório soma, e somar é o que revela o padrão “muitas chamadas
+pequenas”.</p>
+<p>Três peças fazem o medidor funcionar, e cada uma tem um motivo:</p>
+<ul>
+  <li><code>Map</code> por nome, não por posição: o relatório é indexado pela função, e a ordem final vem do
+  <code>sort</code>.</li>
+  <li><code>{ chamadas, total }</code> acumulando, não sobrescrevendo: um pedido chama a mesma função várias
+  vezes, e a média por chamada sai da divisão.</li>
+  <li><code>return await fn()</code> dentro do <code>try</code>: o valor volta igual, e o
+  <code>finally</code> mede a espera inteira, inclusive a rejeição.</li>
+</ul>
+
+<h2>4. Ler o relatório: inclusivo, exclusivo e o topo da lista</h2>
+<p>Um relatório de profiler de verdade — o do <code>--cpu-prof</code> — tem duas colunas de tempo por função,
+e confundi-las é o erro mais comum de quem começa:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As duas colunas de tempo</caption>
+<thead>
+<tr><th>Coluna</th><th>O que conta</th><th>Quando olhar</th></tr>
+</thead>
+<tbody>
+<tr><td>total (inclusivo)</td><td>o tempo da função <em>e de tudo o que ela chama</em></td><td>para achar a etapa que segura o pedido</td></tr>
+<tr><td>próprio (exclusivo)</td><td>só o tempo dentro da função, sem as filhas</td><td>para achar o trecho que queima CPU de verdade</td></tr>
+</tbody>
+</table>
+</div>
+<p>As duas leituras contam histórias diferentes. Uma função de 300 ms com 299 ms em uma filha tem tempo
+inclusivo alto e próprio baixo: ela não é o problema, ela só espera. Já uma função de 2 ms chamada 150 vezes
+tem próprio alto e inclusivo baixo — e é o caso que a intuição perde. A regra prática é começar pelo topo do
+inclusivo, descer até a primeira função cujo próprio tempo ainda é grande, e otimizar ali.</p>
+<p>No medidor desta aula, o número é inclusivo por construção: o <code>finally</code> mede a chamada inteira,
+com as filhas dentro. Isso basta para o primeiro corte — achar a etapa que domina — e é o que responde à
+pergunta da Ana.</p>
+<p>E o que fazer com um número grande? Três saídas, na ordem em que se tenta: <strong>não fazer</strong> (a
+consulta era necessária?), <strong>fazer menos vezes</strong> (cache, deduplicação) e <strong>fazer em
+paralelo</strong> o que é independente. Micro-otimizar a conta de dentro da função é o último recurso, e
+quase nunca é onde está o tempo.</p>
+
+<h2>5. Medir de novo: a única prova de que melhorou</h2>
+<p>O relatório apontou <code>carregarProdutos</code>, e a lista de produtos muda uma vez por hora: é o caso
+clássico de cache. A correção é de cinco linhas, e o número depois dela é o que fecha o trabalho:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+const cache = new Map();
+
+async function carregarProdutos() {
+  if (cache.has('produtos')) return cache.get('produtos');
+  await timers.setTimeout(120);
+  const lista = 3;
+  cache.set('produtos', lista);
+  return lista;
+}
+async function calcularFrete() { await timers.setTimeout(80); return 12.5; }
+async function consultarEstoque() { await timers.setTimeout(60); return 57; }
+
+async function atenderPedido() {
+  const inicio = performance.now();
+  await carregarProdutos();
+  await calcularFrete();
+  await consultarEstoque();
+  return performance.now() - inicio;
+}
+
+async function main() {
+  console.log('1º pedido: ' + (await atenderPedido()).toFixed(0) + 'ms');
+  console.log('2º pedido: ' + (await atenderPedido()).toFixed(0) + 'ms');
+}
+main();
+
+$ node comCache.js
+1º pedido: 260ms
+2º pedido: 140ms</pre>
+<p>260 ms no pedido frio, 140 ms no quente: 46% do tempo sumiu, exatamente a fatia que o relatório apontava.
+A comparação antes/depois é o que separa otimização de superstição — sem ela, a Ana teria reescrito o frete
+uma quarta vez. E note que o ganho é por pedido, não por processo: o primeiro pagamento da consulta continua
+existindo, e é por isso que cache tem prazo e invalidação, assunto de
+<a href="cache-em-memoria.html">Cache em memória</a>.</p>
+
+<h2>6. O profiler do V8: <code>--cpu-prof</code> e <code>--prof</code></h2>
+<p>O medidor da seção 3 só vê o que você envolveu. Para achar o que você não sabia que existia — uma
+serialização, um <code>JSON.parse</code> enorme, uma expressão regular que explode —, o Node traz o profiler
+do próprio V8, ligado por uma flag de linha de comando:</p>
+<pre>$ node --cpu-prof app.js
+$ node --cpu-prof --cpu-prof-dir=perfis app.js
+$ node --prof app.js
+$ node --prof-process isolate-0x3f8a1c0-12345-v20.11.0.log</pre>
+<p><code>--cpu-prof</code> grava um arquivo <code>.cpuprofile</code> — um JSON com os nós (as funções), as
+amostras e os intervalos de tempo. Ele abre no Chrome DevTools, na aba <em>Performance</em>, arrastando o
+arquivo para a janela: a tela mostra a mesma divisão desta aula, com tempo próprio e tempo total por função,
+e um gráfico de chamas (<em>flame graph</em>) em que cada barra larga é uma função que segurou a pilha por
+muito tempo.</p>
+<p><code>--prof</code> é o formato antigo: grava um arquivo <code>isolate-*.log</code> que precisa ser
+traduzido pelo <code>--prof-process</code> antes de virar texto legível. A saída é uma tabela por função, com
+uma coluna de tempo próprio em ticks, um sumário por tipo de código (JavaScript, coleta de lixo, C++) e a
+lista das funções mais caras.</p>
+<p><strong>Esta parte não roda na caixa do guia.</strong> O motor executa o seu arquivo e mostra a saída do
+programa, mas não liga o profiler do V8 nem grava <code>.cpuprofile</code>: não existe arquivo para abrir. Os
+comandos acima são os do seu terminal, e os números que eles produzem são do seu programa, na sua máquina —
+é por isso que o relatório da aula foi montado na mão, com o mesmo formato.</p>
+<p>Duas dicas de quem lê perfil todo dia. Primeira: profile o caso lento, não o caso médio — um perfil de 30
+ms de um pedido cacheado mostra só ruído. Segunda: desconfie do “tempo próprio” em código que espera; nesse
+caso o perfil aparece vazio de CPU justamente porque o tempo está no disco ou na rede, e o número que importa
+é a duração da etapa, não a chama.</p>
+
+<h2>Formas diferentes de medir o mesmo programa</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os relógios e os profilers</caption>
+<thead>
+<tr><th>Forma</th><th>Devolve</th><th>Roda na caixa?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>performance.now()</code></td><td>ms com fração</td><td>sim</td><td>tempo de uma etapa, em qualquer lugar</td></tr>
+<tr><td><code>process.hrtime.bigint()</code></td><td>ns em <code>BigInt</code></td><td>sim</td><td>precisa de inteiros, sem arredondar</td></tr>
+<tr><td>medidor com <code>Map</code></td><td>chamadas + total por função</td><td>sim</td><td>você quer o relatório com os nomes do seu domínio</td></tr>
+<tr><td><code>--cpu-prof</code></td><td><code>.cpuprofile</code> (JSON)</td><td>não</td><td>achar o que você não instrumentou</td></tr>
+<tr><td><code>--prof</code> + <code>--prof-process</code></td><td>texto com ticks por função</td><td>não</td><td>servidor sem DevTools à mão</td></tr>
+</tbody>
+</table>
+</div>
+<p>As três primeiras medem o que você apontou; as duas últimas medem tudo. Comece pelas primeiras — o custo
+de instrumentar é uma linha por função e o relatório já vem com nome de gente. Quando a resposta não
+aparecer, aí sim vale ligar o profiler do V8 e procurar no que você não pensou.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os termos do relatório</caption>
+<thead>
+<tr><th>Termo</th><th>Significa</th><th>Onde você vê</th></tr>
+</thead>
+<tbody>
+<tr><td>amostra (<em>sample</em>)</td><td>uma leitura de pilha feita pelo profiler</td><td><code>.cpuprofile</code>, campo <code>samples</code></td></tr>
+<tr><td>tempo próprio</td><td>tempo gasto na função, sem as filhas</td><td>coluna <em>Self time</em> do DevTools</td></tr>
+<tr><td>tempo total</td><td>tempo da função com tudo o que ela chama</td><td>coluna <em>Total time</em></td></tr>
+<tr><td>chama (<em>flame</em>)</td><td>barra empilhada por chamada</td><td>gráfico de chamas</td></tr>
+<tr><td>tique (<em>tick</em>)</td><td>unidade de amostra do <code>--prof</code></td><td>saída do <code>--prof-process</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: otimizar a etapa que não era o gargalo</strong>
+<p>A Ana passou a tarde no frete. O relatório, depois, mostrava onde o tempo estava:</p>
+<pre class="term">const timers = require('node:timers/promises');
+
+async function main() {
+  let t = performance.now();
+  await timers.setTimeout(700);
+  console.log('consulta de produtos: ' + (performance.now() - t).toFixed(0) + 'ms');
+
+  t = performance.now();
+  await timers.setTimeout(2);
+  console.log('cálculo do frete: ' + (performance.now() - t).toFixed(0) + 'ms');
+}
+main();
+
+$ node culpado.js
+consulta de produtos: 700ms
+cálculo do frete: 2ms</pre>
+<p>Duas horas de trabalho em 2 ms de 702 — 0,3% do tempo. O frete ficou mais bonito e o pedido continuou
+lento. O conserto não é de código: é de ordem. Meça antes de escolher, e escolha pelo topo da lista; a função
+que você acabou de escrever é a suspeita natural e quase nunca a mais cara.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o medidor sem <code>finally</code> esconde o caminho de erro</strong>
+<p>Sem o <code>finally</code>, a função que lança não entra no relatório — e o caminho que falha é justamente
+o que costuma ser lento:</p>
+<pre class="term">const timers = require('node:timers/promises');
+const comFinally = new Map();
+const semFinally = new Map();
+
+async function lento() {
+  await timers.setTimeout(90);
+  throw new Error('banco fora do ar');
+}
+
+async function medindoComFinally(nome, fn) {
+  const inicio = performance.now();
+  try { return await fn(); } finally {
+    comFinally.set(nome, (comFinally.get(nome) || 0) + (performance.now() - inicio));
+  }
+}
+
+async function medindoSemFinally(nome, fn) {
+  const inicio = performance.now();
+  const r = await fn();
+  semFinally.set(nome, (semFinally.get(nome) || 0) + (performance.now() - inicio));
+  return r;
+}
+
+async function main() {
+  try { await medindoComFinally('lento', lento); } catch (e) { console.log('erro tratado: ' + e.message); }
+  try { await medindoSemFinally('lento', lento); } catch (e) { console.log('erro tratado de novo'); }
+  console.log('com finally: ' + [...comFinally.entries()].map(([n, v]) =&gt; n + ' ' + v.toFixed(0) + 'ms').join(', '));
+  console.log('sem finally: ' + [...semFinally.entries()].length + ' registro(s)');
+}
+main();
+
+$ node finally.js
+erro tratado: banco fora do ar
+erro tratado de novo
+com finally: lento 90ms
+sem finally: 0 registro(s)</pre>
+<p>Um dos dois medidores perdeu 90 ms de espera porque a chamada lançou. Num relatório real, isso vira a
+conclusão errada: “o banco é rápido” — quando na verdade o banco é rápido no caminho de sucesso e lento no de
+erro. <code>try/finally</code> não é enfeite de estilo: é o que garante que a medição aconteça.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a média esconde o pior caso</strong>
+<p>Três pedidos, um frio e dois com cache quente. A média parece ótima:</p>
+<pre class="term">const timers = require('node:timers/promises');
+const medidas = new Map();
+
+async function medir(nome, fn) {
+  const inicio = performance.now();
+  try { return await fn(); } finally {
+    medidas.set(nome, (medidas.get(nome) || 0) + (performance.now() - inicio));
+  }
+}
+
+async function atender(cacheQuente) {
+  await medir('carregarProdutos', async () =&gt; { await timers.setTimeout(cacheQuente ? 0 : 260); });
+}
+
+async function main() {
+  await atender(false);
+  await atender(true);
+  await atender(true);
+  const total = medidas.get('carregarProdutos');
+  console.log('total acumulado: ' + total.toFixed(0) + 'ms');
+  console.log('média por pedido: ' + (total / 3).toFixed(0) + 'ms');
+}
+main();
+
+$ node media.js
+total acumulado: 260ms
+média por pedido: 87ms</pre>
+<p>87 ms de média e um cliente que esperou 260. A média dilui o caso ruim, e é o caso ruim que o cliente
+sente. Por isso relatório sério mostra p50, p95 e p99 — a mediana e os extremos — e por isso o próximo passo
+depois de otimizar a média é olhar o pior caso. Medir distribuição é o assunto de
+<a href="teste-de-carga.html">Teste de carga</a>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: comparar números de máquinas diferentes</strong>
+<p><code>performance.now()</code> começa em zero quando o processo nasce e mede tempo de parede: em outra
+máquina, o mesmo código mede outra coisa. O relatório de 260 ms do notebook da Ana não diz nada sobre o
+servidor dela, e o número de um colega não serve de meta. A comparação válida é sempre
+<strong>antes e depois, no mesmo lugar, com o mesmo programa</strong> — e, de preferência, repetida três vezes,
+porque a primeira rodada paga cache frio e compilação.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que cada peça devolve</caption>
+<thead>
+<tr><th>Peça</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>performance.now()</code></td><td>número (ms)</td><td>global; base no começo do processo</td></tr>
+<tr><td><code>process.hrtime.bigint()</code></td><td><code>BigInt</code> (ns)</td><td>só a diferença importa</td></tr>
+<tr><td><code>Number(ns) / 1e6</code></td><td>número (ms)</td><td>converte nanossegundos em milissegundos</td></tr>
+<tr><td><code>toFixed(0)</code></td><td>string</td><td>corta a precisão que não muda a decisão</td></tr>
+<tr><td><code>padEnd</code> / <code>padStart</code></td><td>string alinhada</td><td>é o que faz o relatório ficar legível</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Flags de linha de comando</caption>
+<thead>
+<tr><th>Flag</th><th>Gera</th><th>Como ler</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--cpu-prof</code></td><td><code>*.cpuprofile</code></td><td>Chrome DevTools, aba Performance</td></tr>
+<tr><td><code>--cpu-prof-dir=DIR</code></td><td>os perfis na pasta indicada</td><td>junto com <code>--cpu-prof</code></td></tr>
+<tr><td><code>--prof</code></td><td><code>isolate-*.log</code></td><td><code>node --prof-process arquivo.log</code></td></tr>
+<tr><td><code>--cpu-prof-interval=US</code></td><td>perfil com amostras mais juntas</td><td>mais precisão, mais custo</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>otimizou e o total não mudou</td><td>a etapa otimizada não era o gargalo</td><td>medir por etapa antes de escolher</td></tr>
+<tr><td>a soma das etapas não fecha com o total</td><td>tempo fora do cronômetro (serialização, fila)</td><td>medir o trecho que falta</td></tr>
+<tr><td>função lenta não aparece no relatório</td><td>medição sem <code>finally</code></td><td><code>try/finally</code> em volta</td></tr>
+<tr><td>média boa e cliente reclamando</td><td>a média esconde o pior caso</td><td>olhar p95/p99 e o pedido frio</td></tr>
+<tr><td>tudo com <code>0ms</code></td><td>relógio de resolução grosseira</td><td><code>performance.now()</code> ou <code>hrtime.bigint()</code></td></tr>
+<tr><td>número diferente em cada máquina</td><td>medida de tempo de parede, sem base comum</td><td>comparar antes/depois no mesmo lugar</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete a medição de uma etapa:
+<code>const t = <input data-answer="performance">.now();</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Qual método devolve nanossegundos inteiros em <code>BigInt</code>?
+<code>process.<input data-answer="hrtime.bigint()">()</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O total é 260 ms e a soma das etapas medidas é 200 ms. O que isso quer dizer?</p>
+<label><input type="radio" name="q1"> As medições estão erradas e devem ser refeitas</label>
+<label><input type="radio" name="q1"> Há 60 ms gastos fora das etapas instrumentadas</label>
+<label><input type="radio" name="q1"> O relógio do Node perde precisão depois de 200 ms</label>
+<label><input type="radio" name="q1"> O total sempre é maior e não significa nada</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Qual é a primeira coisa a olhar num relatório de profiler?</p>
+<label><input type="radio" name="q2"> A função com o menor tempo próprio</label>
+<label><input type="radio" name="q2"> A quantidade de linhas do relatório</label>
+<label><input type="radio" name="q2"> O topo da lista por tempo total</label>
+<label><input type="radio" name="q2"> A função que você escreveu por último</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O que <code>--cpu-prof</code> produz?</p>
+<label><input type="radio" name="q3"> Um arquivo <code>.cpuprofile</code> em JSON, aberto no DevTools</label>
+<label><input type="radio" name="q3"> Um resumo em texto no terminal, já ordenado</label>
+<label><input type="radio" name="q3"> Um log de acessos do servidor</label>
+<label><input type="radio" name="q3"> Uma pasta com capturas de tela do processo</label>
+</div>
+
+<h2>Missão final: ordenar o relatório</h2>
+<p>O medidor abaixo acumula os tempos, mas imprime as funções na ordem em que foram chamadas — e relatório
+fora de ordem não serve para decidir. Faça a saída terminar com a linha
+<code>mais lenta: carregarProdutos (120ms)</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:mais lenta: carregarProdutos">
+<p class="try-task"><strong>Missão:</strong> ordene as medidas da maior para a menor e imprima
+<code>mais lenta: carregarProdutos (120ms)</code> no fim.</p>
+<pre class="net">
+const timers = require('node:timers/promises');
+const medidas = new Map();
+
+async function medir(nome, fn) {
+  const inicio = performance.now();
+  try { return await fn(); } finally {
+    medidas.set(nome, (medidas.get(nome) || 0) + (performance.now() - inicio));
+  }
+}
+
+async function main() {
+  await medir('precoDe', async () =&gt; { await timers.setTimeout(40); });
+  await medir('carregarProdutos', async () =&gt; { await timers.setTimeout(120); });
+  await medir('consultarEstoque', async () =&gt; { await timers.setTimeout(60); });
+  for (const [nome] of medidas) console.log(nome);
+}
+main();
+</pre>
+<pre class="out">
+precoDe
+carregarProdutos
+consultarEstoque
+</pre>
+<pre class="solucao">
+const timers = require('node:timers/promises');
+const medidas = new Map();
+
+async function medir(nome, fn) {
+  const inicio = performance.now();
+  try { return await fn(); } finally {
+    medidas.set(nome, (medidas.get(nome) || 0) + (performance.now() - inicio));
+  }
+}
+
+async function main() {
+  await medir('precoDe', async () =&gt; { await timers.setTimeout(40); });
+  await medir('carregarProdutos', async () =&gt; { await timers.setTimeout(120); });
+  await medir('consultarEstoque', async () =&gt; { await timers.setTimeout(60); });
+  const ordenadas = [...medidas.entries()].sort((a, b) =&gt; b[1] - a[1]);
+  for (const [nome, ms] of ordenadas) console.log(nome + ': ' + ms.toFixed(0) + 'ms');
+  console.log('mais lenta: ' + ordenadas[0][0] + ' (' + ordenadas[0][1].toFixed(0) + 'ms)');
+}
+main();
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Medir o total responde “está lento?”; medir por etapa responde “onde?”, que é a pergunta que resolve.</li>
+  <li><code>performance.now()</code> dá milissegundos com fração e é global; <code>process.hrtime.bigint()</code> dá nanossegundos inteiros.</li>
+  <li>Instrumentar com <code>Map</code> + <code>try/finally</code> acumula chamadas e tempo por função, mesmo quando a função lança.</li>
+  <li>No relatório, tempo total (inclusivo) acha a etapa que segura o pedido; tempo próprio (exclusivo) acha quem queima CPU.</li>
+  <li>Comece pelo topo da lista e otimize ali: 46% do tempo numa função é o único argumento que decide.</li>
+  <li>Depois de corrigir, meça de novo — antes e depois, no mesmo lugar; sem isso, é palpite com mais passos.</li>
+  <li><code>--cpu-prof</code> grava <code>.cpuprofile</code> para o DevTools e <code>--prof</code> grava um log que o <code>--prof-process</code> traduz; nenhum dos dois roda na caixa do guia.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

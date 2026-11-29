@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravar um arquivo | Guia Node.js</title>
+<meta name="description" content="Gravar arquivo no Node.js: writeFileSync, o conteúdo como texto ou Buffer, JSON.stringify com indentação, mkdirSync para a pasta e writeFile com await — com a saída real.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Gravar um <span class="hl">arquivo</span></h1>
+<p class="intro">A Ana já sabia ler <code>dados/produtos.json</code> com o programa. Faltava o contrário:
+o desconto de fim de ano era calculado, aparecia bonito na tela e morria ali. Na manhã seguinte ela
+abria o arquivo no editor e lá estavam os preços antigos — o programa tinha calculado tudo outra vez e
+esquecido tudo outra vez. Nesta aula você vai fazer o caminho de volta: pegar o que o programa tem na
+memória, transformar em texto e entregar ao disco. E vai ver por que a primeira tentativa da Ana apagou
+o arquivo que ela queria manter.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li><code>writeFileSync(caminho, conteúdo)</code>: a ordem dos argumentos e o que ele devolve.</li>
+  <li>Que gravar <strong>substitui</strong> o arquivo inteiro — e o que fazer quando a ideia é continuar a partir do que já estava lá.</li>
+  <li><code>JSON.stringify</code> com indentação, para o arquivo continuar legível depois.</li>
+  <li>Por que o encoding aparece dos dois lados: na escrita e na leitura.</li>
+  <li><code>fs.mkdirSync(pasta, { recursive: true })</code> antes de gravar dentro de uma pasta nova.</li>
+  <li>A mesma gravação com <code>await</code>, pelo <code>fs/promises</code>.</li>
+  <li>Os erros reais: <code>EISDIR</code>, o retorno <code>undefined</code> e o arquivo certo sobrescrito por engano.</li>
+</ul>
+</div>
+
+<h2>A ideia: o caderno de pedidos</h2>
+<p>O balcão da Ana tem um caderno de pedidos. Escrever num arquivo é escrever nesse caderno: alguém
+precisa abrir, segurar a caneta, escrever e fechar. O programa não “anota” um dado só porque ele está
+numa variável — a variável é a memória curta do processo, e quando o processo termina ela vai embora com
+ele. O arquivo é a memória longa: é o que sobrevive ao desligamento e ao dia seguinte.</p>
+<p>A diferença entre gravar e acrescentar é a diferença entre uma folha nova e a folha que já estava
+escrita. O <code>writeFileSync</code> arranca a folha e põe uma nova no lugar: se o arquivo já tinha
+cinquenta linhas e você grava uma, o arquivo passa a ter uma. Isso é ótimo quando o conteúdo novo
+substitui o antigo — a lista de preços atualizada — e é um desastre quando o antigo era um histórico —
+o log de vendas do mês. Quem quer continuar na mesma folha usa outra função, o
+<code>appendFileSync</code>, que fica para a próxima aula.</p>
+<p>E tem o idioma da folha. Um arquivo não guarda “texto”: guarda bytes, e só faz sentido virar texto se
+quem escreveu e quem lê combinarem a mesma codificação — o <code>utf8</code>, na prática de todo dia.
+Se o programa escreve bytes e você abre o arquivo esperando letras, o que aparece na tela é um monte de
+número em hexadecimal. Não é arquivo corrompido: é arquivo lido no idioma errado, o mesmo susto da
+<a href="ler-arquivo.html">aula de leitura</a>, só que do lado de lá da caneta.</p>
+
+<h2>1. O problema: a conta que não fica salva</h2>
+<p>Este é o programa da Ana no dia do desconto. Ele lê o arquivo, aplica 10% em cada preço e imprime o
+resultado — e o resultado está certo:</p>
+<pre class="term">const fs = require('node:fs');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+const comDesconto = produtos.map((p) =&gt; ({ ...p, preco: p.preco * 0.9 }));
+
+for (const p of comDesconto) {
+  console.log(p.nome, 'por', p.preco.toFixed(2));
+}
+
+$ node desconto.js
+Caneca por 26.91
+Camiseta por 53.91
+Chaveiro por 8.91</pre>
+<p>O defeito não está na conta, está no destino: os três preços com desconto existem só na memória do
+processo. No instante em que o programa termina, <code>comDesconto</code> deixa de existir. O arquivo
+<code>dados/produtos.json</code> continua exatamente como estava, com 29.9, 59.9 e 9.9. Rodar o programa
+de novo lê os mesmos preços antigos e chega ao mesmo resultado — para sempre.</p>
+<p>Enquanto o número de produtos era três, a Ana dava conta de copiar à mão. A solução é a mesma da
+leitura, virada do avesso: em vez de o programa perguntar ao arquivo, ele <em>responde</em> ao arquivo.
+Uma linha a mais resolve, e é ela que esta aula disseca.</p>
+
+<h2>2. <code>writeFileSync</code>: o caminho e o conteúdo</h2>
+<p>A gravação mais direta é o <code>writeFileSync</code>, irmão do <code>readFileSync</code> que você já
+conhece. Ele recebe dois argumentos na ordem mais óbvia possível: onde gravar e o que gravar.</p>
+<pre class="term">const fs = require('node:fs');
+
+const linhas = ['Caneca 26.91', 'Camiseta 53.91', 'Chaveiro 8.91'];
+fs.writeFileSync('dados/promocao.txt', linhas.join('\n') + '\n');
+
+const texto = fs.readFileSync('dados/promocao.txt', 'utf8');
+console.log(texto.trim());
+console.log(fs.readdirSync('dados').join(' '));
+
+$ node gravar.js
+Caneca 26.91
+Camiseta 53.91
+Chaveiro 8.91
+produtos.json promocao.txt</pre>
+<p>A última linha é a prova de que o arquivo existe de verdade: o <code>readdirSync</code> listou a
+pasta <code>dados</code> e o <code>promocao.txt</code> está lá, ao lado do <code>produtos.json</code>.
+Nada de mágica — o programa não “lê de volta” o que ele mesmo escreveu da memória: ele pediu ao sistema
+operacional, que leu o arquivo do disco que acabou de receber os bytes.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fs</code></dt>
+  <dd>O módulo de arquivos, como nas aulas de leitura. A mesma chamada existe no
+  <code>fs/promises</code> (seção 7) e na forma com callback (<code>fs.writeFile</code>).</dd>
+  <dt data-n="2"><code>writeFileSync('dados/promocao.txt', …)</code></dt>
+  <dd>O primeiro argumento é o caminho, relativo ao <code>cwd</code> quando não começa com
+  <code>/</code>. O segundo é o conteúdo. Se o arquivo não existe, ele é criado; se existe, é
+  <strong>substituído</strong> — a seção 3 é sobre isso.</dd>
+  <dt data-n="3"><code>linhas.join('\n') + '\n'</code></dt>
+  <dd>O conteúdo é uma string, e uma string só: o <code>join</code> emenda as linhas com quebra de
+  linha, e o <code>+ '\n'</code> no fim faz o arquivo terminar com uma linha completa. Arquivo de texto
+  que termina sem quebra de linha dá problema em ferramenta de linha de comando, que passa a ver o
+  último pedaço como se fosse o começo de outra linha.</dd>
+  <dt data-n="4"><code>undefined</code></dt>
+  <dd>O <code>writeFileSync</code> não devolve o que foi gravado nem <code>true</code>: devolve
+  <code>undefined</code>. Quando dá errado, ele <strong>lança</strong> — e é por isso que o código de
+  produção embrulha a gravação num <code>try/catch</code>.</dd>
+</dl>
+
+<h2>3. Gravar substitui o arquivo inteiro</h2>
+<p>Essa é a parte que a Ana não sabia e que quase custou o histórico de preços. Duas gravações no mesmo
+arquivo, uma depois da outra, não somam: a segunda apaga o que a primeira escreveu.</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('aviso.txt', 'Promocao de natal');
+fs.writeFileSync('aviso.txt', 'Promocao de inverno');
+console.log(fs.readFileSync('aviso.txt', 'utf8'));
+
+$ node aviso.js
+Promocao de inverno</pre>
+<p>O <code>writeFileSync</code> abre o arquivo com a flag <code>'w'</code> (<em>write</em>), e essa flag
+tem duas consequências: cria o arquivo se ele não existir e <strong>zera</strong> o conteúdo se
+existir. Não há aviso, não há confirmação, não há lixeira. O que estava lá antes some no instante em que
+a chamada abre o arquivo.</p>
+<p>Isso é uma feature na maioria dos casos: quem grava a lista de preços atualizada <em>quer</em> que a
+lista antiga desapareça. Vira armadilha quando o arquivo é um histórico, um log ou um cadastro que o
+programa deveria só complementar. A regra prática: <strong>antes de gravar, pergunte se o conteúdo
+antigo ainda serve</strong>. Se a resposta for sim, o caminho é a
+<a href="acrescentar.html">próxima aula</a>, não esta.</p>
+
+<h2>4. <code>JSON.stringify</code>: transformar dado em texto</h2>
+<p>O <code>writeFileSync</code> aceita string ou <code>Buffer</code>. Um objeto do JavaScript não é nem
+uma coisa nem outra: é uma estrutura na memória. Quem converte é o <code>JSON.stringify</code>, o
+inverso do <code>JSON.parse</code>:</p>
+<pre class="term">const fs = require('node:fs');
+
+const caneca = { nome: 'Caneca', preco: 26.91, estoque: 12 };
+fs.writeFileSync('dados/caneca.json', JSON.stringify(caneca, null, 2) + '\n');
+console.log(fs.readFileSync('dados/caneca.json', 'utf8'));
+
+$ node salvarJson.js
+{
+  "nome": "Caneca",
+  "preco": 26.91,
+  "estoque": 12
+}</pre>
+<p>O terceiro argumento do <code>stringify</code> é a indentação: <code>2</code> quer dizer dois espaços
+por nível. Sem ele, o JSON sai numa linha só, correto e ilegível — e o arquivo que era para ser
+conferido por gente passa a ser conferido só por programa. O segundo argumento, que aqui vai
+<code>null</code>, é a lista de propriedades que entram (ou uma função que filtra); <code>null</code>
+quer dizer “todas”.</p>
+<p>Repare também na combinação com a leitura: o programa grava e relê o próprio resultado, e o que
+aparece na tela é o texto do arquivo, não o objeto. Se você chamar o <code>JSON.parse</code> nesse texto,
+volta o objeto — é assim que dado entra e sai do disco sem perder a forma.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:Caneca 26.91;;nao:{">
+<p class="try-task"><strong>Missão:</strong> a Ana quer a promoção num arquivo que dê para ler no
+celular, uma linha por produto — e o programa está gravando o JSON inteiro numa linha só. Grave
+<code>dados/nota.txt</code> com uma linha por produto, no formato <code>nome preço</code>
+(<code>Caneca 26.91</code>), e imprima o que ficou no arquivo.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const produtos = [
+  { nome: 'Caneca', preco: 26.91 },
+  { nome: 'Camiseta', preco: 53.91 },
+  { nome: 'Chaveiro', preco: 8.91 }
+];
+
+fs.writeFileSync('dados/nota.txt', JSON.stringify(produtos));
+console.log(fs.readFileSync('dados/nota.txt', 'utf8'));
+</pre>
+<pre class="out">
+[{"nome":"Caneca","preco":26.91},{"nome":"Camiseta","preco":53.91},{"nome":"Chaveiro","preco":8.91}]
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const produtos = [
+  { nome: 'Caneca', preco: 26.91 },
+  { nome: 'Camiseta', preco: 53.91 },
+  { nome: 'Chaveiro', preco: 8.91 }
+];
+
+const linhas = produtos.map((p) =&gt; p.nome + ' ' + p.preco);
+fs.writeFileSync('dados/nota.txt', linhas.join('\n') + '\n');
+console.log(fs.readFileSync('dados/nota.txt', 'utf8'));
+</pre>
+</div>
+
+<h2>5. Texto ou bytes: o encoding dos dois lados</h2>
+<p>Na escrita, a Ana passou uma string e o arquivo ficou certo. Na leitura de volta, ela esqueceu o
+<code>'utf8'</code> e levou o susto que já conhece:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('total.txt', 'R$ 1.054,30');
+const bruto = fs.readFileSync('total.txt');
+console.log(bruto);
+console.log(bruto.length, 'bytes');
+console.log(bruto.toString('utf8'));
+
+$ node total.js
+&lt;Buffer 52 24 20 31 2e 30 35 34 2c 33 30&gt;
+11 bytes
+R$ 1.054,30</pre>
+<p>Onze bytes para onze caracteres — e nesse caso coincide porque todos são ASCII. Se o texto fosse
+“Café”, a conta já não fecharia: <code>é</code> ocupa dois bytes em <code>utf8</code>. O
+<code>toString('utf8')</code> da última linha é a tradução: pega os bytes e devolve as letras, do mesmo
+jeito que o segundo argumento do <code>readFileSync</code> faria.</p>
+<p>Do lado da escrita, a regra é a mesma e mais simples: <strong>string é texto, Buffer é
+byte</strong>. O <code>writeFileSync</code> com string grava os bytes daquela string em
+<code>utf8</code> por padrão. Se o que você tem é um Buffer — uma imagem, um PDF, o resultado de um
+<code>crypto.randomBytes</code> —, passe o Buffer e não passe encoding nenhum: converter imagem para
+string estraga os bytes, e o arquivo que era para ser uma foto vira um texto sem sentido.</p>
+
+<h2>6. A pasta precisa existir: <code>mkdirSync</code></h2>
+<p>O <code>writeFileSync</code> cria o <em>arquivo</em> que falta, mas não cria a <em>pasta</em> que
+falta. Antes de gravar dentro de uma pasta nova, ela precisa estar lá:</p>
+<pre class="term">const fs = require('node:fs');
+const path = require('node:path');
+
+const pasta = path.join(__dirname, 'saida');
+fs.mkdirSync(pasta, { recursive: true });
+
+const arquivo = path.join(pasta, 'resumo.txt');
+fs.writeFileSync(arquivo, 'Caneca 12\nCamiseta 5\nChaveiro 40\n');
+
+console.log(arquivo);
+console.log(fs.readdirSync(pasta).join(' '));
+
+$ node pasta.js
+/home/ana/loja/saida/resumo.txt
+resumo.txt</pre>
+<p>O <code>path.join(__dirname, 'saida')</code> da segunda linha é o formato que funciona de qualquer
+pasta; a aula <a href="caminhos.html">Caminhos</a> explica o <code>__dirname</code> por dentro. O
+<code>{ recursive: true }</code> faz o <code>mkdirSync</code> criar todos os níveis que faltarem —
+<code>saida/2024/dezembro</code> vira três pastas de uma vez — e, principalmente, faz ele
+<strong>não reclamar</strong> quando a pasta já existe. Sem essa opção, rodar o programa duas vezes
+daria <code>EEXIST</code> na segunda; com ela, o programa é idempotente: rodar uma ou dez vezes deixa o
+mesmo resultado.</p>
+<p>Vale a franqueza sobre o laboratório: <strong>na caixa da aula, gravar dentro de uma pasta que ainda
+não existe funciona</strong> — o motor cria o caminho para você. No Node de verdade isso é
+<code>ENOENT</code>, com a mesma mensagem da leitura. Por isso o <code>mkdirSync</code> com
+<code>recursive</code> não é enfeite: é a linha que faz o programa rodar igual nos dois lugares.</p>
+
+<h2>7. Com <code>await</code>: <code>fs/promises</code></h2>
+<p>Num servidor, gravar e esperar o disco não deveria travar o atendimento das outras pessoas. O módulo
+<code>fs/promises</code> tem a mesma gravação em forma de promessa, e o <code>await</code> deixa o
+código na ordem em que as coisas acontecem:</p>
+<pre class="term">const fs = require('node:fs/promises');
+
+async function main() {
+  await fs.writeFile('dados/nota.txt', 'Caneca 26.91');
+  const texto = await fs.readFile('dados/nota.txt', 'utf8');
+  console.log('gravado:', texto);
+}
+
+main();
+
+$ node comAwait.js
+gravado: Caneca 26.91</pre>
+<p>São as mesmas funções, sem o <code>Sync</code> no nome e devolvendo promessa: <code>writeFile</code>,
+<code>readFile</code>, <code>mkdir</code>, <code>appendFile</code>. O <code>await</code> só existe
+dentro de função <code>async</code>, daí o <code>main()</code> em volta — e, num arquivo de módulo ES,
+ele pode ficar no topo, sem função nenhuma (a aula <a href="esm.html">Módulos ES</a> explica quando
+isso vale).</p>
+<p>A escolha entre as três formas é a mesma da leitura: <code>writeFileSync</code> em script curto e em
+teste; <code>await</code> em servidor, CLI e qualquer código novo; a forma com callback só quando você
+está no meio de código antigo que já é assim. O nome <code>fs.writeFile(p, c, cb)</code> existe e
+funciona, mas exige tratar o erro dentro de uma função separada — mais linhas para o mesmo
+resultado.</p>
+
+<h2>Formas diferentes de gravar o mesmo arquivo</h2>
+<p>Quatro maneiras, uma escolha: o que o programa precisa fazer enquanto os bytes vão para o disco.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As formas de gravar</caption>
+<thead>
+<tr><th>Forma</th><th>Código</th><th>O programa espera?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>writeFileSync</code></td><td><code>fs.writeFileSync(p, texto)</code></td><td>sim</td><td>script curto, teste, arquivo pequeno</td></tr>
+<tr><td>callback</td><td><code>fs.writeFile(p, texto, cb)</code></td><td>não</td><td>código antigo, ou quando a função já é callback</td></tr>
+<tr><td>promessa</td><td><code>await fs.writeFile(p, texto)</code></td><td>não</td><td>servidor, CLI e código novo</td></tr>
+<tr><td>stream</td><td><code>fs.createWriteStream(p)</code></td><td>não</td><td>gravar aos poucos, arquivo grande, log contínuo</td></tr>
+</tbody>
+</table>
+</div>
+<p>A diferença entre os três primeiros é só <em>como</em> o resultado chega. A do stream é outra: ele
+não monta o conteúdo inteiro na memória antes de gravar, então dá para escrever um arquivo de 2 GB sem
+derrubar o processo. Também é o único que precisa de um cuidado extra no fim: fechar o stream
+(<code>stream.end()</code>) é o que garante que o último pedaço chegou ao disco.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: gravar em cima de uma pasta</strong>
+<p>A Ana trocou a ordem dos argumentos e passou a pasta onde ia o conteúdo. O Node abriu
+<code>dados</code>, viu que era um diretório e parou:</p>
+<pre class="term">const fs = require('node:fs');
+
+fs.writeFileSync('dados', 'Caneca 26.91');
+
+$ node errado.js
+Error: EISDIR: illegal operation on a directory, open
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:5:4)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p><code>EISDIR</code> é “operação ilegal num diretório”: dá para abrir a pasta, mas não para escrever
+um arquivo com o nome dela. A mensagem não mostra o caminho, o que atrapalha na hora de descobrir
+<em>qual</em> argumento estava errado. <strong>Como consertar:</strong> apontar para um arquivo dentro
+da pasta — <code>'dados/nota.txt'</code> — e não para a pasta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o retorno <code>undefined</code> lido como “não gravou”</strong>
+<p>A Ana quis confirmar a gravação pelo retorno da função. Como
+<code>fs.writeFileSync</code> devolve <code>undefined</code>, o teste deu falso e o programa anunciou
+uma falha que não houve:</p>
+<pre class="term">const fs = require('node:fs');
+
+const ok = fs.writeFileSync('aviso.txt', 'Promocao de inverno');
+console.log('retorno:', ok);
+
+if (!ok) {
+  console.log('nao gravou');
+}
+
+$ node confirmar.js
+retorno: undefined
+nao gravou</pre>
+<p>O arquivo foi gravado — quem diz que não é o <code>undefined</code>, que no <code>if</code> vira
+falso. O <code>writeFileSync</code> não devolve resultado: quando algo sai errado, ele lança uma
+exceção. <strong>Como consertar:</strong> não testar o retorno; embrulhar a chamada num
+<code>try/catch</code>, ou conferir depois com <code>fs.existsSync</code> /
+<code>fs.statSync</code> se a prova é necessária.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o arquivo do projeto sobrescrito por engano</strong>
+<p>Uma variável com o nome errado apontou para o <code>package.json</code>, e a gravação foi em frente
+sem perguntar nada:</p>
+<pre class="term">// grava.js
+const fs = require('node:fs');
+fs.writeFileSync('package.json', 'Caneca 26.91');
+
+$ node grava.js
+$ cat package.json
+Caneca 26.91</pre>
+<p>O <code>package.json</code> deixou de ser JSON e passou a ser uma linha de texto: o
+<code>npm start</code> daquele projeto nunca mais vai funcionar, e o erro que aparece depois não tem
+nada a ver com a gravação. <strong>Como consertar:</strong> imprimir o caminho antes de gravar
+(<code>console.log(caminho)</code>), montar o caminho com <code>path.join</code> em vez de digitar à mão
+e, em código que apaga ou substitui, guardar uma cópia antes. Não há lixeira para
+<code>writeFileSync</code>.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As funções de gravação</caption>
+<thead>
+<tr><th>Função</th><th>Devolve</th><th>Observação</th></tr>
+</thead>
+<tbody>
+<tr><td><code>fs.writeFileSync(p, dados)</code></td><td><code>undefined</code></td><td>substitui o arquivo inteiro</td></tr>
+<tr><td><code>fs.writeFileSync(p, dados, { flag: 'a' })</code></td><td><code>undefined</code></td><td>acrescenta no fim, sem apagar</td></tr>
+<tr><td><code>fs.writeFile(p, dados, cb)</code></td><td>nada (chama <code>cb(erro)</code>)</td><td>erro primeiro, sempre</td></tr>
+<tr><td><code>await fs.writeFile(p, dados)</code></td><td>promessa</td><td>módulo <code>node:fs/promises</code></td></tr>
+<tr><td><code>fs.mkdirSync(p, { recursive: true })</code></td><td><code>undefined</code></td><td>cria a pasta e não reclama se existir</td></tr>
+<tr><td><code>JSON.stringify(obj, null, 2)</code></td><td>string</td><td>o <code>2</code> é a indentação</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que vai no segundo argumento</caption>
+<thead>
+<tr><th>Você tem</th><th>Passe</th><th>O arquivo fica</th></tr>
+</thead>
+<tbody>
+<tr><td>uma string</td><td>a string</td><td>texto em <code>utf8</code></td></tr>
+<tr><td>um objeto ou array</td><td><code>JSON.stringify(x, null, 2)</code></td><td>JSON legível</td></tr>
+<tr><td>um <code>Buffer</code></td><td>o Buffer, sem encoding</td><td>os bytes exatos</td></tr>
+<tr><td>várias linhas</td><td><code>linhas.join('\n') + '\n'</code></td><td>uma linha por item</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>EISDIR … open</code></td><td>o caminho é uma pasta</td><td>apontar para um arquivo dentro dela</td></tr>
+<tr><td>o arquivo ficou com uma linha só</td><td>faltou o <code>\n</code> no <code>join</code></td><td><code>linhas.join('\n') + '\n'</code></td></tr>
+<tr><td>o conteúdo antigo desapareceu</td><td><code>writeFileSync</code> substitui</td><td><code>appendFileSync</code>, ou <code>{ flag: 'a' }</code></td></tr>
+<tr><td><code>[object Object]</code> no arquivo</td><td>objeto passado direto</td><td><code>JSON.stringify</code> antes</td></tr>
+<tr><td><code>ENOENT … open</code> ao gravar</td><td>a pasta não existe</td><td><code>mkdirSync(pasta, { recursive: true })</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">1. Complete a gravação do texto no arquivo:
+<code>fs.<input data-answer="writeFileSync">('dados/nota.txt', 'Caneca 26.91');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">2. Complete a criação da pasta, sem erro se ela já existir:
+<code>fs.mkdirSync(pasta, { <input data-answer="recursive">: true });</code></div>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">3. O arquivo já tinha dez linhas e você chamou <code>fs.writeFileSync(p, 'oi')</code>. Como o arquivo fica?</p>
+<label><input type="radio" name="q1"> Com as dez linhas e mais <code>oi</code> no fim</label>
+<label><input type="radio" name="q1"> Com as dez linhas e <code>oi</code> no começo</label>
+<label><input type="radio" name="q1"> Só com <code>oi</code>: o conteúdo antigo foi apagado</label>
+<label><input type="radio" name="q1"> Com erro, porque o arquivo já existia</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">4. O que <code>fs.writeFileSync</code> devolve quando dá tudo certo?</p>
+<label><input type="radio" name="q2"> <code>true</code></label>
+<label><input type="radio" name="q2"> <code>undefined</code></label>
+<label><input type="radio" name="q2"> O número de bytes gravados</label>
+<label><input type="radio" name="q2"> O caminho do arquivo</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">5. O que fazer com um objeto antes de entregar ao <code>writeFileSync</code>?</p>
+<label><input type="radio" name="q3"> Converter com <code>JSON.stringify</code></label>
+<label><input type="radio" name="q3"> Passar o objeto direto, que o Node converte</label>
+<label><input type="radio" name="q3"> Passar cada propriedade como argumento</label>
+<label><input type="radio" name="q3"> Converter com <code>JSON.parse</code></label>
+</div>
+
+<h2>Missão final: gravar de volta o preço novo</h2>
+<p>O desconto da Ana agora vai para o disco. A caixa abaixo lê <code>dados/produtos.json</code>,
+acrescenta 1 no estoque da caneca e grava tudo de volta — mas grava o JSON numa linha só, e ninguém
+consegue conferir. Faça o arquivo voltar com a formatação de dois espaços, do jeito que estava.</p>
+<div class="trynode" data-modo="js" data-goal="texto:&quot;estoque&quot;: 13">
+<p class="try-task"><strong>Missão:</strong> grave o array de volta em <code>dados/produtos.json</code>
+com <code>JSON.stringify(produtos, null, 2)</code> e imprima o conteúdo do arquivo. A saída tem de
+mostrar a caneca com <code>"estoque": 13</code> — com o espaço depois dos dois pontos.</p>
+<pre class="net">
+const fs = require('node:fs');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+produtos[0].estoque += 1;
+
+fs.writeFileSync('dados/produtos.json', JSON.stringify(produtos));
+console.log(fs.readFileSync('dados/produtos.json', 'utf8'));
+</pre>
+<pre class="out">
+[{"id":1,"nome":"Caneca","preco":29.9,"estoque":13},{"id":2,"nome":"Camiseta","preco":59.9,"estoque":5},{"id":3,"nome":"Chaveiro","preco":9.9,"estoque":40}]
+</pre>
+<pre class="solucao">
+const fs = require('node:fs');
+
+const produtos = JSON.parse(fs.readFileSync('dados/produtos.json', 'utf8'));
+produtos[0].estoque += 1;
+
+fs.writeFileSync('dados/produtos.json', JSON.stringify(produtos, null, 2) + '\n');
+console.log(fs.readFileSync('dados/produtos.json', 'utf8'));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>fs.writeFileSync(caminho, conteúdo)</code> grava e devolve <code>undefined</code>; quando falha, lança.</li>
+  <li>Gravar <strong>substitui</strong> o arquivo inteiro: quem quer somar ao que já existe usa <code>appendFileSync</code>.</li>
+  <li>Objeto vira texto com <code>JSON.stringify(obj, null, 2)</code>, e o <code>2</code> é o que mantém o arquivo legível.</li>
+  <li>String é texto, Buffer é byte: passe <code>'utf8'</code> na leitura e nunca converta imagem em string.</li>
+  <li><code>mkdirSync(pasta, { recursive: true })</code> garante a pasta e não reclama quando ela já existe.</li>
+  <li><code>await fs.writeFile(…)</code> faz a mesma gravação sem travar o programa — é a forma dos serviços.</li>
+  <li>Antes de gravar, imprima o caminho: um nome de variável errado apaga o arquivo do projeto sem aviso.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HTTPS | Guia Node.js</title>
+<meta name="description" content="HTTPS no Node.js: o TLS terminando no nginx, certbot e renovação, redirect de 80 para 443 com X-Forwarded-Proto, HSTS e cookie Secure, com transcrições reais.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">HTTPS</span></h1>
+<p class="intro">A Ana mandou o link da loja para uma cliente e recebeu de volta um print: o navegador
+dizendo “Sua conexão não é particular”, em vermelho, com um botão de “voltar para a segurança”. Nada estava
+invadido — só faltava o cadeado. O cadeado não é enfeite: sem ele, o que a cliente digita na tela de login
+viaja pela internet como texto, e qualquer um no caminho de rede lê. Nesta aula a Ana coloca o certificado
+no ar, decide onde o TLS termina e faz o Node se comportar como um servidor seguro, mesmo falando HTTP puro
+com o <a href="reverse-proxy.html">proxy</a> ali na frente.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que o TLS protege de verdade — e de quem.</li>
+  <li>Por que o TLS termina no nginx e não dentro do processo Node.</li>
+  <li>Como o certbot consegue e renova o certificado, e o que ele muda no arquivo do nginx.</li>
+  <li>Como redirecionar 80 para 443 quando o Node só vê HTTP.</li>
+  <li>O que <code>X-Forwarded-Proto</code> tem a ver com esse redirect.</li>
+  <li>HSTS: o cabeçalho que faz o navegador esquecer o <code>http</code>.</li>
+  <li>As flags de cookie <code>Secure</code>, <code>HttpOnly</code> e <code>SameSite</code>.</li>
+</ul>
+</div>
+
+<h2>A ideia: o lacre e a carteira de identidade</h2>
+<p>Numa feira, você entrega o dinheiro na mão. Se ninguém no caminho pegar, tudo bem — e é assim que o HTTP
+funciona: o pedido vai de máquina em máquina, e qualquer um no trajeto pode ler e até trocar o conteúdo. O
+HTTPS põe esse conteúdo dentro de um envelope lacrado: quem intercepta vê que algo passou, mas não vê o quê,
+e não consegue alterar sem quebrar o lacre.</p>
+<p>O lacre é a criptografia. Mas criptografia sozinha não resolve um problema anterior: com quem você está
+falando? Se alguém monta uma barraca idêntica à da Ana no meio da praça e diz “sou eu”, o lacre não ajuda em
+nada. É aí que entra a segunda parte do HTTPS, a <strong>carteira de identidade</strong>: o certificado, um
+arquivo assinado por uma autoridade (a “CA”) que atesta “esta chave pública pertence a
+<code>loja.test</code>”. O navegador já conhece as autoridades e confere a assinatura sozinho.</p>
+<p>Então HTTPS são duas coisas juntas: <strong>confidencialidade</strong> (ninguém no caminho lê) e
+<strong>identidade</strong> (é mesmo o <code>loja.test</code>). Quando o navegador mostra o cadeado, ele está
+dizendo que conferiu as duas — e que a assinatura bate com uma autoridade que ele reconhece.</p>
+
+<h2>1. Onde o TLS termina</h2>
+<p>A primeira decisão não é de código: <strong>quem</strong> faz o handshake TLS. O Node sabe fazer — existe
+<code>https.createServer</code> com certificado e chave —, mas em produção quase sempre é o proxy que faz.
+A razão é prática: um certificado só, um lugar para renovar, e o Node falando HTTP simples com
+<code>127.0.0.1</code>, sem se preocupar com versão de TLS nem com conjunto de cifras.</p>
+<p>Isso se chama <em>terminar o TLS no proxy</em> (TLS termination). O cliente fala HTTPS com o nginx; o
+nginx fala HTTP com o Node. A partir daí, o seu processo <strong>não sabe</strong> que a conexão do cliente é
+segura — a não ser que o proxy conte. E é exatamente isso que a linha
+<code>proxy_set_header X-Forwarded-Proto $scheme;</code> faz: avisa em cada requisição se o lado de fora era
+<code>http</code> ou <code>https</code>.</p>
+<dl class="anatomy">
+  <dt data-n="1">terminar no proxy</dt>
+  <dd>O handshake e a descriptografia acontecem no nginx; o Node recebe texto puro em <code>127.0.0.1</code>.
+  O trecho interno nunca sai da máquina.</dd>
+  <dt data-n="2"><code>$scheme</code></dt>
+  <dd>Variável do nginx com o esquema da conexão do cliente. Vira <code>X-Forwarded-Proto: https</code> na
+  requisição que o Node recebe.</dd>
+  <dt data-n="3">sem essa linha</dt>
+  <dd>O Node não tem como distinguir as duas situações — e qualquer decisão que dependa de “é seguro?”
+  (cookie, redirect, URL absoluta) sai errada.</dd>
+</dl>
+
+<h2>2. O certificado em três comandos</h2>
+<p>O certificado vem de uma autoridade. A gratuita e mais usada é a Let's Encrypt, e o programa que conversa
+com ela é o certbot. A transcrição abaixo é de um servidor de verdade — a caixa desta aula não roda
+<code>certbot</code> nem <code>sudo</code>:</p>
+<pre class="term">ana@192.0.2.10:~$ sudo certbot --nginx -d loja.test
+Saving debug log to /var/log/letsencrypt/letsencrypt.log
+Requesting a certificate for loja.test
+
+Successfully received certificate.
+Certificate is saved at: /etc/letsencrypt/live/loja.test/fullchain.pem
+Key is saved at:         /etc/letsencrypt/live/loja.test/privkey.pem
+This certificate expires on 2025-02-28.
+These files will be updated when the certificate renews.
+Certbot has set up a scheduled task to automatically renew this certificate in the background.
+
+Deploying certificate
+Successfully deployed certificate for loja.test to /etc/nginx/sites-enabled/loja
+Congratulations! You have successfully enabled HTTPS on https://loja.test</pre>
+<p>O <code>--nginx</code> é o que faz a mágica: o certbot não só pede o certificado como <strong>edita o
+arquivo do site</strong>, acrescentando o <code>listen 443 ssl</code>, os caminhos do certificado e da chave e
+um <code>listen 80</code> que redireciona. Três detalhes do texto acima merecem atenção: o certificado e a
+chave ficam em arquivos separados, a data de validade é de cerca de 90 dias, e o próprio certbot já agenda a
+renovação.</p>
+<p>Se o comando falhar, o motivo costuma ser anterior ao certificado: o domínio precisa apontar para o IP
+daquele servidor (registro DNS), a porta 80 precisa estar aberta (a validação passa por ela) e o
+<code>server_name</code> do nginx precisa bater com o domínio pedido. Vale conferir os três antes de rodar de
+novo — cada tentativa conta no limite da autoridade.</p>
+
+<h2>3. O que o cliente vê depois</h2>
+<p>Com o certificado no lugar, a resposta muda de forma. Repare que agora é <code>https://</code> e que o
+protocolo virou HTTP/2:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I https://loja.test/
+HTTP/2 200
+server: nginx/1.24.0
+content-type: application/json; charset=utf-8
+strict-transport-security: max-age=31536000; includeSubDomains
+content-length: 34</pre>
+<p>Três coisas para notar. A primeira: os cabeçalhos vêm em minúsculas porque HTTP/2 é assim — não é o
+nginx mudando de humor. A segunda: o <code>Content-Type</code> continua sendo o que o Node escreveu; o proxy
+não reescreve o corpo nem os cabeçalhos da aplicação. A terceira: o <code>strict-transport-security</code>
+está ali, e ele é o assunto da seção 5.</p>
+<p>Para ver o certificado em si, o <code>curl -v</code> mostra o que o handshake negociou:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -vI https://loja.test/ 2&gt;&amp;1 | grep -E "subject|issuer|expire|SSL"
+*  subject: CN=loja.test
+*  issuer: C=US; O=Let's Encrypt; CN=R3
+*  expire date: Feb 28 12:00:00 2025 GMT
+*  SSL certificate verify ok.</pre>
+<p><code>subject</code> é de quem é o certificado; <code>issuer</code> é quem assinou; <code>verify ok</code>
+é o navegador (ou o curl) dizendo que confia. Se o <code>issuer</code> aparecesse como o próprio domínio,
+seria um certificado autoassinado — bom para teste, inútil para cliente.</p>
+
+<h2>4. Redirecionar 80 para 443: o <code>X-Forwarded-Proto</code> entra em cena</h2>
+<p>Ter HTTPS não basta: alguém vai digitar <code>loja.test</code> sem o <code>https</code>, e o navegador
+tenta a 80. O nginx resolve isso antes de chegar no Node, e o certbot já deixa pronto:</p>
+<pre class="term">$ cat &gt; redirect.conf &lt;&lt;'FIM'
+server {
+    listen 80;
+    server_name loja.test;
+    return 301 https://$host$request_uri;
+}
+FIM
+$ cat redirect.conf
+server {
+    listen 80;
+    server_name loja.test;
+    return 301 https://$host$request_uri;
+}</pre>
+<p><code>return 301</code> é o nginx respondendo sozinho, sem passar pelo Node: o cliente recebe
+<code>Location: https://loja.test/…</code> e refaz o pedido. Isso é mais rápido e mais seguro — a decisão fica
+no lugar onde o esquema é conhecido. Mas existe um caso em que o redirect precisa estar no Node: quando ele
+é quem responde as duas portas, ou quando a regra depende da aplicação (por exemplo, só redirecionar
+<code>/login</code> e <code>/pedidos</code>).</p>
+<p>Aí o código tem de perguntar ao cabeçalho, porque o socket dele é sempre HTTP:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  if (proto !== 'https') {
+    res.writeHead(301, { location: 'https://loja.test' + req.url });
+    res.end();
+    return;
+  }
+  res.writeHead(200, {
+    'set-cookie': 'session=abc123; Secure; HttpOnly; SameSite=Lax',
+    'strict-transport-security': 'max-age=31536000; includeSubDomains'
+  });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/pedidos', {
+    redirect: 'manual',
+    headers: { 'x-forwarded-proto': 'http' }
+  });
+  console.log('status:', r.status);
+  console.log('location:', r.headers.get('location'));
+
+  const r2 = await fetch('http://loja.test:3000/pedidos', {
+    headers: { 'x-forwarded-proto': 'https' }
+  });
+  console.log('status:', r2.status);
+  console.log('set-cookie:', r2.headers.get('set-cookie'));
+  console.log('hsts:', r2.headers.get('strict-transport-security'));
+  servidor.close();
+});
+
+$ node tls.js
+status: 301
+location: https://loja.test/pedidos
+status: 200
+set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax
+hsts: max-age=31536000; includeSubDomains</pre>
+<p>As duas requisições são idênticas, menos pelo cabeçalho. Com <code>http</code>, o servidor devolve
+<code>301</code> e o endereço novo; com <code>https</code>, segue em frente e já entrega o cookie e o HSTS. O
+<code>redirect: 'manual'</code> no <code>fetch</code> é para o cliente não seguir o redirect sozinho e
+deixar a gente ver o <code>301</code> — num navegador, ele seguiria.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>|| 'http'</code></dt>
+  <dd>Sem o cabeçalho (por exemplo, acesso direto na 3000), o padrão seguro é tratar como HTTP. Assumir
+  <code>https</code> por otimismo é o caminho para o loop de redirect.</dd>
+  <dt data-n="2"><code>res.writeHead(301, { location })</code></dt>
+  <dd><code>301</code> é permanente: o navegador guarda. Para mudança de esquema, é o código certo;
+  <code>307</code> e <code>308</code> preservam o método, e o guia trata deles em
+  <a href="status-e-headers.html">Status e cabeçalhos</a>.</dd>
+  <dt data-n="3"><code>'https://loja.test' + req.url</code></dt>
+  <dd>O caminho e a query viajam junto: <code>req.url</code> já traz <code>/pedidos?id=7</code>. Montar a URL
+  sem ele manda todo mundo para a home.</dd>
+</dl>
+
+<h2>5. HSTS: pedir que o navegador esqueça o <code>http</code></h2>
+<p>O redirect resolve o cliente que chega. O HSTS resolve o <strong>próximo</strong> acesso: o navegador
+anota, por um tempo, que aquele domínio só fala HTTPS — e nem tenta o HTTP. A anotação vem num cabeçalho de
+resposta:</p>
+<pre class="term">strict-transport-security: max-age=31536000; includeSubDomains</pre>
+<p><code>max-age</code> está em segundos: 31 536 000 são 365 dias. <code>includeSubDomains</code> estende a
+regra a <code>pedidos.loja.test</code> e companhia. E aqui mora um perigo real: <strong>o navegador guarda
+isso e você não consegue cancelar do dia para a noite</strong>. Se você mandar um ano e depois descobrir que
+um subdomínio só funciona em HTTP, ele fica inacessível para quem já visitou.</p>
+<p>A receita que evita dor de cabeça: comece com <code>max-age=300</code>, confirme que tudo funciona,
+suba para um dia, depois para uma semana, e só então para um ano. Cada passo é uma resposta do servidor, sem
+precisar de deploy.</p>
+<pre class="term">const cabecalhos = {
+  'strict-transport-security': 'max-age=300',
+  'x-content-type-options': 'nosniff'
+};
+
+for (const [nome, valor] of Object.entries(cabecalhos)) {
+  console.log(nome + ': ' + valor);
+}
+
+$ node hsts.js
+strict-transport-security: max-age=300
+x-content-type-options: nosniff</pre>
+<p>Vale saber o que o HSTS <em>não</em> faz: ele não impede o primeiro acesso por HTTP (a menos que o domínio
+esteja na lista de pré-carregamento dos navegadores, que é praticamente irreversível) e não substitui o
+redirect — os dois trabalham juntos. E ele só é aceito em resposta que veio por HTTPS; mandá-lo por HTTP é
+ignorado.</p>
+
+<h2>6. Cookie com <code>Secure</code></h2>
+<p>Cookie é o que faz o cliente continuar logado. Se ele viaja por HTTP, quem estiver no caminho copia e
+entra na conta. A flag <code>Secure</code> diz ao navegador: “só mande este cookie por HTTPS”. As outras duas
+fecham as portas que sobram:</p>
+<pre class="term">set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax</pre>
+<dl class="anatomy">
+  <dt data-n="1"><code>Secure</code></dt>
+  <dd>O navegador só envia o cookie em conexão HTTPS. Em HTTP, ele nem guarda. É a flag que precisa combinar
+  com o TLS terminando no proxy: o Node fala HTTP, mas o cliente está em HTTPS.</dd>
+  <dt data-n="2"><code>HttpOnly</code></dt>
+  <dd>O JavaScript da página não lê o cookie (<code>document.cookie</code> não o mostra). Corta o ataque em
+  que um script injetado rouba a sessão.</dd>
+  <dt data-n="3"><code>SameSite=Lax</code></dt>
+  <dd>O cookie não acompanha requisições vindas de outro site, com exceção de navegação de topo por GET.
+  <code>Strict</code> é mais fechado; <code>None</code> exige <code>Secure</code> e abre a porta de volta.</dd>
+</dl>
+<p>O erro clássico aqui é o cookie <code>Secure</code> que “não aparece”. Se o Node monta o cookie com
+<code>Secure</code> e o navegador acessa por HTTP, o navegador descarta em silêncio — sem erro, sem log, só
+o login que não gruda. É por isso que o redirect da seção 4 e o HSTS da seção 5 vêm antes: o cookie depende
+de o cliente estar mesmo em HTTPS.</p>
+
+<h2>7. A renovação: o certificado que vence</h2>
+<p>Certificado de 90 dias vence rápido, e vencido derruba o site inteiro. Quem renova é um <em>timer</em> do
+systemd criado pelo certbot. A conferência é uma linha:</p>
+<pre class="term">ana@192.0.2.10:~$ systemctl list-timers | grep certbot
+Sat 2024-11-30 03:14:00 -03  11h left  Sat 2024-11-30 03:14:00 -03  certbot.timer  certbot.service
+ana@192.0.2.10:~$ sudo certbot renew --dry-run
+Saving debug log to /var/log/letsencrypt/letsencrypt.log
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Processing /etc/letsencrypt/renewal/loja.test.conf
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Simulating renewal of an existing certificate for loja.test
+Congratulations, all simulated renewals succeeded:
+  /etc/letsencrypt/live/loja.test/fullchain.pem (success)</pre>
+<p>O <code>--dry-run</code> faz todo o caminho sem pedir certificado de verdade: é o teste que prova que a
+renovação vai funcionar <em>antes</em> de precisar dela. Rode isso uma vez por mês, ou logo depois de mexer
+no nginx — a validação passa pela porta 80, e uma mudança de configuração que quebre a 80 quebra a renovação
+sem quebrar o site, o que é o pior tipo de falha silenciosa.</p>
+<p>Quando o certificado é renovado, o nginx precisa recarregar para ler o arquivo novo. O pacote do certbot
+instala um gancho (<code>deploy-hook</code>) que faz <code>systemctl reload nginx</code> — e é por isso que a
+renovação não exige ninguém acordado às 3h da manhã.</p>
+
+<h2>Formas diferentes de conseguir TLS</h2>
+<p>O cadeado é sempre o mesmo; quem emite e quem renova muda.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>De onde vem o certificado</caption>
+<thead>
+<tr><th>Forma</th><th>Renovação</th><th>Quando faz sentido</th></tr>
+</thead>
+<tbody>
+<tr><td>certbot + Let's Encrypt</td><td>automática, por timer</td><td>servidor próprio com domínio: gratuito e padrão</td></tr>
+<tr><td>Caddy</td><td>automática, embutida</td><td>quando você quer HTTPS sem pensar em certificado</td></tr>
+<tr><td>balanceador da nuvem</td><td>do provedor</td><td>quando o TLS termina antes de chegar na máquina</td></tr>
+<tr><td>certificado pago (CA comercial)</td><td>manual, anual</td><td>exigência contratual ou validação estendida</td></tr>
+<tr><td>autoassinado</td><td>manual</td><td>teste local — navegador vai reclamar, e deve</td></tr>
+</tbody>
+</table>
+</div>
+<p>Em todos os casos, o contrato com o Node é o mesmo: o proxy termina o TLS, manda
+<code>X-Forwarded-Proto</code> e o código decide o que fazer com isso. Trocar de certbot para Caddy muda o
+arquivo de configuração, não a aplicação.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o loop de redirect</strong>
+<p>O nginx não repassa <code>X-Forwarded-Proto</code>. O Node só vê HTTP, redireciona para HTTPS; o nginx
+entrega de novo como HTTP, e assim por diante até o cliente desistir:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -IL http://loja.test/pedidos
+HTTP/1.1 301 Moved Permanently
+Location: https://loja.test/pedidos
+HTTP/2 301
+location: https://loja.test/pedidos
+curl: (47) Maximum (50) redirects followed</pre>
+<p><code>Maximum (50) redirects followed</code> é a assinatura do loop. O conserto está no nginx:
+<code>proxy_set_header X-Forwarded-Proto $scheme;</code> dentro do <code>location</code>. Sem essa linha, o
+único jeito de o código saber do HTTPS é adivinhar — e adivinhar errado produz exatamente isso.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o certificado venceu</strong>
+<p>A renovação parou de funcionar meses atrás e ninguém viu. O navegador mostra o aviso vermelho, e o curl
+recusa a conexão:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I https://loja.test/
+curl: (60) SSL certificate problem: certificate has expired
+More details here: https://curl.se/docs/sslcerts.html</pre>
+<p>O <code>--dry-run</code> da seção 7 teria avisado. Para sair do buraco:
+<code>sudo certbot renew --force-renewal</code> e, depois, conferir por que o timer não rodou —
+<code>systemctl status certbot.timer</code> e o log em <code>/var/log/letsencrypt/</code>.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o cookie <code>Secure</code> que nunca chega</strong>
+<p>O login “funciona” e a sessão não gruda. O curl mostra o cookie indo embora com a flag, mas o navegador
+está em HTTP:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I http://loja.test/login
+HTTP/1.1 200 OK
+server: nginx/1.24.0
+set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax</pre>
+<p>Em HTTP, o navegador lê <code>Secure</code> e descarta o cookie sem avisar ninguém. A resposta está
+tecnicamente certa; o problema é o cliente estar em HTTP. O conserto é o redirect da seção 4 — o cookie
+<code>Secure</code> só faz sentido se o usuário realmente estiver em HTTPS.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: conteúdo misto (mixed content)</strong>
+<p>A página vem por HTTPS, mas uma chamada do JavaScript aponta para <code>http://</code>. O navegador
+bloqueia, e o console do DevTools explica:</p>
+<pre class="term">Mixed Content: The page at 'https://loja.test/' was loaded over HTTPS,
+but requested an insecure resource 'http://loja.test/api/pedidos'.
+This request has been blocked.</pre>
+<p>A causa quase sempre é URL absoluta escrita à mão no código. O conserto é usar caminho relativo
+(<code>/api/pedidos</code>) ou montar a URL a partir de <code>X-Forwarded-Proto</code>. Content Security
+Policy, assunto de <a href="cabecalhos-seguranca.html">Cabeçalhos de segurança</a>, transforma esse bloqueio
+em regra explícita.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o HSTS que trancou o subdomínio</strong>
+<p>Um ano de <code>max-age</code> com <code>includeSubDomains</code>, e o
+<code>http://intranet.loja.test</code> deixa de abrir para quem já visitou a loja:</p>
+<pre class="term">ana@192.0.2.10:~$ curl -I http://intranet.loja.test/
+HTTP/1.1 301 Moved Permanently
+Location: https://intranet.loja.test/
+# e a 443 desse subdomínio não existe</pre>
+<p>Não há como desfazer no servidor: quem manda é a anotação no navegador do cliente. A saída é servir HTTPS
+no subdomínio — ou esperar o <code>max-age</code> vencer. É o motivo de começar pequeno, como a seção 5
+recomenda.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Arquivos e comandos do certificado</caption>
+<thead>
+<tr><th>Item</th><th>Onde/como</th></tr>
+</thead>
+<tbody>
+<tr><td>certificado</td><td><code>/etc/letsencrypt/live/loja.test/fullchain.pem</code></td></tr>
+<tr><td>chave privada</td><td><code>/etc/letsencrypt/live/loja.test/privkey.pem</code> (só root lê)</td></tr>
+<tr><td>emitir/instalar</td><td><code>sudo certbot --nginx -d loja.test</code></td></tr>
+<tr><td>testar renovação</td><td><code>sudo certbot renew --dry-run</code></td></tr>
+<tr><td>listar validade</td><td><code>sudo certbot certificates</code></td></tr>
+<tr><td>aplicar config nova</td><td><code>sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Cabeçalhos e flags do lado seguro</caption>
+<thead>
+<tr><th>Nome</th><th>Valor típico</th><th>Efeito</th></tr>
+</thead>
+<tbody>
+<tr><td><code>strict-transport-security</code></td><td><code>max-age=31536000; includeSubDomains</code></td><td>navegador passa a exigir HTTPS naquele domínio</td></tr>
+<tr><td><code>set-cookie: …; Secure</code></td><td>com <code>HttpOnly; SameSite=Lax</code></td><td>cookie só viaja em HTTPS e não é lido por script</td></tr>
+<tr><td><code>x-forwarded-proto</code></td><td><code>https</code></td><td>o Node sabe que o cliente está em TLS</td></tr>
+<tr><td><code>location</code></td><td><code>https://loja.test/…</code></td><td>endereço novo no redirect 301</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>“redirects followed” no curl</td><td>proxy não manda <code>X-Forwarded-Proto</code></td><td>adicionar a linha no <code>location</code></td></tr>
+<tr><td>aviso vermelho de certificado</td><td>venceu ou é autoassinado</td><td><code>certbot renew</code> e conferir o timer</td></tr>
+<tr><td>login não gruda</td><td>cookie <code>Secure</code> em cliente HTTP</td><td>redirecionar para HTTPS antes</td></tr>
+<tr><td>pedaço da página não carrega</td><td>URL <code>http://</code> dentro de página HTTPS</td><td>caminho relativo ou <code>x-forwarded-proto</code></td></tr>
+<tr><td>subdomínio “sumiu”</td><td>HSTS com <code>includeSubDomains</code></td><td>servir HTTPS no subdomínio</td></tr>
+<tr><td>certbot falha ao emitir</td><td>DNS errado, porta 80 fechada ou <code>server_name</code> diferente</td><td>conferir os três antes de tentar de novo</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete o cabeçalho que informa o esquema do cliente:
+<code>req.headers['<input data-answer="x-forwarded-proto">']</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a flag que impede o JavaScript de ler o cookie:
+<code>session=abc123; Secure; <input data-answer="HttpOnly"></code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="3">
+<p class="mc-q">1. Por que o TLS costuma terminar no nginx e não no processo Node?</p>
+<label><input type="radio" name="q1"> Porque o Node não implementa TLS</label>
+<label><input type="radio" name="q1"> Porque o nginx criptografa melhor</label>
+<label><input type="radio" name="q1"> Porque um certificado só, num lugar só, é mais simples de renovar — e o Node fala HTTP local</label>
+<label><input type="radio" name="q1"> Porque a lei exige proxy para HTTPS</label>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">2. Um servidor devolve <code>301</code> sem parar. O que provavelmente falta?</p>
+<label><input type="radio" name="q2"> Um certificado novo</label>
+<label><input type="radio" name="q2"> O <code>X-Forwarded-Proto</code> chegar ao Node com o valor certo</label>
+<label><input type="radio" name="q2"> Trocar <code>301</code> por <code>200</code></label>
+<label><input type="radio" name="q2"> O HSTS desligado</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual é o risco de mandar <code>strict-transport-security: max-age=31536000</code> no primeiro dia?</p>
+<label><input type="radio" name="q3"> O navegador guarda a regra por um ano e você não consegue voltar atrás do lado do cliente</label>
+<label><input type="radio" name="q3"> O certificado vence mais rápido</label>
+<label><input type="radio" name="q3"> O nginx passa a exigir HTTP/2</label>
+<label><input type="radio" name="q3"> Nenhum: o valor é sempre recomendado</label>
+</div>
+
+<h2>Missão final: o redirect que olha o cabeçalho</h2>
+<p>O servidor da caixa recebe as duas requisições e responde <code>200</code> para as duas. Sua tarefa:
+devolver <code>301</code> com <code>location: https://loja.test/pedidos</code> quando o
+<code>x-forwarded-proto</code> não for <code>https</code>, e seguir normal quando for.</p>
+<div class="trynode" data-modo="js" data-goal="texto:location: https://loja.test/pedidos">
+<p class="try-task"><strong>Missão:</strong> o código já lê o cabeçalho; falta decidir. A saída tem de
+mostrar <code>status: 301</code> e <code>location: https://loja.test/pedidos</code> na primeira requisição, e
+<code>status: 200</code> na segunda.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/pedidos', {
+    redirect: 'manual',
+    headers: { 'x-forwarded-proto': 'http' }
+  });
+  console.log('status:', r.status);
+  console.log('location:', r.headers.get('location'));
+
+  const r2 = await fetch('http://loja.test:3000/pedidos', {
+    headers: { 'x-forwarded-proto': 'https' }
+  });
+  console.log('status:', r2.status);
+  servidor.close();
+});
+</pre>
+<pre class="out">
+status: 200
+location: null
+status: 200
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  if (proto !== 'https') {
+    res.writeHead(301, { location: 'https://loja.test' + req.url });
+    res.end();
+    return;
+  }
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/pedidos', {
+    redirect: 'manual',
+    headers: { 'x-forwarded-proto': 'http' }
+  });
+  console.log('status:', r.status);
+  console.log('location:', r.headers.get('location'));
+
+  const r2 = await fetch('http://loja.test:3000/pedidos', {
+    headers: { 'x-forwarded-proto': 'https' }
+  });
+  console.log('status:', r2.status);
+  servidor.close();
+});
+</pre>
+</div>
+<div class="trynode" data-modo="js" data-goal="texto:set-cookie: session=abc123; Secure; HttpOnly; SameSite=Lax">
+<p class="try-task"><strong>Missão:</strong> o cookie está indo sem nenhuma flag. Acrescente
+<code>Secure</code>, <code>HttpOnly</code> e <code>SameSite=Lax</code> ao <code>set-cookie</code>, na saída
+da resposta de status 200.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'set-cookie': 'session=abc123' });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/login');
+  console.log('set-cookie:', r.headers.get('set-cookie'));
+  servidor.close();
+});
+</pre>
+<pre class="out">
+set-cookie: session=abc123
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, {
+    'set-cookie': 'session=abc123; Secure; HttpOnly; SameSite=Lax'
+  });
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/login');
+  console.log('set-cookie:', r.headers.get('set-cookie'));
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>HTTPS é confidencialidade (ninguém no caminho lê) mais identidade (o certificado prova o domínio).</li>
+  <li>Em produção o TLS termina no proxy: um certificado, um lugar para renovar, e o Node em HTTP local.</li>
+  <li><code>certbot --nginx -d loja.test</code> emite o certificado, edita o site e agenda a renovação.</li>
+  <li><code>certbot renew --dry-run</code> prova que a renovação vai funcionar antes de ela ser necessária.</li>
+  <li>Redirect de 80 para 443 no nginx é mais rápido; no Node, exige <code>X-Forwarded-Proto</code>.</li>
+  <li>HSTS faz o navegador exigir HTTPS — comece com <code>max-age</code> baixo e aumente com calma.</li>
+  <li>Cookie de sessão vai com <code>Secure; HttpOnly; SameSite=Lax</code>, e só faz sentido se o cliente estiver em HTTPS.</li>
+  <li>URL absoluta com <code>http://</code> em página HTTPS vira conteúdo misto e é bloqueada pelo navegador.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

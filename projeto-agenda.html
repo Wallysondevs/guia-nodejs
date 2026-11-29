@@ -1,0 +1,828 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agenda | Guia Node.js</title>
+<meta name="description" content="Projeto de agenda em HTTP: um JSON no disco, o dia filtrado pela query string, POST que valida e recusa horário ocupado — quatro versões que rodam.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Agenda</span>: horários que não se atropelam</h1>
+<p class="intro">A agenda da Ana é um caderno de capa dura com uma página por dia, e ela marca os
+compromissos a lápis. O lápis é o problema: quando duas clientes escolhem dez da manhã do mesmo dia, as
+duas linhas ficam escritas uma em cima da outra e a confusão só aparece na hora do atendimento. Ela quer
+um programa em que o horário ocupado seja <strong>recusado na hora</strong>, com uma mensagem clara, e em
+que o dia inteiro possa ser consultado do celular, na frente da cliente. É o primeiro projeto do guia com
+um servidor HTTP de verdade guardando os compromissos num arquivo JSON.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Subir um servidor com <code>http.createServer</code> e <code>listen(3000)</code> — <a href="primeiro-servidor.html">O primeiro servidor</a>.</li>
+  <li>Escolher a resposta pelo método e pelo caminho: <code>req.method</code> e <code>url.pathname</code> — <a href="rotas.html">Rotas</a> e <a href="metodos.html">Métodos</a>.</li>
+  <li>Ler a data pedida com <code>new URL(req.url, base)</code> e <code>searchParams.get('data')</code> — <a href="querystring.html">Query string</a>.</li>
+  <li>Receber JSON no corpo do POST e transformar em objeto — <a href="corpo-json.html">Corpo JSON</a>.</li>
+  <li>Responder JSON com o status certo: <code>200</code>, <code>201</code>, <code>400</code>, <code>404</code> e <code>409</code> — <a href="resposta-json.html">Responder JSON</a> e <a href="status-e-headers.html">Status e cabeçalhos</a>.</li>
+  <li>Guardar e reler a lista do disco sem perder o que já estava lá — <a href="json-no-disco.html">JSON no disco</a>.</li>
+</ul>
+</div>
+
+<h2>A ideia: uma página por dia, uma linha por horário</h2>
+<p>O caderno tem uma página para cada dia e, dentro da página, as linhas em ordem de hora: nove da manhã,
+dez, duas da tarde. Para saber como está a terça, a Ana não lê o caderno inteiro — ela abre a página
+daquele dia. O programa copia essa organização com duas ideias simples: a <strong>data</strong> separa uma
+página da outra e a <strong>hora</strong> ordena as linhas.</p>
+<p>Traduzindo para dados, um compromisso é um objeto de três campos:</p>
+<pre class="term">{ "data": "2026-12-01", "hora": "10:00", "cliente": "Dona Ivone" }</pre>
+<p>O caderno faz duas coisas sozinho que o programa precisa aprender a fazer na mão. A primeira é
+<em>ordenar</em>: no papel, a Ana escreve a linha de dez antes da de quatorze porque vê a página; no
+programa, a ordem é a do arquivo, e quem consulta espera encontrar a lista em ordem de hora. A segunda é
+<em>não deixar escrever em cima do que já está escrito</em>: o papel não impede o erro, o programa pode.</p>
+<p>E por que um servidor, e não mais um programa de terminal? Porque a consulta acontece na frente da
+cliente, com o celular na mão. O caderno não sai da gaveta da loja; um endereço como
+<code>http://loja.test:3000/agenda?data=2026-12-01</code> sai. O servidor é o mesmo das aulas de rotas:
+uma função que recebe <code>req</code> e <code>res</code> e decide o que responder — só que agora ele
+guarda coisas.</p>
+<p>O que fica no disco é o equivalente à página do caderno: o arquivo <code>dados/agenda.json</code> com a
+lista de compromissos. Cada pedido que chega lê o arquivo, mexe no que precisa e, quando é o caso, grava
+de volta. Esse vai e vem é o coração do projeto.</p>
+
+<h2>O que vamos construir</h2>
+<p>A sessão abaixo é a do programa pronto — o <code>agenda.js</code> da Versão 4 — rodando. São cinco
+pedidos: a consulta de um dia ainda vazio, a marcação de um compromisso, a tentativa de marcar o mesmo
+horário de novo, a marcação de outro horário e a consulta do dia outra vez. O bloco de <code>fetch</code>
+do fim do arquivo muda de uma seção para outra: aqui ele percorre o caminho completo; na Versão 4 ele
+ataca as recusas.</p>
+<pre class="term">$ node agenda.js
+GET /agenda?data=2026-12-01 → 200
+{
+  "data": "2026-12-01",
+  "total": 0,
+  "compromissos": []
+}
+POST /agenda → 201
+{
+  "data": "2026-12-01",
+  "hora": "10:00",
+  "cliente": "Dona Ivone"
+}
+POST /agenda → 409
+{
+  "erro": "horário ocupado",
+  "data": "2026-12-01",
+  "hora": "10:00"
+}
+POST /agenda → 201
+{
+  "data": "2026-12-01",
+  "hora": "14:00",
+  "cliente": "Dona Ivone"
+}
+GET /agenda?data=2026-12-01 → 200
+{
+  "data": "2026-12-01",
+  "total": 2,
+  "compromissos": [
+    {
+      "data": "2026-12-01",
+      "hora": "10:00",
+      "cliente": "Dona Ivone"
+    },
+    {
+      "data": "2026-12-01",
+      "hora": "14:00",
+      "cliente": "Dona Ivone"
+    }
+  ]
+}</pre>
+<p>Leia o status de cada resposta junto com o corpo. O primeiro <code>200</code> traz
+<code>"total": 0</code>: um dia sem nada é uma resposta legítima, não um erro. O <code>201</code> é o
+"criei" — o compromisso entrou. O <code>409</code> é o coração do projeto: a Dona Ivone já estava às dez,
+e o Seu Antônio recebeu <code>"erro": "horário ocupado"</code> em vez de uma segunda linha no mesmo
+horário. Depois disso, um <code>201</code> às quatorze e uma consulta que devolve os dois compromissos
+<strong>em ordem de hora</strong>.</p>
+<p>O bloco de <code>fetch</code> no fim do arquivo é a bancada de testes do projeto: num servidor de
+verdade ninguém escreve isso, porque quem faz os pedidos é o celular da Ana (ou o <code>curl</code> da
+aula de métodos). Aqui ele existe para a saída caber numa página.</p>
+
+<h2>Antes da versão 1: os dois erros silenciosos</h2>
+<p>O primeiro rascunho da agenda respondia o dia com um objeto, sem passar por <code>JSON.stringify</code>,
+porque a intenção era "devolver JSON" e o objeto já <em>era</em> os dados:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const dia = [{ data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' }];
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+  res.end({ data: url.searchParams.get('data'), total: dia.length });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log('status:', r.status);
+  console.log('corpo:', await r.text());
+  servidor.close();
+});
+
+$ node agenda.js
+status: 200
+corpo: [object Object]</pre>
+<p>Status <code>200</code>, <code>content-type</code> de JSON, corpo <code>[object Object]</code>. O
+<code>res.end</code> aceita string ou <code>Buffer</code> — e, quando recebe outra coisa, converte com
+<code>String()</code>. Objeto convertido em texto é sempre <code>[object Object]</code>. O cliente recebe
+lixo com cara de sucesso, sem erro nenhum no terminal; é o tipo de bug que só aparece quando alguém abre a
+resposta.</p>
+<p>O segundo rascunho foi tentar separar a data do caminho, e o erro veio na primeira linha do
+tratamento:</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url);
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ caminho: url.pathname }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log('status:', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+
+$ node agenda.js
+status: 500
+Erro: Invalid URL</pre>
+<p><code>Invalid URL</code> e status <code>500</code>. O construtor <code>URL</code> exige um endereço
+completo, com protocolo e domínio. <code>req.url</code> é só o caminho — <code>/agenda?data=2026-12-01</code>
+—, então falta a base: <code>new URL(req.url, 'http://loja.test:3000')</code>. Com a base, o caminho é
+resolvido contra ela e o resultado tem <code>pathname</code> e <code>searchParams</code>.</p>
+<p>As duas lições desta seção valem para todo o resto: <strong>o corpo da resposta é texto</strong>
+(<code>JSON.stringify</code>) e <strong>o pedido é um caminho</strong> (<code>new URL(req.url, base)</code>).
+A partir da Versão 1, as duas aparecem em todas as rotas.</p>
+
+<h2>Versão 1: um servidor que responde a todos</h2>
+<p>A primeira versão não tem rota nem arquivo: é o servidor mínimo, o mesmo da aula de rotas, para provar
+que a porta abre e que o <code>fetch</code> conversa com ele.</p>
+<pre class="term">const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('agenda da Ana');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log('status:', r.status);
+  console.log('content-type:', r.headers.get('content-type'));
+  console.log('corpo:', await r.text());
+  servidor.close();
+});
+
+$ node agenda.js
+status: 200
+content-type: text/plain; charset=utf-8
+corpo: agenda da Ana</pre>
+<p>Um pedido para <code>/agenda?data=2026-12-01</code> e a resposta é <code>agenda da Ana</code>, com
+<code>text/plain</code>. O caminho e a data foram ignorados: <code>createServer</code> entrega todo pedido
+para a mesma função, e a função responde a mesma coisa. É o comportamento esperado de um programa que ainda
+não olhou para o <code>req</code> — e é o que a Versão 2 muda.</p>
+<p>O <code>charset=utf-8</code> no <code>content-type</code> não é enfeite: sem ele, o navegador pode
+interpretar os acentos com a tabela errada e "horário" chega como "horÃ¡rio".</p>
+
+<h2>Versão 2: o dia certo pela query string</h2>
+<p>Agora o servidor lê o caminho, separa a data da query string e filtra a lista. O arquivo entra em cena
+com dois compromissos de exemplo, só para haver o que filtrar.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/agenda.json';
+fs.mkdirSync('dados', { recursive: true });
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  if (url.pathname === '/agenda') {
+    const data = url.searchParams.get('data');
+    const dia = ler().filter((c) =&gt; c.data === data);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ data, total: dia.length, compromissos: dia }, null, 2));
+  } else {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ erro: 'rota não encontrada', caminho: url.pathname }, null, 2));
+  }
+});
+
+// dados de exemplo, só para a demonstração
+fs.writeFileSync(caminho, JSON.stringify([
+  { data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' },
+  { data: '2026-12-02', hora: '09:00', cliente: 'Seu Antônio' }
+], null, 2) + '\n');
+
+servidor.listen(3000, async () =&gt; {
+  for (const pedido of ['/agenda?data=2026-12-01', '/agenda?data=2026-12-09', '/clientes']) {
+    const r = await fetch('http://loja.test:3000' + pedido);
+    console.log('GET', pedido, '→', r.status);
+    console.log(await r.text());
+  }
+  servidor.close();
+});
+
+$ node agenda.js
+GET /agenda?data=2026-12-01 → 200
+{
+  "data": "2026-12-01",
+  "total": 1,
+  "compromissos": [
+    {
+      "data": "2026-12-01",
+      "hora": "10:00",
+      "cliente": "Dona Ivone"
+    }
+  ]
+}
+GET /agenda?data=2026-12-09 → 200
+{
+  "data": "2026-12-09",
+  "total": 0,
+  "compromissos": []
+}
+GET /clientes → 404
+{
+  "erro": "rota não encontrada",
+  "caminho": "/clientes"
+}</pre>
+<p>Três pedidos, três respostas diferentes: o dia 1º de dezembro traz um compromisso, o dia 9 traz
+<code>"total": 0</code> e <code>/clientes</code> traz <code>404</code> com o caminho que não existe. O
+filtro é uma comparação de texto — <code>c.data === data</code> — e é aí que mora o detalhe que derruba
+muita gente: <code>searchParams.get</code> devolve <strong>string ou <code>null</code></strong>, nunca um
+objeto de data.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>new URL(req.url, 'http://loja.test:3000')</code></dt>
+  <dd>Transforma o caminho cru em endereço completo. O segundo argumento é a base: qualquer
+  <code>http://…</code> serve, porque o que interessa são <code>pathname</code> e
+  <code>searchParams</code>. Sem a base, é o <code>Invalid URL</code> da seção anterior.</dd>
+  <dt data-n="2"><code>url.searchParams.get('data')</code></dt>
+  <dd>Lê <code>?data=2026-12-01</code> e devolve <code>'2026-12-01'</code>. Sem o parâmetro, devolve
+  <code>null</code>; com <code>?data=</code> vazio, devolve a string vazia. Os dois casos filtram tudo e
+  dão <code>total: 0</code>.</dd>
+  <dt data-n="3"><code>.filter((c) =&gt; c.data === data)</code></dt>
+  <dd>Compara texto com texto. <code>'01/12/2026'</code> não é igual a <code>'2026-12-01'</code>, e a
+  resposta é uma lista vazia — sem erro, sem aviso. É o cenário mais chato do projeto.</dd>
+  <dt data-n="4"><code>JSON.stringify(dados, null, 2)</code></dt>
+  <dd>O <code>2</code> é a indentação: duas casas por nível. O JSON continua válido e fica legível para
+  quem abre a resposta no navegador. Sem o <code>stringify</code>, volta o
+  <code>[object Object]</code>.</dd>
+</dl>
+<p>O <code>fs.mkdirSync('dados', { recursive: true })</code> e o <code>writeFileSync</code> do começo do
+arquivo são a semente da demonstração: numa máquina nova, a pasta <code>dados</code> não existe e o
+primeiro <code>writeFileSync</code> estouraria com <code>ENOENT</code> — a mesma lição do projeto de notas.
+Tire essas linhas no programa de verdade: elas apagam a agenda a cada partida.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:&quot;total&quot;:1">
+<p class="try-task"><strong>Missão:</strong> o pedido <code>?data=2026-12-01</code> deveria devolver só o
+compromisso daquele dia, mas devolve os dois. Faça a saída virar
+<code>{"data":"2026-12-01","total":1}</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const fs = require('node:fs');
+const caminho = 'dados/agenda.json';
+fs.mkdirSync('dados', { recursive: true });
+
+fs.writeFileSync(caminho, JSON.stringify([
+  { data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' },
+  { data: '2026-12-02', hora: '09:00', cliente: 'Seu Antônio' }
+]));
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const data = url.searchParams.get('data');
+  const dia = JSON.parse(fs.readFileSync(caminho, 'utf8'));
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ data, total: dia.length }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+{"data":"2026-12-01","total":2}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const fs = require('node:fs');
+const caminho = 'dados/agenda.json';
+fs.mkdirSync('dados', { recursive: true });
+
+fs.writeFileSync(caminho, JSON.stringify([
+  { data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' },
+  { data: '2026-12-02', hora: '09:00', cliente: 'Seu Antônio' }
+]));
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const data = url.searchParams.get('data');
+  const dia = JSON.parse(fs.readFileSync(caminho, 'utf8')).filter((c) =&gt; c.data === data);
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ data, total: dia.length }));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Versão 3: POST grava no arquivo</h2>
+<p>Consultar já funciona; marcar, não. A Versão 3 abre a segunda porta do mesmo caminho: se o método é
+<code>POST</code>, o corpo do pedido é o compromisso novo.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/agenda.json';
+fs.mkdirSync('dados', { recursive: true });
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function gravar(compromissos) {
+  fs.writeFileSync(caminho, JSON.stringify(compromissos, null, 2) + '\n');
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+
+  if (req.method === 'GET' &amp;&amp; url.pathname === '/agenda') {
+    const data = url.searchParams.get('data');
+    const dia = ler().filter((c) =&gt; c.data === data);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ data, total: dia.length, compromissos: dia }, null, 2));
+  } else if (req.method === 'POST' &amp;&amp; url.pathname === '/agenda') {
+    const novo = JSON.parse(req.body || '{}');
+    const todos = ler();
+    todos.push({ data: novo.data, hora: novo.hora, cliente: novo.cliente });
+    gravar(todos);
+    res.writeHead(201, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(novo, null, 2));
+  } else {
+    res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ erro: 'rota não encontrada' }, null, 2));
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const marcar = (corpo) =&gt; fetch('http://loja.test:3000/agenda', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(corpo)
+  });
+
+  let r = await marcar({ data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' });
+  console.log('POST 1 →', r.status);
+  r = await marcar({ data: '2026-12-01', hora: '14:00', cliente: 'Seu Antônio' });
+  console.log('POST 2 →', r.status);
+
+  const dia = await fetch('http://loja.test:3000/agenda?data=2026-12-01');
+  console.log('GET do dia →', dia.status);
+  console.log(await dia.text());
+  console.log('no arquivo:');
+  console.log(fs.readFileSync(caminho, 'utf8'));
+  servidor.close();
+});
+
+$ node agenda.js
+POST 1 → 201
+POST 2 → 201
+GET do dia → 200
+{
+  "data": "2026-12-01",
+  "total": 2,
+  "compromissos": [
+    {
+      "data": "2026-12-01",
+      "hora": "10:00",
+      "cliente": "Dona Ivone"
+    },
+    {
+      "data": "2026-12-01",
+      "hora": "14:00",
+      "cliente": "Seu Antônio"
+    }
+  ]
+}
+no arquivo:
+[
+  {
+    "data": "2026-12-01",
+    "hora": "10:00",
+    "cliente": "Dona Ivone"
+  },
+  {
+    "data": "2026-12-01",
+    "hora": "14:00",
+    "cliente": "Seu Antônio"
+  }
+]</pre>
+<p>Dois <code>201</code>, uma consulta com os dois compromissos e o arquivo no fim da saída mostrando o que
+foi gravado. O <code>201</code> é o status de "criei um recurso": diferente do <code>200</code>, ele diz
+ao cliente que algo novo passou a existir — e é o que a Ana usa para saber que a marcação valeu.</p>
+<p>Repare na leitura do corpo: <code>JSON.parse(req.body || '{}')</code>. No Node puro, <code>req.body</code>
+não existe: o corpo chega em pedaços, por eventos <code>data</code>, e o programa precisa juntar os pedaços
+antes de interpretar (é a aula de corpo JSON). Aqui, o sandbox do guia entrega o corpo já pronto em
+<code>req.body</code>, e o <code>|| '{}'</code> protege o caso de corpo vazio — <code>JSON.parse('')</code>
+estoura.</p>
+<p>A gravação é sempre <em>ler, mexer, gravar</em>: <code>ler()</code> traz a lista do disco,
+<code>push</code> acrescenta no fim, <code>gravar(todos)</code> reescreve o arquivo inteiro. Não existe
+"acrescentar um objeto no meio do JSON" — o arquivo é reescrito por completo, com
+<code>writeFileSync</code>.</p>
+
+<h2>Versão 4: recusar o que não cabe</h2>
+<p>A última versão não acrescenta rota: acrescenta <strong>conferência</strong>. Um compromisso só entra se
+tiver os três campos e se o horário estiver livre; o resto vira <code>400</code> ou <code>409</code> com
+uma explicação.</p>
+<pre class="term">const http = require('node:http');
+const fs = require('node:fs');
+
+const caminho = 'dados/agenda.json';
+fs.mkdirSync('dados', { recursive: true });
+
+function ler() {
+  if (!fs.existsSync(caminho)) return [];
+  return JSON.parse(fs.readFileSync(caminho, 'utf8'));
+}
+
+function gravar(compromissos) {
+  fs.writeFileSync(caminho, JSON.stringify(compromissos, null, 2) + '\n');
+}
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const responder = (codigo, dados) =&gt; {
+    res.writeHead(codigo, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(dados, null, 2));
+  };
+
+  if (req.method === 'GET' &amp;&amp; url.pathname === '/agenda') {
+    const data = url.searchParams.get('data');
+    const todos = ler();
+    if (!data) {
+      responder(200, { total: todos.length, compromissos: todos });
+    } else {
+      const dia = todos.filter((c) =&gt; c.data === data).sort((a, b) =&gt; a.hora.localeCompare(b.hora));
+      responder(200, { data, total: dia.length, compromissos: dia });
+    }
+  } else if (req.method === 'POST' &amp;&amp; url.pathname === '/agenda') {
+    let novo;
+    try {
+      novo = JSON.parse(req.body || '{}');
+    } catch (e) {
+      return responder(400, { erro: 'JSON inválido' });
+    }
+    const faltando = ['data', 'hora', 'cliente'].filter((campo) =&gt; !novo[campo]);
+    if (faltando.length) return responder(400, { erro: 'faltou: ' + faltando.join(', ') });
+    const todos = ler();
+    if (todos.some((c) =&gt; c.data === novo.data &amp;&amp; c.hora === novo.hora)) {
+      return responder(409, { erro: 'horário ocupado', data: novo.data, hora: novo.hora });
+    }
+    todos.push({ data: novo.data, hora: novo.hora, cliente: novo.cliente });
+    gravar(todos);
+    responder(201, novo);
+  } else {
+    responder(404, { erro: 'rota não encontrada', caminho: url.pathname });
+  }
+});
+
+servidor.listen(3000, async () =&gt; {
+  const chamar = async (metodo, caminhoPedido, corpo) =&gt; {
+    const r = await fetch('http://loja.test:3000' + caminhoPedido, {
+      method: metodo,
+      headers: { 'content-type': 'application/json' },
+      body: corpo ? JSON.stringify(corpo) : undefined
+    });
+    console.log(metodo, caminhoPedido, '→', r.status);
+    console.log(await r.text());
+    console.log('');
+  };
+
+  await chamar('POST', '/agenda', { data: '2026-12-01', hora: '10:00' });
+  await chamar('POST', '/agenda', { data: '2026-12-01', hora: '10:00', cliente: 'Dona Ivone' });
+  await chamar('POST', '/agenda', { data: '2026-12-01', hora: '10:00', cliente: 'Seu Antônio' });
+  await chamar('GET', '/clientes');
+  servidor.close();
+});
+
+$ node agenda.js
+POST /agenda → 400
+{
+  "erro": "faltou: cliente"
+}
+
+POST /agenda → 201
+{
+  "data": "2026-12-01",
+  "hora": "10:00",
+  "cliente": "Dona Ivone"
+}
+
+POST /agenda → 409
+{
+  "erro": "horário ocupado",
+  "data": "2026-12-01",
+  "hora": "10:00"
+}
+
+GET /clientes → 404
+{
+  "erro": "rota não encontrada",
+  "caminho": "/clientes"
+}</pre>
+<p>Quatro pedidos, quatro recusas e aceitações: faltou o cliente (<code>400</code>), o compromisso completo
+entrou (<code>201</code>), o mesmo horário foi recusado (<code>409</code>) e a rota que não existe respondeu
+<code>404</code> com o caminho pedido. Note que a ordem das conferências importa: primeiro o JSON é
+interpretado, depois os campos são conferidos, e só então o arquivo é aberto. Um pedido inválido não chega
+a tocar no disco.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>const responder = (codigo, dados) =&gt; { … }</code></dt>
+  <dd>Uma função só para as quatro saídas. Ela concentra o <code>writeHead</code> com o
+  <code>content-type</code> e o <code>JSON.stringify(dados, null, 2)</code>: nenhuma rota precisa lembrar
+  do cabeçalho, e todas respondem no mesmo formato.</dd>
+  <dt data-n="2"><code>try { JSON.parse(…) } catch (e) { … }</code></dt>
+  <dd>O corpo vem de fora e pode ser qualquer texto. Sem o <code>try</code>, um JSON quebrado derruba o
+  tratamento e o cliente recebe <code>500</code> — é o cenário desta página. Com ele, vira
+  <code>400</code> com <code>"erro": "JSON inválido"</code>.</dd>
+  <dt data-n="3"><code>['data','hora','cliente'].filter((campo) =&gt; !novo[campo])</code></dt>
+  <dd>Monta a lista dos campos que faltam e devolve todos de uma vez em <code>"faltou: cliente"</code>.
+  Quem está marcando descobre tudo o que esqueceu no primeiro pedido, em vez de consertar um campo por
+  vez.</dd>
+  <dt data-n="4"><code>todos.some((c) =&gt; c.data === novo.data &amp;&amp; c.hora === novo.hora)</code></dt>
+  <dd>O <code>some</code> responde "existe algum compromisso nesse dia e nessa hora?". Se sim,
+  <code>409</code> — o status de conflito, o "seu pedido está certo, mas bate com o que já existe".</dd>
+</dl>
+<p>O <code>return responder(…)</code> não é estilo: sem o <code>return</code>, o programa continuaria
+executando as linhas de baixo e tentaria responder duas vezes ao mesmo pedido. Cada recusa é um
+<em>early return</em> — sai da função agora e não grava nada.</p>
+
+<div class="trynode" data-modo="js" data-goal="texto:404;;texto:&quot;erro&quot;: &quot;rota não encontrada&quot;">
+<p class="try-task"><strong>Missão:</strong> uma rota que não existe (<code>/clientes</code>) está
+respondendo <code>200</code> com <code>{"ok":true}</code>, o que faz o cliente achar que acertou. Faça ela
+responder <code>404</code> com <code>{"erro":"rota não encontrada"}</code>.</p>
+<pre class="net">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ ok: true, pedido: req.url }, null, 2));
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/clientes');
+  console.log('status:', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+<pre class="out">
+status: 200
+{
+  "ok": true,
+  "pedido": "/clientes"
+}
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+
+const servidor = http.createServer((req, res) =&gt; {
+  const url = new URL(req.url, 'http://loja.test:3000');
+  const responder = (codigo, dados) =&gt; {
+    res.writeHead(codigo, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(dados, null, 2));
+  };
+
+  if (url.pathname === '/agenda') responder(200, { ok: true });
+  else responder(404, { erro: 'rota não encontrada', caminho: url.pathname });
+});
+
+servidor.listen(3000, async () =&gt; {
+  const r = await fetch('http://loja.test:3000/clientes');
+  console.log('status:', r.status);
+  console.log(await r.text());
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Formas diferentes de ler o pedido</h2>
+<p>Todo pedido HTTP chega ao <code>createServer</code> como um objeto <code>req</code> com pouca coisa:
+método, caminho, cabeçalhos e o corpo. Quase todo erro de rota nasce de ler o pedaço errado.</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Onde cada informação mora</caption>
+<thead>
+<tr><th>O que você quer</th><th>Como ler</th><th>Exemplo de valor</th></tr>
+</thead>
+<tbody>
+<tr><td>o método</td><td><code>req.method</code></td><td><code>'POST'</code></td></tr>
+<tr><td>o caminho com a query</td><td><code>req.url</code></td><td><code>'/agenda?data=2026-12-01'</code></td></tr>
+<tr><td>só o caminho</td><td><code>new URL(req.url, base).pathname</code></td><td><code>'/agenda'</code></td></tr>
+<tr><td>um parâmetro da query</td><td><code>url.searchParams.get('data')</code></td><td><code>'2026-12-01'</code></td></tr>
+<tr><td>todos os parâmetros</td><td><code>url.searchParams</code></td><td><code>URLSearchParams { 'data' =&gt; '2026-12-01' }</code></td></tr>
+<tr><td>o corpo do POST</td><td><code>req.body</code> (no sandbox) ou os eventos <code>data</code> e <code>end</code></td><td><code>'{"data":"2026-12-01"}'</code></td></tr>
+<tr><td>um cabeçalho</td><td><code>req.headers['content-type']</code></td><td><code>'application/json'</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A tentação é comparar <code>req.url === '/agenda'</code>. Funciona até o primeiro pedido com query
+string, e aí <code>'/agenda?data=2026-12-01'</code> deixa de ser igual a <code>'/agenda'</code> e a rota
+"desaparece". Comparar <code>url.pathname</code> resolve isso de vez.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a data no formato brasileiro</strong>
+<p>A Ana olha o caderno, vê "01/12" e pede a agenda do jeito que ela fala:</p>
+<pre class="term">$ node teste-data.js
+GET /agenda?data=2026-12-01 → 200
+{
+  "data": "2026-12-01",
+  "total": 1
+}
+GET /agenda?data=01/12/2026 → 200
+{
+  "data": "01/12/2026",
+  "total": 0
+}</pre>
+<p><code>200</code> e <code>"total": 0</code>. Nada de erro, nada de aviso — e a Ana conclui que o dia está
+livre, quando é justamente o dia com um compromisso às dez. O programa compara texto:
+<code>'01/12/2026'</code> não é <code>'2026-12-01'</code>. Como consertar: combinar <strong>um</strong>
+formato (o ISO, <code>AAAA-MM-DD</code>, que ordena sozinho em ordem alfabética) e recusar o resto com
+<code>400</code> quando não casar com <code>/^\d{4}-\d{2}-\d{2}$/</code>. Data ambígua em API vira
+silêncio, e silêncio vira cliente esperando na porta.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: JSON quebrado derruba o pedido</strong>
+<p>Um corpo com chaves sem aspas — o que muita gente escreve achando que é JSON:</p>
+<pre class="term">$ node teste-json.js
+POST → 500
+Erro: Expected property name or '}' in JSON at position 1</pre>
+<p>O <code>JSON.parse</code> estourou dentro do tratamento e o cliente recebeu <code>500</code> com a
+mensagem do interpretador. Não é o cliente que está errado: ele mandou algo que não é JSON, e a resposta
+certa é <code>400</code> dizendo isso. Como consertar: o <code>try/catch</code> da Versão 4, que transforma
+a exceção em <code>{"erro": "JSON inválido"}</code>. Um <code>JSON.parse</code> sem <code>try</code> é uma
+bomba com o pavio do tamanho do próximo pedido.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: dois compromissos no mesmo horário</strong>
+<p>A Versão 3 grava sem conferir nada. Duas clientes, dez da manhã, mesmo dia:</p>
+<pre class="term">$ node teste-duplicado.js
+POST Dona Ivone → 201
+POST Seu Antônio → 201
+no arquivo:
+[
+  {
+    "data": "2026-12-01",
+    "hora": "10:00",
+    "cliente": "Dona Ivone"
+  },
+  {
+    "data": "2026-12-01",
+    "hora": "10:00",
+    "cliente": "Seu Antônio"
+  }
+]</pre>
+<p>Dois <code>201</code> e duas linhas idênticas de hora no arquivo. O programa fez exatamente o que foi
+mandado — <em>acrescente</em> —, e o resultado é a agenda impossível, a mesma do caderno a lápis. Como
+consertar: o <code>some</code> antes do <code>push</code>, que responde <code>409</code>. Repare que o
+status não é <code>400</code>: o pedido está bem formado, o conflito é com o que já existe.</p>
+</div>
+
+<h2>Desafio extra</h2>
+<ul>
+  <li><strong>Desmarcar:</strong> aceitar <code>DELETE /agenda?data=2026-12-01&amp;hora=10:00</code>,
+  filtrar o compromisso e gravar a lista sem ele, respondendo <code>204</code>.</li>
+  <li><strong>Hoje:</strong> criar <code>GET /agenda/hoje</code>, que usa <code>new Date()</code> para
+  montar a data no formato ISO e devolve o dia sem o cliente precisar digitá-la.</li>
+  <li><strong>Clientes:</strong> uma rota <code>GET /clientes</code> que percorre a agenda e devolve a
+  lista de nomes sem repetição.</li>
+  <li><strong>Duração:</strong> acrescentar o campo <code>minutos</code> e recusar horários que se
+  sobrepõem, não só os idênticos.</li>
+  <li><strong>Um arquivo por dia:</strong> trocar <code>dados/agenda.json</code> por
+  <code>dados/2026-12-01.json</code> — o formato do projeto de notas, que dispensa o filtro na
+  consulta.</li>
+</ul>
+
+<h2>Referência rápida do projeto</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>As rotas da agenda</caption>
+<thead>
+<tr><th>Método e rota</th><th>O que faz</th><th>Resposta</th></tr>
+</thead>
+<tbody>
+<tr><td><code>GET /agenda</code></td><td>lista tudo o que está gravado</td><td><code>200</code> com <code>total</code> e <code>compromissos</code></td></tr>
+<tr><td><code>GET /agenda?data=2026-12-01</code></td><td>filtra o dia e ordena por hora</td><td><code>200</code> com <code>data</code>, <code>total</code> e <code>compromissos</code></td></tr>
+<tr><td><code>POST /agenda</code></td><td>valida e grava um compromisso</td><td><code>201</code> com o compromisso criado</td></tr>
+<tr><td><code>POST /agenda</code> sem campo</td><td>recusa o que está incompleto</td><td><code>400</code> com <code>"faltou: …"</code></td></tr>
+<tr><td><code>POST /agenda</code> com JSON quebrado</td><td>recusa o corpo inválido</td><td><code>400</code> com <code>"JSON inválido"</code></td></tr>
+<tr><td><code>POST /agenda</code> em horário ocupado</td><td>recusa o conflito</td><td><code>409</code> com <code>"horário ocupado"</code></td></tr>
+<tr><td>qualquer outra rota</td><td>diz que não existe</td><td><code>404</code> com <code>"rota não encontrada"</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os status usados, em uma linha cada</caption>
+<thead>
+<tr><th>Status</th><th>Significa</th><th>Quando a agenda usa</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>ok, aqui está o que você pediu</td><td>consulta de um dia ou da agenda toda</td></tr>
+<tr><td><code>201</code></td><td>criei, e agora existe</td><td>compromisso gravado com sucesso</td></tr>
+<tr><td><code>400</code></td><td>seu pedido está errado</td><td>JSON inválido ou campo faltando</td></tr>
+<tr><td><code>404</code></td><td>esse caminho não existe</td><td>rota desconhecida, como <code>/clientes</code></td></tr>
+<tr><td><code>409</code></td><td>seu pedido bate com o que já existe</td><td>horário já ocupado no mesmo dia</td></tr>
+<tr><td><code>500</code></td><td>o erro foi meu</td><td>exceção não tratada dentro do tratamento</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>corpo <code>[object Object]</code></td><td><code>res.end</code> recebeu um objeto</td><td><code>JSON.stringify</code> antes de responder</td></tr>
+<tr><td><code>500</code> com <code>Invalid URL</code></td><td><code>new URL(req.url)</code> sem base</td><td>passar <code>'http://loja.test:3000'</code> como segundo argumento</td></tr>
+<tr><td><code>total: 0</code> num dia que tem compromisso</td><td>data em outro formato</td><td>usar ISO e validar com expressão regular</td></tr>
+<tr><td><code>500</code> com <code>Expected property name…</code></td><td><code>JSON.parse</code> sem <code>try/catch</code></td><td>responder <code>400</code> no <code>catch</code></td></tr>
+<tr><td>dois <code>201</code> no mesmo horário</td><td>faltou o <code>some</code> antes do <code>push</code></td><td>responder <code>409</code></td></tr>
+<tr><td><code>ENOENT … dados/agenda.json</code></td><td>a pasta <code>dados</code> não existe</td><td><code>mkdirSync</code> com <code>recursive</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete a leitura da data pedida na query string:
+<code>const data = url.<input data-answer="searchParams">.get('data');</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete a conferência de horário ocupado:
+<code>if (todos.<input data-answer="some">((c) =&gt; c.hora === novo.hora)) return responder(409, { erro: 'horário ocupado' });</code></div>
+</div>
+
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O cliente mandou <code>?data=01/12/2026</code> e a resposta trouxe
+<code>"total": 0</code>, mas o dia tem compromisso. O que aconteceu?</p>
+<label><input type="radio" name="q1"> O arquivo <code>agenda.json</code> foi apagado</label>
+<label><input type="radio" name="q1"> O filtro comparou texto com texto e nada casou com <code>2026-12-01</code></label>
+<label><input type="radio" name="q1"> O <code>fetch</code> não aceita barras na query string</label>
+<label><input type="radio" name="q1"> O servidor precisa reiniciar a cada consulta</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">2. Por que a recusa de horário ocupado usa <code>409</code> e não <code>400</code>?</p>
+<label><input type="radio" name="q2"> Porque <code>400</code> é só para GET</label>
+<label><input type="radio" name="q2"> Porque <code>409</code> é o status de erro interno do servidor</label>
+<label><input type="radio" name="q2"> Porque o <code>400</code> já foi usado na validação do JSON</label>
+<label><input type="radio" name="q2"> Porque o pedido está bem formado; o conflito é com o que já existe no arquivo</label>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Um servidor HTTP é uma função que recebe <code>req</code> e <code>res</code>; quem escolhe a resposta é o par método + caminho.</li>
+  <li><code>req.url</code> é só o caminho: para ler a query string, <code>new URL(req.url, base)</code> e <code>searchParams.get</code>.</li>
+  <li>O corpo da resposta é texto: <code>res.end</code> com um objeto responde <code>[object Object]</code> e status <code>200</code>.</li>
+  <li>O corpo do pedido é texto também — <code>JSON.parse</code> dentro de <code>try/catch</code>, sempre.</li>
+  <li>O status conta a história: <code>201</code> criou, <code>400</code> o pedido está errado, <code>409</code> bate com o que existe, <code>404</code> não existe.</li>
+  <li>A agenda no disco é <em>ler, mexer, gravar</em>: <code>readFileSync</code>, <code>push</code> (ou <code>filter</code>) e <code>writeFileSync</code> com o arquivo inteiro.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

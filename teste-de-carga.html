@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teste de carga | Guia Node.js</title>
+<meta name="description" content="Teste de carga no Node.js: medir latência e vazão com fetch em série e em paralelo, limite de concorrência, cauda de latência, 503 e o que o autocannon mostra.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Teste de carga</span></h1>
+<p class="intro">Quando a Ana perguntou “quantos pedidos por segundo o site aguenta?”, ninguém soube responder.
+O servidor nunca tinha sido medido: funcionava porque o tráfego era pequeno, e a resposta existia só como
+sensação — “parece rápido”. No dia em que uma publicação grande trouxe quatrocentas visitas em dez minutos, o
+site caiu às 12h07 e voltou sozinho às 12h20, e ninguém sabia dizer o que tinha acabado. Nesta aula você mede
+o servidor do jeito certo: com cliente, cronômetro, limite e números que se repetem.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>Separar latência (uma resposta) de vazão (respostas por segundo).</li>
+  <li>Medir com <code>fetch</code> em série e em paralelo e entender a diferença de 20×.</li>
+  <li>Limitar a concorrência para não derrubar o próprio servidor durante o teste.</li>
+  <li>Olhar a cauda da latência, não só a média.</li>
+  <li>Reconhecer <code>503</code> como proteção e como sintoma.</li>
+  <li>Ler a saída do <code>autocannon</code>, a ferramenta que faz o teste de verdade.</li>
+  <li>Os erros: esquecer o <code>await</code>, medir só a média e testar da máquina errada.</li>
+</ul>
+</div>
+
+<h2>A ideia: o ensaio do restaurante</h2>
+<p>Um restaurante não descobre quantos clientes atende por noite lendo a receita. Ele faz um ensaio: contrata
+cem pessoas para jantar ao mesmo tempo, marca quanto tempo cada prato levou para chegar e conta quantos
+pratos saíram em uma hora. Duas medidas, e elas não se confundem: o tempo de <em>um</em> prato é a
+<strong>latência</strong>; a quantidade de pratos na <em>hora</em> é a <strong>vazão</strong>.</p>
+<p>O ensaio tem uma armadilha conhecida. Se o cozinheiro fizer um prato por vez, a cozinha inteira leva o dia —
+e a conclusão errada é “a cozinha é lenta”, quando o problema era o ensaio não ter usado a cozinha em paralelo.
+Se os cem clientes pedirem todos no mesmo instante e a cozinha aceitar tudo de uma vez, o restaurante trava. O
+ensaio útil é aquele que enche a cozinha até o ponto em que ela ainda responde — e é esse ponto que esta aula
+procura para o servidor da Ana.</p>
+
+<h2>1. O que medir: um pedido de cada vez</h2>
+<p>Comece pelo número mais simples. Um cliente faz um pedido e o cronômetro mostra quanto tempo a resposta
+levou. O servidor abaixo simula uma consulta de 40 ms antes de responder:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  await fetch('http://loja.test:3000/produtos');
+  console.log('um pedido: ' + Math.round(performance.now() - inicio) + ' ms');
+  servidor.close();
+});
+
+$ node um.js
+um pedido: 40 ms</pre>
+<p>Quarenta milissegundos é a latência deste pedido. A tentação é dividir: se um leva 40 ms, vinte levam
+800 ms, e numa hora cabem 90 000. Essa conta está errada — e é a maior fonte de confusão em teste de carga. Ela
+supõe que o servidor atende um pedido por vez, o que é justamente o que um servidor Node não faz: enquanto o
+primeiro espera o banco, o segundo e o terceiro já entraram na fila de espera.</p>
+<p>Duas definições para levar:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As duas medidas que se confundem</caption>
+<thead>
+<tr><th>Medida</th><th>Responde</th><th>Unidade</th><th>Como medir</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>latência</strong></td><td>quanto tempo <em>um</em> pedido demora</td><td>ms</td><td>cronômetro em volta de cada chamada</td></tr>
+<tr><td><strong>vazão</strong></td><td>quantos pedidos cabem por segundo</td><td>req/s</td><td>total de respostas dividido pelo tempo total</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>2. Em série: o cliente é o gargalo</h2>
+<p>Agora vinte pedidos, um depois do outro, cada um esperando o anterior terminar:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  for (let i = 0; i &lt; 20; i++) await fetch('http://loja.test:3000/produtos');
+  console.log('em serie: ' + Math.round(performance.now() - inicio) + ' ms');
+  servidor.close();
+});
+
+$ node serie.js
+em serie: 800 ms</pre>
+<p>Vinte vezes quarenta. O servidor ficou ocioso quase todo o tempo: cada requisição esperou os 40 ms sozinha,
+enquanto a anterior já tinha terminado. Esse número mede o cliente, não o servidor — e é o erro de quem testa
+com um laço e <code>await</code> dentro, o famoso “meu servidor só aguenta 25 por segundo”.</p>
+<p>Note que o <code>for</code> com <code>await</code> é a forma correta de fazer vinte pedidos quando a ordem
+importa, como importa em um script de migração. O que ele não é: um teste de carga.</p>
+
+<h2>3. Em paralelo: a mesma carga sem esperar</h2>
+<p><code>Promise.all</code> dispara as vinte chamadas antes de esperar qualquer resposta. As esperas se
+sobrepõem:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  const respostas = await Promise.all(
+    Array.from({ length: 20 }, () =&gt; fetch('http://loja.test:3000/produtos'))
+  );
+  const total = performance.now() - inicio;
+  console.log('respostas ok: ' + respostas.filter((r) =&gt; r.status === 200).length);
+  console.log('total: ' + Math.round(total) + ' ms');
+  console.log('por segundo: ' + Math.round(20 / (total / 1000)));
+  servidor.close();
+});
+
+$ node paralelo.js
+respostas ok: 20
+total: 40 ms
+por segundo: 500</pre>
+<p>O mesmo trabalho, o mesmo servidor, 40 ms em vez de 800 — quinhentas respostas por segundo. A conta é
+<code>20 / 0,04</code>: quantas respostas couberam no tempo total. Repare que a latência de cada pedido
+<em>não</em> melhorou; o que mudou foi o quanto delas se sobrepõem.</p>
+<p>E há um detalhe que vale mais que o número: 500 por segundo é o limite do <em>servidor</em> ou do
+<em>teste</em>? Aqui é o servidor: ele segura quantas requisições chegarem e todas esperam 40 ms. Num servidor
+de verdade, cada requisição concorrente ocupa memória e conexão; passado certo ponto, a latência começa a
+subir e a vazão para de crescer — ou cai, quando o processo passa mal.</p>
+
+<div class="trynode" data-modo="http" data-goal="texto:total: 40 ms">
+<p class="try-task"><strong>Missão:</strong> o teste abaixo faz vinte pedidos em série e mede 800 ms. Dispare
+os vinte em paralelo para a saída ser <code>total: 40 ms</code> e <code>por segundo: 500</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  for (let i = 0; i &lt; 20; i++) await fetch('http://loja.test:3000/produtos');
+  const total = performance.now() - inicio;
+  console.log('total: ' + Math.round(total) + ' ms');
+  console.log('por segundo: ' + Math.round(20 / (total / 1000)));
+  servidor.close();
+});
+</pre>
+<pre class="out">
+total: 800 ms
+por segundo: 25
+
+erro: o código não abriu um servidor (falta http.createServer(...).listen(porta))
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  await Promise.all(Array.from({ length: 20 }, () =&gt; fetch('http://loja.test:3000/produtos')));
+  const total = performance.now() - inicio;
+  console.log('total: ' + Math.round(total) + ' ms');
+  console.log('por segundo: ' + Math.round(20 / (total / 1000)));
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>4. Limite de concorrência: encher sem afogar</h2>
+<p>Vinte em paralelo funcionam porque o servidor é simples. Com um servidor que faz consulta de banco, mandar
+tudo de uma vez derruba o próprio alvo do teste — e o número medido passa a ser o da queda, não o da
+capacidade. O jeito é manter uma quantidade fixa de pedidos em voo:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  const fila = Array.from({ length: 20 }, (x, i) =&gt; i + 1);
+  let feitos = 0;
+
+  async function trabalhador() {
+    while (fila.length) {
+      fila.shift();
+      await fetch('http://loja.test:3000/produtos');
+      feitos++;
+    }
+  }
+
+  await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador(), trabalhador()]);
+  const total = performance.now() - inicio;
+  console.log('respostas: ' + feitos);
+  console.log('total com 5 em paralelo: ' + Math.round(total) + ' ms');
+  console.log('por segundo: ' + Math.round(feitos / (total / 1000)));
+  servidor.close();
+});
+
+$ node pool.js
+respostas: 20
+total com 5 em paralelo: 160 ms
+por segundo: 125</pre>
+<p>Cinco trabalhadores, cada um puxando o próximo pedido da fila quando termina o seu. Vinte pedidos em quatro
+rodadas de 40 ms: 160 ms, 125 por segundo. Menos vazão que os 500 do teste anterior — e é a vazão
+<strong>sustentável</strong>, aquela que o servidor aguenta por horas sem perder resposta.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>fila</code></dt>
+  <dd>O trabalho pendente, um item por pedido. Cada trabalhador tira um com <code>shift</code> quando fica
+  livre; a fila encurta e o processo termina quando ela zera.</dd>
+  <dt data-n="2"><code>while (fila.length)</code></dt>
+  <dd>O trabalhador continua puxando até não sobrar nada. O laço é o que permite reaproveitar o mesmo
+  trabalhador em várias rodadas — e é o que faz o pool ser mais eficiente que rodadas de <code>Promise.all</code>.</dd>
+  <dt data-n="3"><code>await fetch(...)</code></dt>
+  <dd>O ponto em que o trabalhador fica ocupado. Enquanto espera, outro trabalhador pode pegar o próximo
+  item; é essa sobreposição que dá a vazão.</dd>
+  <dt data-n="4"><code>Promise.all([...5 trabalhadores])</code></dt>
+  <dd>Cinco funções rodando ao mesmo tempo: é o número máximo de pedidos em voo. Trocar o cinco por cinquenta
+  muda o teste de “capacidade” para “pico”, e o servidor pode recusar.</dd>
+</dl>
+<p>Teste de carga sem limite mede pico; teste de carga com limite mede capacidade. Os dois números são úteis,
+mas servem para decisões diferentes: o pico mostra onde o servidor quebra, o sustentável mostra quantas visitas
+simultâneas você pode receber com o site de pé.</p>
+
+<h2>5. A latência tem cauda</h2>
+<p>Média é o número mais fácil de calcular e o mais fácil de enganar. Este teste manda vinte pedidos, sendo um
+deles para uma rota que demora 200 ms — como a consulta que pega um relatório mais pesado:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(req.url === '/lento' ? 200 : 40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const rotas = Array.from({ length: 20 }, (x, i) =&gt; (i === 0 ? '/lento' : '/produtos'));
+  const duracoes = [];
+
+  async function medir(rota) {
+    const t0 = performance.now();
+    await fetch('http://loja.test:3000' + rota);
+    duracoes.push(performance.now() - t0);
+  }
+
+  await Promise.all(rotas.map(medir));
+  duracoes.sort((a, b) =&gt; a - b);
+  const soma = duracoes.reduce((s, d) =&gt; s + d, 0);
+  console.log('pedidos: ' + duracoes.length);
+  console.log('media: ' + Math.round(soma / duracoes.length) + ' ms');
+  console.log('mediana: ' + Math.round(duracoes[10]) + ' ms');
+  console.log('pior caso: ' + Math.round(duracoes[duracoes.length - 1]) + ' ms');
+  servidor.close();
+});
+
+$ node cauda.js
+pedidos: 20
+media: 48 ms
+mediana: 40 ms
+pior caso: 200 ms</pre>
+<p>A média diz 48 ms. A mediana diz 40: metade dos pedidos foi atendida em 40 ms ou menos. O pior caso diz 200
+— e é esse pedido que o cliente vai reclamar no WhatsApp. Numa distribuição real, a cauda não é um caso
+isolado: são os usuários com carrinho grande, conexão ruim e cache perdido, justamente os que mais gastam.</p>
+<p>Por isso a leitura de teste de carga usa <strong>percentis</strong>: p50 (mediana), p95 e p99. “95% dos
+pedidos abaixo de 80 ms” é uma promessa honesta; “média de 48 ms” esconde exatamente o que dói. Com vinte
+amostras o percentil é grosseiro, mas o hábito é o mesmo: ordene as durações e olhe o fim da fila, não só o
+meio.</p>
+
+<h2>6. Quando o servidor recusa: <code>503</code></h2>
+<p>Um servidor que aceita tudo o que chega não tem capacidade infinita — tem fila infinita, o que é pior. A
+proteção é recusar rápido quando o limite é atingido:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+let ativos = 0;
+const LIMITE = 5;
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  if (ativos &gt;= LIMITE) {
+    res.writeHead(503, { 'content-type': 'text/plain' });
+    res.end('ocupado');
+    return;
+  }
+  ativos++;
+  await esperar(40);
+  ativos--;
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const respostas = await Promise.all(
+    Array.from({ length: 10 }, () =&gt; fetch('http://loja.test:3000/produtos'))
+  );
+  const codigos = {};
+  for (const r of respostas) codigos[r.status] = (codigos[r.status] || 0) + 1;
+  console.log(JSON.stringify(codigos));
+  servidor.close();
+});
+
+$ node limite.js
+{"200":5,"503":5}</pre>
+<p>Cinco atendidos, cinco recusados na hora. A recusa é uma resposta — rápida, honesta e barata — enquanto a
+alternativa seria dez pedidos lentos e o processo inteiro em risco. <code>503 Service Unavailable</code> é o
+código certo para “estou cheio, tente em instantes”; <code>429 Too Many Requests</code> é para “você, cliente,
+passou da sua cota”. Confundir os dois faz o cliente esperar quando deveria diminuir o ritmo.</p>
+<p>Num teste de carga, ver <code>503</code> é informação, não fracasso: ele marca o ponto em que você colocou
+o limite. O que não pode acontecer é o teste terminar com <code>ok: 5</code> e alguém achar que o servidor
+“aguenta cinco”.</p>
+
+<h2>7. O <code>autocannon</code>, que faz isso de verdade</h2>
+<p>Os programas acima existem para você entender o mecanismo. Para medir de verdade existem ferramentas
+dedicadas, e a mais usada no mundo Node é o <code>autocannon</code>: ela abre muitas conexões, mantém a carga
+por um tempo determinado e resume latência e vazão. <strong>Ela não roda na caixa do guia</strong> — precisa de
+<code>npx</code> e de rede —, então o que segue é a transcrição de um teste da Ana, no servidor dela:</p>
+<pre data-title="terminal da Ana — transcrição">$ npx autocannon -c 50 -d 10 http://loja.test:3000/produtos
+Running 10s test @ http://loja.test:3000/produtos
+50 connections
+
+┌─────────┬──────┬──────┬───────┬───────┬─────────┬─────────┐
+│ Stat    │ 2.5% │ 50%  │ 97.5% │ 99%   │ Avg     │ Stdev   │
+├─────────┼──────┼──────┼───────┼───────┼─────────┼─────────┤
+│ Latency │ 38ms │ 41ms │ 96ms  │ 118ms │ 47.2 ms │ 18.4 ms │
+└─────────┴──────┴──────┴───────┴───────┴─────────┴─────────┘
+Req/Sec │ 1043 │ 1051 │ 1058 │ 1054 │ 1051.2  │ 6.1     │
+10k requests in 10.05s, 2.1 MB read</pre>
+<p>Como ler: <code>-c 50</code> são cinquenta conexões simultâneas, <code>-d 10</code> são dez segundos de
+teste. A tabela de latência mostra percentis — 2,5%, 50%, 97,5% e 99% —, e a de <code>Req/Sec</code> mostra a
+vazão. A conclusão útil está nas duas pontas: mil e cinquenta respostas por segundo, mas 1% acima de 118 ms.
+Se o aceitável fosse 100 ms, o servidor está no limite; se fosse 300 ms, está sobrando.</p>
+<p>Duas ressalvas que valem mais que a ferramenta. Primeira: os números valem para <em>esta</em> máquina,
+<em>esta</em> rede e <em>este</em> servidor — comparar o resultado com o de outra pessoa não diz nada. Segunda:
+um teste de dez segundos aquece cache e conexões; uma hora de tráfego real não se parece com dez segundos de
+pico. Rode três vezes, descarte a primeira e olhe a variação entre as outras duas.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: esqueci o <code>await</code></strong>
+<p>Sem esperar a resposta, o cronômetro para antes de qualquer pedido sair. O teste “passa” com zero
+milissegundos e zero respostas confirmadas:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  let confirmadas = 0;
+  for (let i = 0; i &lt; 20; i++) {
+    fetch('http://loja.test:3000/produtos').then(() =&gt; confirmadas++);   // sem await
+  }
+  console.log('total medido: ' + Math.round(performance.now() - inicio) + ' ms');
+  console.log('respostas confirmadas: ' + confirmadas);
+  servidor.close();
+});
+
+$ node semAwait.js
+total medido: 0 ms
+respostas confirmadas: 0</pre>
+<p>Zero é o número mais perigoso de um relatório de carga: parece ótimo. Sempre conte as respostas
+confirmadas junto do tempo — se o total de respostas não bate com o total de pedidos, o teste não terminou, e
+o tempo medido é ficção.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: olhar só a média</strong>
+<p>No teste da seção 5, a média de 48 ms esconde um pedido de 200 ms. Numa versão com cem pedidos e cinco
+lentos, a média quase não muda e o pior caso quadruplica — quem decide capacidade pelo número do meio entrega
+um site que trava para uma parte dos clientes:</p>
+<pre class="term">const duracoes = [40, 40, 41, 39, 40, 42, 40, 40, 41, 200];
+duracoes.sort((a, b) =&gt; a - b);
+const soma = duracoes.reduce((s, d) =&gt; s + d, 0);
+console.log('media: ' + (soma / duracoes.length).toFixed(1) + ' ms');
+console.log('mediana: ' + duracoes[5] + ' ms');
+console.log('pior caso: ' + duracoes[duracoes.length - 1] + ' ms');
+
+$ node media.js
+media: 56.3 ms
+mediana: 40 ms
+pior caso: 200 ms</pre>
+<p>Uma amostra de dez com um caso cinco vezes mais lento muda a média em 8 ms e não muda a mediana em nada.
+Relate sempre média, mediana e o fim da fila — e diga quantas amostras você tem.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: extrapolar de um pedido</strong>
+<p>“Um pedido leva 40 ms, então cabem 25 por segundo.” A extrapolação ignora a concorrência e erra por vinte
+vezes:</p>
+<pre class="term">const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+const servidor = http.createServer(async (req, res) =&gt; {
+  await esperar(40);
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const inicio = performance.now();
+  await fetch('http://loja.test:3000/produtos');
+  const um = performance.now() - inicio;
+  console.log('um pedido: ' + Math.round(um) + ' ms');
+  console.log('extrapolado: ' + Math.round(1000 / um) + ' por segundo');
+
+  const t2 = performance.now();
+  await Promise.all(Array.from({ length: 20 }, () =&gt; fetch('http://loja.test:3000/produtos')));
+  const total = performance.now() - t2;
+  console.log('medido com 20: ' + Math.round(20 / (total / 1000)) + ' por segundo');
+  servidor.close();
+});
+
+$ node extrapolar.js
+um pedido: 40 ms
+extrapolado: 25 por segundo
+medido com 20: 500 por segundo</pre>
+<p>Vinte e cinco contra quinhentos: a extrapolação errou por vinte vezes, porque supôs que o servidor atende
+um pedido por vez. Vazão não se deriva de latência — se mede.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: testar da máquina do servidor</strong>
+<p>Cliente e servidor na mesma máquina disputam o mesmo processador. O cliente que dispara mil requisições
+consome a CPU que o servidor precisaria para responder, e o número final mistura os dois — normalmente
+subestimando a capacidade e, pior, mudando a cada rodada. Teste de carga se faz de outra máquina, na mesma
+rede do servidor, com o servidor já aquecido e sem ninguém mexendo nele. Se não houver outra máquina, diga
+isso no relatório: o número é um piso, não uma medida.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Ferramentas, do mais simples ao mais completo</caption>
+<thead>
+<tr><th>Ferramenta</th><th>Mede</th><th>Serve para</th></tr>
+</thead>
+<tbody>
+<tr><td><code>curl -w</code></td><td>uma requisição</td><td>conferir se está no ar</td></tr>
+<tr><td><code>fetch</code> com <code>await</code> em laço</td><td>latência em série</td><td>script de migração, não carga</td></tr>
+<tr><td><code>Promise.all</code></td><td>pico de concorrência</td><td>ver onde quebra</td></tr>
+<tr><td>pool de <code>N</code> trabalhadores</td><td>vazão sustentável</td><td>capacidade real</td></tr>
+<tr><td><code>autocannon</code></td><td>percentis e req/s por tempo</td><td>número para relatório</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>No relatório</th><th>Causa provável</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>0 ms e tudo “ok”</td><td>faltou <code>await</code> nas chamadas</td><td>esperar e contar respostas</td></tr>
+<tr><td>25 req/s num servidor saudável</td><td>laço em série medindo o cliente</td><td><code>Promise.all</code> ou pool</td></tr>
+<tr><td>média boa, usuários reclamando</td><td>cauda longa ignorada</td><td>olhar p95 e p99</td></tr>
+<tr><td>muitos <code>503</code> durante o teste</td><td>limite de concorrência atingido</td><td>reduzir pool ou aumentar capacidade</td></tr>
+<tr><td>resultado muda muito entre rodadas</td><td>máquina compartilhada, sem aquecimento</td><td>rodar três vezes, descartar a primeira</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os códigos que aparecem num teste</caption>
+<thead>
+<tr><th>Código</th><th>Significa</th><th>Quem deve mudar</th></tr>
+</thead>
+<tbody>
+<tr><td><code>200</code></td><td>atendido</td><td>ninguém</td></tr>
+<tr><td><code>429</code></td><td>cliente passou da cota</td><td>o cliente, diminuindo o ritmo</td></tr>
+<tr><td><code>503</code></td><td>servidor cheio agora</td><td>o cliente espera; o servidor escala</td></tr>
+<tr><td><code>500</code></td><td>erro no código</td><td>o servidor, corrigindo o bug</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Complete para disparar as vinte chamadas ao mesmo tempo:
+<code>await <input data-answer="Promise.all">(rotas.map(medir))</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Quantas respostas cabem por segundo se 20 pedidos terminam em 40 ms?
+<code><input data-answer="500"> req/s</code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Um laço com <code>await fetch(...)</code> dentro mede o quê?</p>
+<label><input type="radio" name="q1"> A capacidade máxima do servidor</label>
+<label><input type="radio" name="q1"> A latência em série, com o servidor ocioso entre pedidos</label>
+<label><input type="radio" name="q1"> A vazão sustentável</label>
+<label><input type="radio" name="q1"> A cauda de latência</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Por que a média sozinha engana?</p>
+<label><input type="radio" name="q2"> Porque é difícil de calcular</label>
+<label><input type="radio" name="q2"> Porque só existe em servidores com banco</label>
+<label><input type="radio" name="q2"> Porque poucos pedidos lentos quase não mudam a média e mudam tudo para quem espera</label>
+<label><input type="radio" name="q2"> Porque o Node não calcula médias corretamente</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. O servidor responde <code>503</code> durante o teste. O que isso quer dizer?</p>
+<label><input type="radio" name="q3"> O limite de concorrência foi atingido e a recusa foi proposital</label>
+<label><input type="radio" name="q3"> O teste quebrou o servidor e ele precisa reiniciar</label>
+<label><input type="radio" name="q3"> O cliente mandou dados inválidos</label>
+<label><input type="radio" name="q3"> A rota não existe</label>
+</div>
+
+<h2>Missão final: respeitar o limite do servidor</h2>
+<p>O servidor abaixo aceita cinco pedidos simultâneos e recusa o resto com <code>503</code>. O teste dispara
+vinte de uma vez e perde quinze. Faça o cliente trabalhar com cinco em paralelo para a saída ser
+<code>ok: 20</code> e <code>recusados: 0</code>.</p>
+<div class="trynode" data-modo="http" data-goal="texto:ok: 20">
+<p class="try-task"><strong>Missão:</strong> mantenha no máximo cinco pedidos em voo, para todas as vinte
+respostas voltarem <code>200</code>.</p>
+<pre class="net">
+const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+let ativos = 0;
+const LIMITE = 5;
+const servidor = http.createServer(async (req, res) =&gt; {
+  if (ativos &gt;= LIMITE) { res.writeHead(503); res.end('ocupado'); return; }
+  ativos++;
+  await esperar(40);
+  ativos--;
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const respostas = await Promise.all(
+    Array.from({ length: 20 }, () =&gt; fetch('http://loja.test:3000/produtos'))
+  );
+  const ok = respostas.filter((r) =&gt; r.status === 200).length;
+  const recusados = respostas.length - ok;
+  console.log('ok: ' + ok);
+  console.log('recusados: ' + recusados);
+  servidor.close();
+});
+</pre>
+<pre class="out">
+ok: 5
+recusados: 15
+
+erro: o código não abriu um servidor (falta http.createServer(...).listen(porta))
+</pre>
+<pre class="solucao">
+const http = require('node:http');
+const { setTimeout: esperar } = require('node:timers/promises');
+
+let ativos = 0;
+const LIMITE = 5;
+const servidor = http.createServer(async (req, res) =&gt; {
+  if (ativos &gt;= LIMITE) { res.writeHead(503); res.end('ocupado'); return; }
+  ativos++;
+  await esperar(40);
+  ativos--;
+  res.writeHead(200);
+  res.end('ok');
+});
+
+servidor.listen(3000, async () =&gt; {
+  const fila = Array.from({ length: 20 }, () =&gt; () =&gt; fetch('http://loja.test:3000/produtos'));
+  const respostas = [];
+  async function trabalhador() {
+    while (fila.length) {
+      const pedido = fila.shift();
+      respostas.push(await pedido());
+    }
+  }
+  await Promise.all([trabalhador(), trabalhador(), trabalhador(), trabalhador(), trabalhador()]);
+  const ok = respostas.filter((r) =&gt; r.status === 200).length;
+  const recusados = respostas.length - ok;
+  console.log('ok: ' + ok);
+  console.log('recusados: ' + recusados);
+  servidor.close();
+});
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li>Latência é quanto um pedido demora; vazão é quantos cabem por segundo — são medidas diferentes.</li>
+  <li>Vinte pedidos em série somam 800 ms e medem o cliente; em paralelo, 40 ms e 500 req/s medem o servidor.</li>
+  <li>Pool de cinco trabalhadores dá a vazão sustentável: 160 ms e 125 req/s para os mesmos vinte pedidos.</li>
+  <li>Média esconde cauda: 48 ms de média com 40 ms de mediana e 200 ms de pior caso.</li>
+  <li><code>503</code> é recusa proposital e rápida, não queda; <code>429</code> é cota do cliente.</li>
+  <li><code>autocannon</code> entrega percentis e req/s por tempo; os números valem só para aquela máquina.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

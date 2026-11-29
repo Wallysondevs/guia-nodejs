@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrada e saída | Guia Node.js</title>
+<meta name="description" content="stdin, stdout e stderr no Node.js: console.log e process.stdout.write, ler o teclado com process.stdin, os eventos data e end, padEnd para alinhar e o aviso no canal de erro.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1>Entrada e <span class="hl">saída</span></h1>
+<p class="intro">Toda segunda-feira a Ana conta o estoque no caderno e digita a lista no programa, dentro de
+um array, para saber quanto tem na prateleira. Na semana em que a Camiseta chegou, ela esqueceu de incluir a
+linha no array e o total saiu menor — sem erro, sem aviso. Ela queria digitar as linhas no terminal e deixar
+o programa somar, mas usou <code>console.log</code> para tudo: quando mandou o relatório para um arquivo, o
+aviso de estoque baixo foi junto, no meio dos números. Nesta aula você vai separar os três canos do terminal:
+o que entra, o que sai e o que reclama.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>O que são <code>stdin</code>, <code>stdout</code> e <code>stderr</code> — e por que são canos diferentes.</li>
+  <li>A diferença entre <code>console.log</code> e <code>process.stdout.write</code>: a quebra de linha.</li>
+  <li>Como ler o que foi digitado com <code>process.stdin</code> e os eventos <code>data</code> e <code>end</code>.</li>
+  <li>Por que a caixa do guia não tem <code>readline</code> e como fazer sem ele.</li>
+  <li>Como dividir a entrada em linhas, ignorar as vazias e somar.</li>
+  <li>Como alinhar colunas com <code>padEnd</code> em vez de contar espaços na mão.</li>
+  <li>Como mandar o aviso para o canal de erro e deixar o relatório limpo.</li>
+</ul>
+</div>
+
+<h2>A ideia: os canos na parede do balcão</h2>
+<p>O balcão da Ana tem três canos. Um traz papel de fora para dentro: é por ele que chega a lista que o
+cliente escreveu. Dois levam papel de dentro para fora: um entrega o recibo ao cliente, o outro entrega a
+reclamação ao gerente. A tela do terminal é só a parede onde os dois canos de saída desembocam — por isso
+parece tudo a mesma coisa, embora não seja.</p>
+<p>O programa fala com esses canos por três objetos: <code>process.stdin</code> (o que entra),
+<code>process.stdout</code> (o recibo) e <code>process.stderr</code> (a reclamação). O
+<code>console.log</code> é um atalho para o segundo, com uma quebra de linha no fim; o
+<code>console.error</code> é um atalho para o terceiro.</p>
+<p>A diferença entre os dois canos de saída só aparece quando alguém redireciona um deles: <code>></code>
+leva embora o recibo, <code>2></code> leva embora a reclamação. Se a reclamação foi escrita no cano do
+recibo, ela vai junto com os números — e é isso que estraga o arquivo do relatório.</p>
+
+<h2>1. O problema: a lista está escrita dentro do código</h2>
+<p>O programa da Ana soma o que ela digitou no próprio arquivo, num array:</p>
+<pre class="term">const contados = [
+  { nome: 'Caneca', preco: 29.9, qtd: 2 },
+  { nome: 'Camiseta', preco: 59.9, qtd: 1 }
+];
+
+let total = 0;
+for (const p of contados) {
+  total += p.preco * p.qtd;
+}
+
+console.log('Total: R$ ' + total.toFixed(2));
+
+$ node estoque.js
+Total: R$ 119.70</pre>
+<p>Enquanto a lista não muda, funciona. Mas ela muda toda semana, e cada mudança é uma edição no código —
+com a chance de esquecer uma linha, como aconteceu com a Camiseta. O total saiu <code>119.70</code> porque
+as duas linhas estavam lá; no dia em que faltou uma, saiu menor e ninguém percebeu.</p>
+<p>O dado não é código: é entrada. O programa certo soma o que chegar, e o que chega pode vir do teclado, de
+um arquivo ou de outro programa.</p>
+
+<h2>2. <code>console.log</code> é <code>stdout.write</code> com quebra de linha</h2>
+<p><code>process.stdout.write</code> escreve exatamente o que você mandou, sem acrescentar nada. É a
+diferença que importa quando a saída é uma tabela: duas chamadas seguidas ficam na mesma linha.</p>
+<pre class="term">process.stdout.write('Caneca');
+process.stdout.write('Camiseta');
+console.log('');
+
+console.log('agora com console.log:');
+console.log('Caneca');
+console.log('Camiseta');
+
+$ node linha.js
+CanecaCamiseta   « as duas chamadas caíram na mesma linha
+agora com console.log:
+Caneca
+Camiseta</pre>
+<p>Repare na primeira dupla: <code>CanecaCamiseta</code>, sem espaço e sem quebra. O <code>console.log</code>
+da terceira linha recebeu uma string vazia e escreveu só a quebra que faltava. Depois disso, os dois
+<code>console.log</code> mostram o comportamento padrão: cada chamada termina a linha sozinha.</p>
+<p>A regra prática: <strong>uma linha inteira de cada vez, use <code>console.log</code>; monte a linha em
+pedaços, use <code>write</code></strong>. E lembre que <code>console.log</code> separa vários argumentos com
+um espaço — <code>console.log('Total:', 89.8)</code> imprime <code>Total: 89.8</code>, o que quase sempre é o
+que você quer.</p>
+
+<h2>3. Dois canos de saída: o relatório e o aviso</h2>
+<p>O mesmo programa escreve nos dois canais, e na tela eles aparecem na ordem em que foram escritos. Só que
+eles são canos separados, e o terminal deixa redirecionar um sem o outro:</p>
+<pre class="term">console.log('relatório: 3 produtos');
+console.error('aviso: estoque baixo');
+console.log('fim do relatório');
+
+$ node relatorio.js
+relatório: 3 produtos
+aviso: estoque baixo
+fim do relatório</pre>
+<p><code>console.log('relatório: 3 produtos')</code> vai para o <code>stdout</code>;
+<code>console.error('aviso: estoque baixo')</code> vai para o <code>stderr</code>. A caixa do guia mostra os
+dois no mesmo painel, porque ela é uma tela só — mas o botão Verificar sabe a diferença: uma meta
+<code>erro:aviso</code> só é cumprida quando o texto saiu pelo canal de erro.</p>
+<p>No terminal, o <code>></code> guarda só o <code>stdout</code>; o <code>2></code> guarda só o
+<code>stderr</code>. A transcrição abaixo mostra os dois redirecionamentos:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">$ node relatorio.js &gt; estoque.txt
+aviso: estoque baixo   « foi para a tela, não para o arquivo
+$ cat estoque.txt
+relatório: 3 produtos
+fim do relatório
+$ node relatorio.js 2&gt; erros.log
+relatório: 3 produtos
+fim do relatório
+$ cat erros.log
+aviso: estoque baixo</pre>
+<p>Na primeira execução, o aviso continuou na tela porque o <code>></code> levou embora apenas o relatório. Na
+segunda, o relatório ficou na tela e o aviso foi para o arquivo. É essa separação que permite ter um arquivo
+de relatório limpo e um arquivo de erros para o gerente ler.</p>
+
+<h2>4. Ler o que foi digitado: <code>process.stdin</code></h2>
+<p>O cano de entrada é um <em>stream</em>: ele entrega o texto aos pedaços, conforme chega, e avisa quando
+acaba. Não existe "leia a linha" pronto na caixa do guia — o módulo <code>readline</code>, que faz isso no
+Node de verdade, não está no laboratório. O caminho que funciona em qualquer lugar são os dois eventos:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">let entrada = '';
+process.stdin.setEncoding('utf8');
+
+process.stdin.on('data', (pedaco) =&gt; {
+  entrada += pedaco;
+});
+
+process.stdin.on('end', () =&gt; {
+  console.log('recebi', entrada.length, 'caracteres');
+});
+
+$ node contar.js
+Caneca 29.9 2   « digitado pela Ana
+Camiseta 59.9 1   « digitado pela Ana
+recebi 30 caracteres</pre>
+<p>Este bloco é a <strong>transcrição</strong> de um terminal de verdade, e vale entender por quê: a caixa do
+guia não tem ninguém digitando do outro lado, então <code>process.stdin</code> não existe lá dentro. O que
+roda na caixa, nesta página, é a formatação da saída. No seu terminal, o programa fica parado esperando; a
+cada Enter o evento <code>data</code> dispara, e no fim da entrada o <code>end</code> dispara uma vez.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>process.stdin</code></dt>
+  <dd>O cano de entrada, um stream legível. Existe em qualquer programa de Node, mas só tem dados quando
+  alguém digita ou canaliza outro comando para ele.</dd>
+  <dt data-n="2"><code>.setEncoding('utf8')</code></dt>
+  <dd>Sem essa linha, cada pedaço chega como <code>Buffer</code> — bytes — e não como texto. Com o encoding,
+  o stream já entrega strings, e acentos não quebram no meio.</dd>
+  <dt data-n="3"><code>.on('data', (pedaco) => …)</code></dt>
+  <dd>A função que roda a cada pedaço recebido. Um pedaço <strong>não é uma linha</strong>: pode conter três
+  linhas de uma vez, ou metade de uma. Por isso se acumula em uma string e se divide depois.</dd>
+  <dt data-n="4"><code>.on('end', () => …)</code></dt>
+  <dd>Roda uma única vez, quando a entrada termina: <code>Ctrl+D</code> no Linux e no macOS,
+  <code>Ctrl+Z</code> e Enter no Windows. É aqui que o total deve ser impresso — antes disso, a lista ainda
+  pode crescer.</dd>
+</dl>
+
+<h2>5. Linha a linha: dividir, ignorar vazia, somar</h2>
+<p>Com a entrada inteira numa string, o resto é manipulação de texto: <code>split('\n')</code> separa as
+linhas, <code>trim()</code> tira o espaço das pontas e um <code>if</code> descarta a linha vazia — que existe
+sempre, porque o arquivo e o teclado terminam com uma quebra.</p>
+<pre class="term" data-title="terminal da Ana — transcrição">function totalizar(entrada) {
+  let total = 0;
+  for (const linha of entrada.split('\n')) {
+    if (!linha.trim()) continue;
+    const partes = linha.split(' ');
+    total += Number(partes[1]) * Number(partes[2]);
+  }
+  return total;
+}
+
+let entrada = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (pedaco) =&gt; { entrada += pedaco; });
+process.stdin.on('end', () =&gt; {
+  console.log('Total: R$ ' + totalizar(entrada).toFixed(2));
+});
+
+$ node soma.js
+Caneca 29.9 2   « digitado pela Ana
+Camiseta 59.9 1   « digitado pela Ana
+Total: R$ 119.70</pre>
+<p>A linha é digitada como <code>Caneca 29.9 2</code>: nome, preço e quantidade, separados por espaço. O
+<code>split(' ')</code> devolve três pedaços, e <code>Number</code> converte o preço e a quantidade — a
+mesma lição da aula <a href="process-argv.html">Argumentos</a>, porque o teclado também entrega texto. Note
+que o total só aparece <strong>depois</strong> do <code>end</code>: enquanto a pessoa digita, o programa não
+pode saber que a lista acabou.</p>
+<p>O cálculo ficou numa função, <code>totalizar(entrada)</code>, que recebe texto e devolve número. Isso não
+é enfeite: é o que permite testar a soma com uma string fixa, sem teclado e sem ninguém digitando — o
+assunto do cenário 3, mais abaixo.</p>
+
+<h2>6. Alinhar a saída com <code>padEnd</code></h2>
+<p>Contar espaços na mão para alinhar colunas funciona até o primeiro nome mais comprido. A string tem um
+método para isso: <code>padEnd(10)</code> completa com espaços até dez caracteres, e devolve o texto
+inalterado se ele já for maior.</p>
+<pre class="term">const produtos = [
+  ['Caneca', 29.9],
+  ['Camiseta', 59.9],
+  ['Chaveiro', 9.9]
+];
+
+for (const [nome, preco] of produtos) {
+  console.log(nome.padEnd(10) + 'R$ ' + preco.toFixed(2));
+}
+
+$ node etiquetas.js
+Caneca    R$ 29.90
+Camiseta  R$ 59.90
+Chaveiro  R$ 9.90</pre>
+<p><code>padEnd</code> não corta: <code>'Camiseta'.padEnd(10)</code> tem exatamente dez caracteres porque
+"Camiseta" já tem oito e ganha dois espaços. Já <code>'Chaveiro'.padEnd(10)</code> também fecha em dez. Quem
+precisa cortar usa <code>slice</code>, e quem precisa alinhar à direita (números) usa
+<code>padStart</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:R$ 59.90;;nao:CanecaR$">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo monta a linha com <code>+</code> e o nome fica
+colado no preço: <code>CanecaR$ 29.90</code>. Use <code>padEnd(10)</code> no nome para as duas linhas
+ficarem alinhadas, com o preço começando sempre na mesma coluna.</p>
+<pre class="net">
+const produtos = [['Caneca', 29.9], ['Camiseta', 59.9]];
+for (const [nome, preco] of produtos) {
+  console.log(nome + 'R$ ' + preco.toFixed(2));
+}
+</pre>
+<pre class="out">
+CanecaR$ 29.90
+CamisetaR$ 59.90
+</pre>
+<pre class="solucao">
+const produtos = [['Caneca', 29.9], ['Camiseta', 59.9]];
+for (const [nome, preco] of produtos) {
+  console.log(nome.padEnd(10) + 'R$ ' + preco.toFixed(2));
+}
+</pre>
+</div>
+
+<h2>7. O aviso vai para o cano de erro</h2>
+<p>Relatório é o que o cliente lê; aviso é o que o gerente lê. Misturar os dois no <code>stdout</code>
+significa que o arquivo do relatório vai carregar reclamações para sempre. A regra é simples: número e
+resultado com <code>console.log</code>; aviso, falha e progresso com <code>console.error</code>.</p>
+<div class="trynode" data-modo="js" data-goal="texto:relatório pronto;;erro:aviso: estoque baixo">
+<p class="try-task"><strong>Missão:</strong> o aviso está saindo no cano do relatório. Mande
+<code>aviso: estoque baixo</code> para o canal de erro e deixe <code>relatório pronto</code> na saída
+normal. O Verificar lê os dois canos separados, como o shell faz com <code>2></code>.</p>
+<pre class="net">
+const estoque = 3;
+
+console.log('relatório pronto');
+if (estoque &lt; 5) {
+  console.log('aviso: estoque baixo');
+}
+</pre>
+<pre class="out">
+relatório pronto
+aviso: estoque baixo
+</pre>
+<pre class="solucao">
+const estoque = 3;
+
+console.log('relatório pronto');
+if (estoque &lt; 5) {
+  console.error('aviso: estoque baixo');
+}
+</pre>
+</div>
+<p>Na tela da caixa as duas linhas aparecem juntas, porque a caixa é uma tela só; o que muda é o canal. É a
+mesma separação que o <code>2></code> faz no terminal: com o aviso no <code>stderr</code>, o arquivo do
+relatório fica limpo.</p>
+
+<h2>Formas diferentes de receber o dado</h2>
+<p>Antes de escrever o programa, decida de onde o dado vem. Cada fonte tem um formato e um momento:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>As quatro entradas do programa</caption>
+<thead>
+<tr><th>Fonte</th><th>Código</th><th>Bom para</th><th>Na caixa</th></tr>
+</thead>
+<tbody>
+<tr><td>teclado ou pipe</td><td><code>process.stdin.on('data')</code></td><td>lista digitada na hora, arquivo canalizado</td><td>não tem stdin</td></tr>
+<tr><td>argumentos</td><td><code>process.argv.slice(2)</code></td><td>um ou dois valores por execução</td><td>roda, sem argumentos</td></tr>
+<tr><td>arquivo</td><td><code>fs.readFileSync(p, 'utf8')</code></td><td>lista grande e repetível</td><td>roda</td></tr>
+<tr><td>ambiente</td><td><code>process.env.PORT</code></td><td>configuração, não dado do cliente</td><td>roda</td></tr>
+</tbody>
+</table>
+</div>
+<p>O teclado é o único que não dá para testar sem alguém digitando. Por isso programas de verdade aceitam as
+duas formas: a lista no arquivo para o teste e o <code>stdin</code> para o uso manual. A aula
+<a href="ler-arquivo.html">Ler um arquivo</a> mostra o lado do arquivo; esta mostra o lado do cano.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: o aviso entrou no relatório</strong>
+<p>A Ana escreveu o aviso com <code>console.log</code> e mandou o relatório para um arquivo. O
+<code>></code> levou tudo o que estava no <code>stdout</code>:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">console.log('relatório: 3 produtos');
+console.log('aviso: estoque baixo');
+console.log('fim do relatório');
+
+$ node relatorio.js &gt; estoque.txt
+$ cat estoque.txt
+relatório: 3 produtos
+aviso: estoque baixo   « entrou no arquivo junto com os números
+fim do relatório</pre>
+<p>O arquivo ficou com três linhas, e a do meio é uma reclamação. <strong>Como consertar:</strong>
+<code>console.error</code> no aviso; o <code>></code> passa a levar só o relatório e o aviso continua na
+tela.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: duas linhas onde devia haver uma</strong>
+<p>O recibo tinha de ser uma linha só, mas cada <code>console.log</code> fecha a linha:</p>
+<pre class="term">console.log('Total:');
+console.log(89.8);
+
+$ node recibo.js
+Total:   « a primeira chamada fechou a linha
+89.8   « o valor caiu na linha de baixo</pre>
+<p>São duas linhas porque são duas chamadas. <strong>Como consertar:</strong> monte a linha inteira em uma
+string e imprima uma vez, ou use <code>process.stdout.write</code> nos pedaços e um
+<code>console.log('')</code> no fim.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: <code>process.stdin</code> na caixa do guia</strong>
+<p>A caixa não tem stdin, e o programa que lê o teclado quebra na primeira linha:</p>
+<pre class="term">process.stdin.setEncoding('utf8');
+
+$ node ler.js
+TypeError: Cannot read properties of undefined (reading 'setEncoding')
+    at Object.&lt;anonymous&gt; (/home/ana/loja/ler.js:3:15)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>A mensagem diz que não há <code>setEncoding</code> em <code>undefined</code>: o objeto
+<code>process.stdin</code> não existe no laboratório. <strong>Como consertar:</strong> rode este programa no
+seu terminal, não na caixa — e, quando precisar testar a lógica, separe o cálculo em uma função que recebe
+texto, como o <code>totalizar(entrada)</code> do bloco da seção 5.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: esqueceu o <code>end</code></strong>
+<p>O programa acumulou a entrada e nunca imprimiu nada, porque o total estava dentro de um
+<code>end</code> que ninguém escreveu:</p>
+<pre class="term" data-title="terminal da Ana — transcrição">let entrada = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (pedaco) =&gt; { entrada += pedaco; });
+
+$ node soma.js
+Caneca 29.9 2   « digitado pela Ana
+Camiseta 59.9 1   « digitado pela Ana
+« Ctrl+D: nenhuma linha, o total não foi impresso</pre>
+<p>O processo termina normalmente, com código 0, e a pessoa fica olhando para uma tela vazia.
+<strong>Como consertar:</strong> todo programa que lê stdin precisa de um <code>end</code> — é o único
+momento em que se sabe que a entrada acabou.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os três canos</caption>
+<thead>
+<tr><th>Cano</th><th>Número</th><th>Para que serve</th><th>Como escrever</th></tr>
+</thead>
+<tbody>
+<tr><td><code>stdin</code></td><td>0</td><td>o que entra</td><td><code>process.stdin.on('data', …)</code></td></tr>
+<tr><td><code>stdout</code></td><td>1</td><td>o resultado</td><td><code>console.log</code>, <code>process.stdout.write</code></td></tr>
+<tr><td><code>stderr</code></td><td>2</td><td>aviso e erro</td><td><code>console.error</code>, <code>process.stderr.write</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os métodos que aparecem nesta aula</caption>
+<thead>
+<tr><th>Método</th><th>Faz</th><th>Detalhe</th></tr>
+</thead>
+<tbody>
+<tr><td><code>console.log(…)</code></td><td>escreve no <code>stdout</code> com quebra</td><td>separa argumentos com espaço</td></tr>
+<tr><td><code>process.stdout.write(t)</code></td><td>escreve no <code>stdout</code> sem quebra</td><td>é o que o <code>console.log</code> usa por baixo</td></tr>
+<tr><td><code>console.error(…)</code></td><td>escreve no <code>stderr</code> com quebra</td><td>sobrevive ao <code>> arquivo</code></td></tr>
+<tr><td><code>process.stdin.setEncoding('utf8')</code></td><td>entrega texto em vez de <code>Buffer</code></td><td>uma vez, antes dos eventos</td></tr>
+<tr><td><code>texto.padEnd(10)</code></td><td>completa com espaços até 10</td><td>não corta o que já é maior</td></tr>
+<tr><td><code>texto.split('\n')</code></td><td>separa em linhas</td><td>a última costuma ser vazia</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td>aviso dentro do arquivo do relatório</td><td>o aviso foi para o <code>stdout</code></td><td><code>console.error</code></td></tr>
+<tr><td>duas linhas onde devia haver uma</td><td>dois <code>console.log</code></td><td>montar a linha e imprimir uma vez</td></tr>
+<tr><td><code>undefined … setEncoding</code></td><td>a caixa não tem <code>stdin</code></td><td>rodar no terminal</td></tr>
+<tr><td>nada aparece no fim da digitação</td><td>faltou o evento <code>end</code></td><td>imprimir dentro do <code>end</code></td></tr>
+<tr><td>o programa trava esperando</td><td>o <code>stdin</code> está aberto</td><td><code>Ctrl+D</code> para encerrar</td></tr>
+<tr><td>colunas desalinhadas</td><td>espaços contados na mão</td><td><code>padEnd</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>Exercícios</h2>
+<div class="exercise">
+<div class="ex-code">Complete para o stream entregar texto em vez de bytes:
+<code>process.stdin.setEncoding(<input data-answer="'utf8'|utf8">);</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Complete para o aviso sair pelo canal de erro:
+<code>console.<input data-answer="error">('aviso: estoque baixo');</code></div>
+</div>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. O que <code>console.log('Ana')</code> faz que <code>process.stdout.write('Ana')</code> não
+faz?</p>
+<label><input type="radio" name="q1"> Escreve em maiúsculas</label>
+<label><input type="radio" name="q1"> Acrescenta uma quebra de linha no fim</label>
+<label><input type="radio" name="q1"> Envia para o <code>stderr</code></label>
+<label><input type="radio" name="q1"> Converte o valor em texto</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. Para onde vai o texto de <code>console.error('aviso')</code>?</p>
+<label><input type="radio" name="q2"> Para o <code>stdout</code>, junto com o relatório</label>
+<label><input type="radio" name="q2"> Para lugar nenhum, se não houver erro</label>
+<label><input type="radio" name="q2"> Para o <code>stderr</code>, que o <code>2></code> redireciona</label>
+<label><input type="radio" name="q2"> Para o <code>stdin</code>, de volta ao teclado</label>
+</div>
+<div class="mc" data-answer="4">
+<p class="mc-q">3. Quando o evento <code>end</code> do <code>process.stdin</code> dispara?</p>
+<label><input type="radio" name="q3"> A cada linha digitada</label>
+<label><input type="radio" name="q3"> A cada 1 segundo</label>
+<label><input type="radio" name="q3"> Quando o programa chama <code>console.log</code></label>
+<label><input type="radio" name="q3"> Quando a entrada termina, com <code>Ctrl+D</code> ou fim do pipe</label>
+</div>
+
+<h2>Missão final: o relatório limpo e o aviso de fora</h2>
+<p>Junte as duas metades da aula em um programa só: a lista vira uma linha com <code>|</code> entre os
+produtos (uma chamada de <code>console.log</code>), e quem está com estoque baixo vira aviso no canal de
+erro. A caixa confere as duas coisas: o texto da linha e o canal do aviso.</p>
+<div class="trynode" data-modo="js" data-goal="texto:Caneca 12 | Camiseta 5 | Chaveiro 40;;erro:repor: Camiseta">
+<p class="try-task"><strong>Missão:</strong> o programa abaixo imprime cada produto em uma linha e manda o
+aviso pelo canal errado. Imprima a lista inteira em uma linha só, separada por <code> | </code>, e mande
+<code>repor: Camiseta</code> para o canal de erro.</p>
+<pre class="net">
+const produtos = [
+  { nome: 'Caneca', estoque: 12 },
+  { nome: 'Camiseta', estoque: 5 },
+  { nome: 'Chaveiro', estoque: 40 }
+];
+
+for (const p of produtos) console.log(p.nome + ' ' + p.estoque);
+
+const baixos = produtos.filter((p) =&gt; p.estoque &lt; 10);
+if (baixos.length) console.log('repor: ' + baixos.map((p) =&gt; p.nome).join(', '));
+</pre>
+<pre class="out">
+Caneca 12
+Camiseta 5
+Chaveiro 40
+repor: Camiseta
+</pre>
+<pre class="solucao">
+const produtos = [
+  { nome: 'Caneca', estoque: 12 },
+  { nome: 'Camiseta', estoque: 5 },
+  { nome: 'Chaveiro', estoque: 40 }
+];
+
+console.log(produtos.map((p) =&gt; p.nome + ' ' + p.estoque).join(' | '));
+
+const baixos = produtos.filter((p) =&gt; p.estoque &lt; 10);
+if (baixos.length) console.error('repor: ' + baixos.map((p) =&gt; p.nome).join(', '));
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>stdin</code>, <code>stdout</code> e <code>stderr</code> são canos separados: entrada, resultado e aviso.</li>
+  <li><code>console.log</code> escreve no <code>stdout</code> com quebra de linha; <code>process.stdout.write</code> escreve sem quebra.</li>
+  <li><code>console.error</code> escreve no <code>stderr</code>, que o <code>2></code> redireciona separado do relatório.</li>
+  <li>O teclado se lê com <code>process.stdin.setEncoding('utf8')</code> e os eventos <code>data</code> e <code>end</code>.</li>
+  <li>Pedaço não é linha: acumule a entrada e divida com <code>split('\n')</code> no <code>end</code>.</li>
+  <li><code>padEnd</code> alinha colunas sem contar espaços na mão, e não corta o texto que já passou do tamanho.</li>
+  <li>A caixa do guia não tem stdin: os programas de teclado aparecem como transcrição e rodam no seu terminal.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>

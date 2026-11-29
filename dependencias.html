@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dependências | Guia Node.js</title>
+<meta name="description" content="Dependências no Node.js: dependencies e devDependencies, o node_modules e como o require acha, o package-lock.json, npm ci, npm install sem argumentos e npm uninstall.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+<script>(function(){try{var t=localStorage.getItem("tema");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+</head>
+<body>
+<div class="layout">
+<nav class="sidebar" id="sidebar" aria-label="Tópicos"></nav>
+<main class="main">
+<div class="content">
+<div class="pager"></div>
+
+<h1><span class="hl">Dependências</span></h1>
+<p class="intro">A Ana estava juntando o programa da loja para mandar para o contador. Mandou a pasta sem o
+<code>node_modules</code> — e o programa não rodou na máquina dele: <code>Cannot find module 'picocolors'</code>.
+Na segunda tentativa mandou a pasta inteira, com o estoque e tudo, e ela ficou com 40 MB de código que não era
+dela. Nesta aula você vai separar o que o programa <strong>precisa para rodar</strong> do que só serve para
+<strong>desenvolver</strong>, entender o que é o <code>node_modules</code> de verdade e conhecer o arquivo que
+faz duas máquinas instalarem exatamente as mesmas versões.</p>
+
+<div class="note">
+<strong>Você vai aprender</strong>
+<ul>
+  <li>A diferença entre <code>dependencies</code> e <code>devDependencies</code> — e o que vai junto num
+  pacote publicado.</li>
+  <li>Como o <code>require</code> encontra um pacote dentro do <code>node_modules</code>.</li>
+  <li>O que o <code>package-lock.json</code> guarda e por que ele existe.</li>
+  <li>O que <code>npm install</code> sem argumentos faz, e o que ele não faz.</li>
+  <li><code>npm ci</code>: instalar exatamente o que está travado.</li>
+  <li>Como remover uma dependência sem deixar sujeira.</li>
+  <li>Por que "dependência" é uma promessa e não um arquivo.</li>
+</ul>
+</div>
+
+<h2>A ideia: o que vai na mochila e o que fica em casa</h2>
+<p>Quando a Ana vai entregar um pedido, ela leva a mochila: produto, nota, troco. Não leva a calculadora do
+balcão, o caderno de fornecedores nem o cartaz da parede — essas coisas são da loja, servem para trabalhar, não
+para o cliente. Duas listas diferentes, e misturar as duas significa carregar peso à toa.</p>
+<p>Um projeto Node tem as mesmas duas listas. O que a mochila leva é <code>dependencies</code>: os pacotes que o
+programa usa em tempo de execução, sem os quais ele quebra. O que fica em casa é
+<code>devDependencies</code>: ferramentas de teste, formatador, gerador de documentação — coisas que só quem
+desenvolve precisa. Quando alguém instala o seu pacote para usar, recebe só a mochila; quando alguém clona o
+projeto para trabalhar nele, recebe as duas.</p>
+<p>O <code>package-lock.json</code> é a terceira peça, e não é uma lista de compras: é o <em>recibo</em>. Ele diz
+exatamente qual versão de cada pacote foi instalada, com o endereço de onde veio e um código de verificação.
+Com recibo, duas pessoas instalam a mesma coisa; sem recibo, cada uma instala "algo compatível", que pode ser
+diferente.</p>
+
+<h2>1. O problema: as duas listas misturadas</h2>
+<p>O manifesto da Ana tinha tudo junto, e o efeito aparece quando alguém instala o projeto só para usar:</p>
+<pre>{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "picocolors": "^1.0.0",
+    "ms": "^2.1.3"
+  }
+}</pre>
+<p>O <code>ms</code> só é usado num script de teste que gera relatório de tempo; o programa da loja, em produção,
+nunca chama <code>ms</code>. Do jeito que está, quem instala o projeto baixa o <code>ms</code> também — pouco,
+mas o hábito é o que importa: num projeto com trinta dependências, metade delas é de desenvolvimento, e a conta
+aparece no tamanho do pacote e no tempo de instalação.</p>
+<p>Tem também o efeito contrário, pior: uma dependência de execução anotada no lugar errado some quando alguém
+instala só a mochila. O programa quebra em produção com <code>Cannot find module</code>, e no computador de quem
+escreveu funcionava — porque lá o <code>node_modules</code> tinha tudo.</p>
+
+<h2>2. <code>dependencies</code>: o que o programa precisa para rodar</h2>
+<p>Toda instalação com <code>npm install &lt;pacote&gt;</code> vai para <code>dependencies</code>. É a lista que
+acompanha o programa:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat package.json
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "description": "A loja da Ana, em Node.js",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "test": "node --test"
+  },
+  "keywords": [],
+  "author": "Ana",
+  "license": "MIT",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  }
+}</pre>
+<p>A pergunta que classifica um pacote é simples: <strong>se eu apagar esta linha, o programa quebra em
+produção?</strong> Se sim, é <code>dependencies</code>. O <code>picocolors</code> pinta a linha do relatório, que
+o programa imprime todo dia — quebra. O <code>ms</code> só aparece no teste — não quebra.</p>
+
+<h2>3. <code>devDependencies</code>: o que só serve para desenvolver</h2>
+<p>O campo é irmão do outro, no mesmo nível do <code>package.json</code>. Quem escreve é você (ou o
+<code>--save-dev</code>, no npm de verdade). O <code>npm ls</code> mostra a diferença com um sufixo:</p>
+<pre class="term">$ cat > package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  },
+  "devDependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0
+└── ms@2.1.3 (dev)</pre>
+<p>O <code>(dev)</code> no fim é a única pista visual, e ela vale ouro: diz que aquele pacote não vai junto quando
+alguém instalar o projeto para usar. O <code>├──</code> e o <code>└──</code> são só a árvore desenhada — o último
+item usa o canto, os outros usam a cruz.</p>
+<dl class="anatomy">
+  <dt data-n="1"><code>"dependencies": { … }</code></dt>
+  <dd>O campo do manifesto. Tudo dentro dele é mochila: acompanha o programa em qualquer lugar onde ele rode.
+  As chaves são nomes de pacote e os valores são faixas de versão.</dd>
+  <dt data-n="2"><code>"devDependencies": { … }</code></dt>
+  <dd>O irmão que fica em casa. Só é instalado quando alguém clona o projeto para trabalhar nele; quem instala
+  o pacote para usar não recebe nada daqui.</dd>
+  <dt data-n="3"><code>"ms": "^2.1.3"</code></dt>
+  <dd>Um par nome → faixa. O nome é o que vai no <code>require</code>; a faixa é o que o npm aceita baixar, e o
+  <code>(dev)</code> do <code>npm ls</code> é a marca de que este par está no campo de desenvolvimento.</dd>
+</dl>
+<p>Uma observação honesta sobre esta caixa: aqui, <code>npm install --save-dev picocolors</code> grava em
+<code>dependencies</code> mesmo, porque o laboratório simplificou a instalação. No npm de verdade o
+<code>--save-dev</code> grava em <code>devDependencies</code>. A lição que fica é a de sempre:
+<strong>depois de instalar, abra o <code>package.json</code> e confira em qual lista o pacote caiu</strong> — é uma
+linha, e evita o "funciona aqui e não lá".</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:ms@2.1.3 (dev);;texto:picocolors@1.0.0">
+<p class="try-task"><strong>Missão:</strong> o manifesto tem os dois pacotes em <code>dependencies</code>, mas o
+<code>ms</code> só é usado nos testes. Mova o <code>ms</code> para <code>devDependencies</code> e rode
+<code>npm ls</code>: a árvore tem de mostrar <code>ms@2.1.3 (dev)</code>.</p>
+<pre class="net">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "picocolors": "^1.0.0",
+    "ms": "^2.1.3"
+  }
+}
+FIM
+npm ls
+</pre>
+<pre class="out">
+$ cat &gt; package.json &lt;&lt;'FIM'
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0
+├── ms@2.1.3
+</pre>
+<pre class="solucao">
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  },
+  "devDependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+npm ls
+</pre>
+</div>
+
+<h2>4. O <code>node_modules</code> e o caminho do <code>require</code></h2>
+<p>Cada pacote instalado é uma pasta dentro de <code>node_modules</code>, com o código e um
+<code>package.json</code> próprio. É esse <code>main</code> que diz qual arquivo o <code>require</code> carrega
+quando você escreve só o nome do pacote:</p>
+<pre class="term">$ npm install ms
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ ls node_modules
+ms/
+$ cat node_modules/ms/package.json
+{
+  "name": "ms",
+  "version": "2.1.3",
+  "main": "index.js",
+  "license": "ISC"
+}
+$ node -e "const ms = require('ms'); console.log(ms('3d'))"
+259200000</pre>
+<p>Quando o Node vê <code>require('ms')</code>, ele procura <code>node_modules/ms</code> ao lado do arquivo, lê o
+<code>package.json</code> de dentro, pega o <code>main</code> e executa. Se não achar ali, sobe uma pasta e
+procura de novo — e continua subindo até a raiz. É por isso que instalar na pasta errada "quase funciona": o Node
+encontra o <code>node_modules</code> de um projeto vizinho e o programa roda na sua máquina, para quebrar na do
+contato.</p>
+<p>Três dias em milissegundos, 259200000, é a resposta do <code>ms</code> — e ela só existe porque aquele
+<code>package.json</code> apontou o arquivo de entrada. Sem o <code>main</code>, o Node tentaria
+<code>index.js</code> por convenção.</p>
+
+<h2>5. O recibo: <code>package-lock.json</code></h2>
+<p>O <code>package.json</code> guarda faixas (<code>^1.0.0</code>). O <code>package-lock.json</code> guarda o que
+foi instalado de fato, com endereço e código de verificação. Este é um trecho real, gerado pelo npm 10 num
+projeto com uma dependência só:</p>
+<pre>{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "node_modules/ms": {
+      "version": "2.1.3",
+      "resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+      "integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+      "license": "MIT"
+    }
+  }
+}</pre>
+<p>Quatro campos explicam por que o arquivo existe. <code>lockfileVersion</code> diz qual formato do npm o
+escreveu. <code>version</code> é a versão exata que foi instalada — não a faixa. <code>resolved</code> é o
+endereço do pacote que foi baixado. E <code>integrity</code> é o código de verificação do conteúdo: se o arquivo
+que chegar for diferente do que foi conferido na primeira instalação, o npm recusa.</p>
+<p>Com o recibo, quem clona o projeto instala <strong>a mesma árvore</strong>, e não "algo compatível". É o que
+faz o bug aparecer na sua máquina também, em vez de só na do cliente. Por isso o
+<code>package-lock.json</code> vai para o <code>git</code> — ao contrário do <code>node_modules</code>.</p>
+<p>O recibo é um arquivo grande e chato de ler, e isso é de propósito: ele é para o npm, não para você. Duas
+pessoas mexendo nas dependências ao mesmo tempo geram conflito nele, e o conserto não é escolher um lado no
+editor: é aceitar qualquer um dos dois lados e rodar <code>npm install</code> de novo, deixando o npm reescrever
+o recibo inteiro a partir do manifesto.</p>
+<p>Esta caixa não gera o arquivo de trava: o laboratório só anota a dependência no <code>package.json</code>. No
+seu computador, ele aparece sozinho no primeiro <code>npm install</code>, e a partir daí é versionado junto com o
+código.</p>
+
+<h2>6. Reconstruir o estoque: <code>npm install</code> e <code>npm ci</code></h2>
+<p>Com o manifesto e o recibo no lugar, reconstruir o <code>node_modules</code> é um comando. O
+<code>install</code> sem argumentos lê a lista e completa o que falta:</p>
+<pre class="term">$ npm uninstall picocolors
+removed 1 package, and audited 1 package in 231ms
+
+found 0 vulnerabilities
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+
+$ npm install
+up to date, audited 2 packages in 412ms
+
+found 0 vulnerabilities</pre>
+<p>Aqui o <code>install</code> respondeu <code>up to date</code> porque a lista ficou vazia depois do
+<code>uninstall</code> — não havia nada a buscar. Num projeto que chega do <code>git</code> com dependências
+anotadas, a mesma chamada baixa tudo o que a lista pede.</p>
+<p>Quem tem o recibo usa o irmão rígido: <code>npm ci</code>. Ele apaga o <code>node_modules</code> e instala
+exatamente o que está no <code>package-lock.json</code> — nem uma versão a mais, nem uma a menos. É o comando de
+servidor e de integração contínua, porque ele falha se o recibo e o manifesto discordarem, em vez de "resolver"
+sozinho. O <code>npm ci</code> não roda nesta caixa; a transcrição abaixo é do npm de verdade:</p>
+<pre class="term">// transcrição de um npm 10 de verdade — nesta caixa o comando não existe
+$ npm ci
+
+added 1 package, and audited 2 packages in 403ms
+
+found 0 vulnerabilities</pre>
+<p>Repare que ele fez a mesma coisa que o <code>install</code> faria — e é essa a intenção: mesma árvore, todas
+as vezes. A diferença aparece no dia em que alguém mexe no <code>package.json</code> sem atualizar o recibo: o
+<code>npm ci</code> para e avisa; o <code>npm install</code> obedece e atualiza o recibo.</p>
+
+<div class="trynode" data-modo="terminal" data-goal="texto:Loja da Ana;;ok:">
+<p class="try-task"><strong>Missão:</strong> o programa usa o <code>picocolors</code>, mas a pasta está limpa e o
+<code>require</code> falha. Faça o programa rodar: instale a dependência e execute de novo, até a saída mostrar
+<code>Loja da Ana</code> sem erro nenhum.</p>
+<pre class="net">
+node -e "const pc = require('picocolors'); console.log(pc.green('Loja da Ana'))"
+</pre>
+<pre class="out">
+$ node -e "const pc = require('picocolors'); console.log(pc.green('Loja da Ana'))"
+Error: Cannot find module 'picocolors'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)
+</pre>
+<pre class="solucao">
+npm install picocolors
+node -e "const pc = require('picocolors'); console.log(pc.green('Loja da Ana'))"
+</pre>
+</div>
+
+<h2>Formas diferentes de preencher o estoque</h2>
+<p>Quatro comandos, e a diferença está no que cada um obedece:</p>
+<div class="table-wrap">
+<table class="ref">
+<caption>Instalar o que já está anotado</caption>
+<thead>
+<tr><th>Comando</th><th>Lê</th><th>Respeita o recibo?</th><th>Use quando</th></tr>
+</thead>
+<tbody>
+<tr><td><code>npm install pkg</code></td><td>o registro</td><td>não: atualiza o recibo</td><td>adicionar algo novo</td></tr>
+<tr><td><code>npm install</code></td><td><code>package.json</code> (e o recibo se houver)</td><td>sim</td><td>chegou no projeto, dia a dia</td></tr>
+<tr><td><code>npm ci</code></td><td>só o <code>package-lock.json</code></td><td>sim, e falha se divergir</td><td>servidor, CI, build</td></tr>
+<tr><td><code>npm uninstall pkg</code></td><td>o manifesto</td><td>atualiza</td><td>tirar o que não se usa mais</td></tr>
+</tbody>
+</table>
+</div>
+<p>O <code>npm install</code> é tolerante: ele resolve, atualiza o recibo e segue. O <code>npm ci</code> é
+rígido: ele reproduz. Um serve para trabalhar, o outro para garantir que o que foi testado é o que vai ao ar.</p>
+
+<h2>Quando dá errado</h2>
+
+<div class="cenario">
+<strong>Cenário: a dependência no campo errado</strong>
+<p>O programa usava <code>picocolors</code> em produção, mas a linha estava em <code>devDependencies</code>.
+Funcionava no computador da Ana, onde o <code>node_modules</code> tinha tudo; no servidor, que instala só a
+mochila, o programa morreu com <code>Cannot find module 'picocolors'</code>. O conserto é mover a linha para
+<code>dependencies</code> — e a pergunta de sempre: "se eu apagar, quebra em produção?".</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: a pasta mandada por e-mail</strong>
+<p>O contador recebeu a pasta do projeto com o <code>node_modules</code> dentro. Além de 40 MB, veio um problema
+invisível: pacotes compilados para outro sistema. O conserto é mandar o código, o
+<code>package.json</code> e o <code>package-lock.json</code>, e deixar que o <code>npm install</code> monte o
+estoque na máquina de destino.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o <code>require</code> que só funciona na sua máquina</strong>
+<p>Um projeto tinha <code>node_modules</code> na pasta de cima, de outro projeto, com o mesmo pacote em outra
+versão. O Node subiu a árvore, encontrou, e o programa rodou. Na máquina de outra pessoa, não havia pasta de cima
+e o <code>Cannot find module</code> apareceu:</p>
+<pre class="term">$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ cat > app.js &lt;&lt;'FIM'
+const pc = require('picocolors');
+console.log(pc.green('Loja da Ana'));
+FIM
+$ npm uninstall picocolors
+removed 1 package, and audited 1 package in 231ms
+
+found 0 vulnerabilities
+$ node app.js
+Error: Cannot find module 'picocolors'
+Require stack:
+- /home/ana/loja/app.js
+    at Object.&lt;anonymous&gt; (/home/ana/loja/app.js:3:12)
+    at Module._compile (node:internal/modules/cjs/loader:1241:14)</pre>
+<p>O conserto é instalar na raiz do projeto e não confiar na pasta de cima: o <code>require</code> procurando
+para cima é conveniência, não garantia.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: o recibo desatualizado</strong>
+<p>Alguém editou o <code>package.json</code> à mão, trocou uma faixa, e não rodou <code>npm install</code>. O
+recibo continuou com a versão antiga. Num servidor com <code>npm ci</code>, o build parou avisando que os dois
+arquivos discordavam — o que é o comportamento certo: melhor parar do que subir com uma árvore diferente da que
+foi testada.</p>
+</div>
+
+<div class="cenario">
+<strong>Cenário: apagar a linha e esquecer o estoque</strong>
+<p>Apagar a dependência do <code>package.json</code> na mão não remove a pasta do <code>node_modules</code>. O
+programa continua rodando naquela máquina — e quebra na próxima instalação limpa, quando a pasta for
+reconstruída sem ela. O comando certo é <code>npm uninstall &lt;pacote&gt;</code>, que tira dos dois lugares.</p>
+</div>
+
+<h2>Referência rápida</h2>
+<div class="table-wrap">
+<table class="ref">
+<caption>Os campos do manifesto</caption>
+<thead>
+<tr><th>Campo</th><th>Guarda</th><th>Vai para quem instala o pacote?</th><th>Exemplo</th></tr>
+</thead>
+<tbody>
+<tr><td><code>dependencies</code></td><td>o que o programa usa para rodar</td><td>sim</td><td><code>"picocolors": "^1.0.0"</code></td></tr>
+<tr><td><code>devDependencies</code></td><td>o que só serve para desenvolver</td><td>não</td><td><code>"ms": "^2.1.3"</code></td></tr>
+<tr><td><code>scripts</code></td><td>atalhos de comando</td><td>não</td><td><code>"start": "node app.js"</code></td></tr>
+<tr><td><code>main</code></td><td>o arquivo de entrada</td><td>sim (é o que o <code>require</code> carrega)</td><td><code>"app.js"</code></td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>O que vai para o <code>git</code></caption>
+<thead>
+<tr><th>Arquivo</th><th>Vai?</th><th>Por quê</th></tr>
+</thead>
+<tbody>
+<tr><td><code>package.json</code></td><td>sim</td><td>é a lista de compras</td></tr>
+<tr><td><code>package-lock.json</code></td><td>sim</td><td>é o recibo: garante a mesma árvore</td></tr>
+<tr><td><code>node_modules/</code></td><td>não</td><td>é o estoque, reconstruído com um comando</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrap">
+<table class="ref">
+<caption>Sintoma → causa provável</caption>
+<thead>
+<tr><th>Na tela</th><th>Provável causa</th><th>Conserto</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Cannot find module 'x'</code> só no servidor</td><td><code>x</code> está em <code>devDependencies</code></td><td>mover para <code>dependencies</code></td></tr>
+<tr><td><code>Cannot find module 'x'</code> na sua máquina</td><td>o pacote não está instalado ali</td><td><code>npm install</code> na raiz do projeto</td></tr>
+<tr><td>duas máquinas com versões diferentes</td><td>faixa <code>^</code> sem recibo versionado</td><td>commitar o <code>package-lock.json</code></td></tr>
+<tr><td><code>npm ci</code> reclama do manifesto</td><td>o <code>package.json</code> mudou e o recibo não</td><td>rodar <code>npm install</code> e commitar o recibo</td></tr>
+<tr><td>a pasta do pacote continua lá</td><td>a linha foi apagada à mão</td><td><code>npm uninstall &lt;pacote&gt;</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="exercise">
+<div class="ex-code">Anote o pacote que só serve para testar:
+<code>"<input data-answer="devDependencies">": { "ms": "^2.1.3" }</code></div>
+</div>
+<div class="exercise">
+<div class="ex-code">Reconstrua o <code>node_modules</code> exatamente como está no recibo:
+<code>npm <input data-answer="ci"> </code></div>
+</div>
+
+<h2>Exercícios</h2>
+<div class="mc" data-answer="2">
+<p class="mc-q">1. Onde fica um pacote que só é usado nos testes?</p>
+<label><input type="radio" name="q1"> Em <code>dependencies</code></label>
+<label><input type="radio" name="q1"> Em <code>devDependencies</code></label>
+<label><input type="radio" name="q1"> Em <code>node_modules</code> e em mais nenhum lugar</label>
+<label><input type="radio" name="q1"> Não se anota: instala na hora</label>
+</div>
+<div class="mc" data-answer="3">
+<p class="mc-q">2. O que o <code>package-lock.json</code> guarda?</p>
+<label><input type="radio" name="q2"> Os scripts do projeto</label>
+<label><input type="radio" name="q2"> O código dos pacotes instalados</label>
+<label><input type="radio" name="q2"> A versão exata de cada pacote, com endereço e verificação</label>
+<label><input type="radio" name="q2"> As senhas do registro</label>
+</div>
+<div class="mc" data-answer="1">
+<p class="mc-q">3. Qual comando instala exatamente o que está no recibo, e falha se ele discordar do manifesto?</p>
+<label><input type="radio" name="q1"> <code>npm ci</code></label>
+<label><input type="radio" name="q1"> <code>npm install</code></label>
+<label><input type="radio" name="q1"> <code>npm ls</code></label>
+<label><input type="radio" name="q1"> <code>npm start</code></label>
+</div>
+
+<h2>Missão final: as duas listas no lugar</h2>
+<p>O projeto precisa do <code>picocolors</code> para rodar e do <code>ms</code> só para os testes. O terminal
+abaixo tem uma dependência instalada. Sua tarefa: deixar a árvore com as duas, mostrando o
+<code>ms</code> como <code>(dev)</code>.</p>
+<div class="trynode" data-modo="terminal" data-goal="texto:picocolors@1.0.0;;texto:ms@2.1.3 (dev)">
+<p class="try-task"><strong>Missão:</strong> faça o <code>npm ls</code> mostrar <code>picocolors@1.0.0</code> e
+<code>ms@2.1.3 (dev)</code>. O <code>ms</code> entra como dependência de desenvolvimento, escrito à mão no
+<code>package.json</code>.</p>
+<pre class="net">
+npm install picocolors
+npm ls
+</pre>
+<pre class="out">
+$ npm install picocolors
+added 1 package, and audited 2 packages in 428ms
+
+found 0 vulnerabilities
+$ npm ls
+loja-da-ana@1.0.0 /home/ana/loja
+├── picocolors@1.0.0
+</pre>
+<pre class="solucao">
+npm install picocolors
+cat &gt; package.json &lt;&lt;'FIM'
+{
+  "name": "loja-da-ana",
+  "version": "1.0.0",
+  "dependencies": {
+    "picocolors": "^1.0.0"
+  },
+  "devDependencies": {
+    "ms": "^2.1.3"
+  }
+}
+FIM
+npm ls
+</pre>
+</div>
+
+<h2>Resumo</h2>
+<ul>
+  <li><code>dependencies</code> é a mochila: o que o programa precisa para rodar e o que vai junto quando alguém instala o pacote.</li>
+  <li><code>devDependencies</code> é o que fica em casa: ferramentas de teste e de desenvolvimento, que não acompanham o uso.</li>
+  <li>O <code>npm ls</code> marca o que é de desenvolvimento com <code>(dev)</code>, e é a conferência mais rápida depois de instalar.</li>
+  <li>Cada pacote é uma pasta no <code>node_modules</code>, com <code>package.json</code> e <code>main</code> próprios.</li>
+  <li>O <code>package-lock.json</code> é o recibo com versão exata, endereço e verificação — e vai para o <code>git</code>.</li>
+  <li><code>npm install</code> completa o estoque pela lista; <code>npm ci</code> reproduz o recibo e falha se houver divergência.</li>
+  <li><code>npm uninstall</code> tira o pacote da pasta e da lista; apagar a linha à mão deixa a pasta para trás.</li>
+</ul>
+
+<div class="pager"></div>
+</div>
+</main>
+</div>
+<script src="assets/site.js"></script>
+</body>
+</html>
